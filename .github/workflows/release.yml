@@ -14,7 +14,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6.0.3
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -73,15 +73,16 @@ jobs:
         run: chmod +x gradlew
 
       - name: Checkout private modules
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6.0.3
         with:
           repository: MythicalSHUB/SpatialFlow-Private
           token: ${{ secrets.PRIVATE_MODULES_TOKEN }}
           path: _private
+          persist-credentials: false
 
       - name: Copy private modules into build
         run: |
-          cp -r _private/app/src/main/java/* app/src/main/java/
+          cp -r _private/app/src/main/java/. app/src/main/java/
           rm -rf _private
 
       - name: Build Release APKs
@@ -92,7 +93,6 @@ jobs:
       # Gradle ABI splits output:
       #   app-arm64-v8a-release.apk
       #   app-armeabi-v7a-release.apk
-      #   app-x86-release.apk
       #   app-x86_64-release.apk
       #   app-universal-release.apk
       #
