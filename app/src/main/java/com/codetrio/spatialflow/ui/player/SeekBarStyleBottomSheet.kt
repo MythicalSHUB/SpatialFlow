@@ -98,7 +98,7 @@ fun SeekBarStyleBottomSheet(
                 )
             }
 
-            // Option 2: Wavy Expressive Style
+            // Option 3: Wavy Expressive Style
             val isWavySelected = currentStyle == "wavy"
             SeekBarStyleOptionCard(
                 title = "Wavy",
@@ -114,15 +114,16 @@ fun SeekBarStyleBottomSheet(
                     activeTrackColor = MaterialTheme.colorScheme.primary,
                     inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f),
                     thumbColor = MaterialTheme.colorScheme.primary,
-                    isPlaying = true,
+                    isPlaying = isWavySelected,
                     isWaveEligible = true,
                     trackHeight = 4.dp,
                     thumbRadius = 6.dp,
-                    waveAmplitudeWhenPlaying = 2.5.dp
+                    waveAmplitudeWhenPlaying = 2.5.dp,
+                    waveAnimationDuration = if (isWavySelected) 2200 else 0
                 )
             }
 
-            // Option 3: Classic Line
+            // Option 4: Classic Line
             val isClassicSelected = currentStyle == "classic" || currentStyle == "line"
             SeekBarStyleOptionCard(
                 title = "Classic Line",
@@ -146,7 +147,7 @@ fun SeekBarStyleBottomSheet(
                 )
             }
 
-            // Option 4: Expressive Waves (Fluid Fill)
+            // Option 5: Expressive Waves (Fluid Fill)
             val isLiquidSelected = currentStyle == "liquid" || currentStyle == "spatialwave"
             SeekBarStyleOptionCard(
                 title = "Expressive Waves",
@@ -162,7 +163,8 @@ fun SeekBarStyleBottomSheet(
                     onValueChangeFinished = null,
                     isPlaying = true,
                     activeColor = MaterialTheme.colorScheme.primary,
-                    inactiveColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+                    inactiveColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f),
+                    animateFlow = isLiquidSelected
                 )
             }
         }

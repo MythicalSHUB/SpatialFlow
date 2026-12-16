@@ -93,10 +93,22 @@ public:
         mWriteIndex.store(0, std::memory_order_relaxed);
     }
 
+    /**
+     * Returns the number of unread bytes currently buffered.
+     */
     size_t getAvailableRead() const noexcept {
         const size_t currentWrite = mWriteIndex.load(std::memory_order_acquire);
         const size_t currentRead = mReadIndex.load(std::memory_order_relaxed);
         return (currentWrite >= currentRead) ? (currentWrite - currentRead) : 0;
+    }
+
+    /**
+     * Returns the fraction of the ring buffer (0.0 - 1.0) currently occupied.
+     * Useful for adaptive buffering decisions.
+     */
+    double fillRatio() const noexcept {
+        const size_t avail = getAvailableRead();
+        return mCapacity > 0 ? static_cast<double>(avail) / static_cast<double>(mCapacity) : 0.0;
     }
 
     size_t getAvailableWrite() const noexcept {

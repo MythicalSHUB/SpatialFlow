@@ -1,7 +1,10 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class,
+    ExperimentalMaterial3ExpressiveApi::class)
 
 package com.codetrio.spatialflow.ui.spotify
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -147,7 +150,7 @@ fun SpotifyFeatureUpdateBottomSheet(
             Button(
                 onClick = onConnectSpotify,
                 modifier = Modifier.fillMaxWidth().height(54.dp),
-                shape = RoundedCornerShape(20.dp),
+                shapes = ExpressiveButtonTokens.shapes(),
                 colors = ButtonDefaults.buttonColors(containerColor = spotifyGreen, contentColor = Color.Black)
             ) {
                 Icon(painter = painterResource(id = R.drawable.ic_spotify_logo), contentDescription = null, modifier = Modifier.size(22.dp))
@@ -161,8 +164,7 @@ fun SpotifyFeatureUpdateBottomSheet(
             OutlinedButton(
                 onClick = onOpenAccount,
                 modifier = Modifier.fillMaxWidth().height(54.dp),
-                shape = RoundedCornerShape(20.dp)
-            ) {
+                shapes = ExpressiveButtonTokens.shapes()) {
                 Text("View Account Settings", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
 
@@ -171,7 +173,8 @@ fun SpotifyFeatureUpdateBottomSheet(
             // Dismiss Button
             TextButton(
                 onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                shapes = ExpressiveButtonTokens.shapes()
             ) {
                 Text("Maybe Later", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

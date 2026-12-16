@@ -6,6 +6,8 @@
 
 package com.codetrio.spatialflow.ui
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.IconButtonDefaults
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Application
@@ -19,8 +21,6 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.os.VibrationEffect
-import android.os.Vibrator
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedContent
@@ -33,11 +33,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import com.codetrio.spatialflow.crossmix.CrossmixLength
+import com.codetrio.spatialflow.crossmix.CrossmixMode
+import com.codetrio.spatialflow.crossmix.CrossmixTempoMatch
+import com.codetrio.spatialflow.crossmix.TransportEffect
+import com.codetrio.spatialflow.crossmix.CrossmixStyle
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,52 +55,41 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.codetrio.spatialflow.ui.theme.concentricInner
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Opacity
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.SettingsBackupRestore
-import androidx.compose.material.icons.rounded.SignalWifiOff
-import androidx.compose.material.icons.rounded.Explicit
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ButtonGroup
-import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -108,17 +100,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.ToggleButton
-import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -168,6 +156,7 @@ import com.codetrio.spatialflow.ui.explore.SpatialImage
 import com.codetrio.spatialflow.ui.settings.AboutScreen
 import com.codetrio.spatialflow.ui.settings.AccountScreen
 import com.codetrio.spatialflow.ui.settings.AppearanceScreen
+import com.codetrio.spatialflow.ui.settings.LiquidGlassSettingsScreen
 import com.codetrio.spatialflow.ui.settings.BackupRestoreScreen
 import com.codetrio.spatialflow.ui.settings.HapticsScreen
 import com.codetrio.spatialflow.ui.settings.MusicManagementScreen
@@ -230,8 +219,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setDarkMode(enabled: Boolean) {
         _darkMode.value = enabled
-        prefs.edit {putBoolean(KEY_DARK_MODE, enabled)}
-        prefs.edit {putString("theme_mode", if (enabled) "dark" else "light")}
+        prefs.edit {
+            putBoolean(KEY_DARK_MODE, enabled)
+            putString("theme_mode", if (enabled) "dark" else "light")
+        }
         androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
             if (enabled) androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
             else androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO
@@ -244,12 +235,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setYtCookies(cookies: String?) {
         _ytCookies.value = cookies
+        val pageId = prefs.getString("yt_page_id", null)
         if (cookies != null) {
-            prefs.edit {putString("yt_cookies", cookies)}
-            com.codetrio.spatialflow.data.innertube.InnerTubeClient.cookie = cookies
+            prefs.edit { putString("yt_cookies", cookies) }
+            com.codetrio.spatialflow.data.innertube.InnerTubeBase.syncSession(cookie = cookies, pageId = pageId)
         } else {
-            prefs.edit {remove("yt_cookies")}
-            com.codetrio.spatialflow.data.innertube.InnerTubeClient.cookie = null
+            prefs.edit { remove("yt_cookies") }
+            com.codetrio.spatialflow.data.innertube.InnerTubeBase.syncSession(cookie = null, pageId = null)
         }
     }
 
@@ -270,8 +262,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         MutableStateFlow(prefs.getBoolean(KEY_HAPTIC_PUNCH_BOOST, true))
     val hapticPunchBoost: StateFlow<Boolean> = _hapticPunchBoost.asStateFlow()
 
-    private val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-    val hasHaptics: Boolean = vibrator?.hasVibrator() == true
+    private val _hasHaptics = MutableStateFlow(true)
+    val hasHapticsState: StateFlow<Boolean> = _hasHaptics.asStateFlow()
+
+    val hasHaptics: Boolean
+        get() = _hasHaptics.value
 
     fun setHapticsEnabled(enabled: Boolean) {
         _hapticsEnabled.value = enabled
@@ -280,8 +275,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setVibrationStrength(strength: Float) {
         _vibrationStrength.value = strength
-        prefs.edit {putFloat(KEY_VIBRATION_STRENGTH, strength)}
-        if (strength > 0 && hasHaptics && vibrator != null) {
+        prefs.edit { putFloat(KEY_VIBRATION_STRENGTH, strength) }
+        if (strength > 0 && hasHaptics) {
             com.codetrio.spatialflow.util.PlayerHapticManager.triggerSliderTick(context)
         }
     }
@@ -327,26 +322,105 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         prefs.edit {putString(KEY_CROSSFADE_MODE, mode)}
     }
 
-    // ── AutoMix ────────────────────────────────────────────────────────────
-    private val _autoMixEnabled =
-        MutableStateFlow(prefs.getBoolean(KEY_AUTOMIX_ENABLED, false))
+    // ── Transitions & Crossmix ──────────────────────────────────────────────
+    private val _transitionMode = MutableStateFlow(
+        try {
+            CrossmixMode.valueOf(prefs.getString(KEY_CROSSMIX_MODE, CrossmixMode.OFF.name) ?: CrossmixMode.OFF.name)
+        } catch (_: Exception) {
+            if (prefs.getBoolean(KEY_AUTOMIX_ENABLED, false)) CrossmixMode.CROSSMIX
+            else if (prefs.getBoolean(KEY_CROSSFADE_ENABLED, false)) CrossmixMode.AUTO_CROSSFADE
+            else CrossmixMode.OFF
+        }
+    )
+    val transitionMode: StateFlow<CrossmixMode> = _transitionMode.asStateFlow()
+
+    private val _crossmixStyle = MutableStateFlow(prefs.getString(KEY_CROSSMIX_STYLE, "auto") ?: "auto")
+    val crossmixStyle: StateFlow<String> = _crossmixStyle.asStateFlow()
+
+    private val _crossmixLength = MutableStateFlow(
+        try {
+            CrossmixLength.valueOf(prefs.getString(KEY_CROSSMIX_LENGTH, CrossmixLength.MEDIUM.name) ?: CrossmixLength.MEDIUM.name)
+        } catch (_: Exception) { CrossmixLength.MEDIUM }
+    )
+    val crossmixLength: StateFlow<CrossmixLength> = _crossmixLength.asStateFlow()
+
+    private val _crossmixTempoMatch = MutableStateFlow(
+        try {
+            CrossmixTempoMatch.valueOf(prefs.getString(KEY_CROSSMIX_TEMPO_MATCH, CrossmixTempoMatch.OFF.name) ?: CrossmixTempoMatch.OFF.name)
+        } catch (_: Exception) { CrossmixTempoMatch.OFF }
+    )
+    val crossmixTempoMatch: StateFlow<CrossmixTempoMatch> = _crossmixTempoMatch.asStateFlow()
+
+    private val _crossmixAlwaysMix = MutableStateFlow(prefs.getBoolean(KEY_CROSSMIX_ALWAYS_MIX, false))
+    val crossmixAlwaysMix: StateFlow<Boolean> = _crossmixAlwaysMix.asStateFlow()
+
+    private val _crossmixStunts = MutableStateFlow(prefs.getBoolean(KEY_CROSSMIX_STUNTS, false))
+    val crossmixStunts: StateFlow<Boolean> = _crossmixStunts.asStateFlow()
+
+    private val _crossfadeGapless = MutableStateFlow(prefs.getBoolean(KEY_CROSSFADE_GAPLESS, true))
+    val crossfadeGapless: StateFlow<Boolean> = _crossfadeGapless.asStateFlow()
+
+    private val _transportEffect = MutableStateFlow(
+        try {
+            TransportEffect.valueOf(prefs.getString(KEY_TRANSPORT_EFFECT, TransportEffect.OFF.name) ?: TransportEffect.OFF.name)
+        } catch (_: Exception) { TransportEffect.OFF }
+    )
+    val transportEffect: StateFlow<TransportEffect> = _transportEffect.asStateFlow()
+
+    private val _autoMixEnabled = MutableStateFlow(_transitionMode.value == CrossmixMode.CROSSMIX)
     val autoMixEnabled: StateFlow<Boolean> = _autoMixEnabled.asStateFlow()
 
-    private val _autoMixPerformanceMode =
-        MutableStateFlow(prefs.getString(KEY_AUTOMIX_PERFORMANCE_MODE, "BALANCED") ?: "BALANCED")
-    val autoMixPerformanceMode: StateFlow<String> = _autoMixPerformanceMode.asStateFlow()
-
-    fun setAutoMixEnabled(enabled: Boolean) {
-        _autoMixEnabled.value = enabled
-        prefs.edit { putBoolean(KEY_AUTOMIX_ENABLED, enabled) }
-        if (enabled && _crossfadeEnabled.value) {
-            setCrossfadeEnabled(false)
+    fun setTransitionMode(mode: CrossmixMode) {
+        _transitionMode.value = mode
+        val isAutoMix = (mode == CrossmixMode.CROSSMIX)
+        _autoMixEnabled.value = isAutoMix
+        prefs.edit {
+            putString(KEY_CROSSMIX_MODE, mode.name)
+            putBoolean(KEY_AUTOMIX_ENABLED, isAutoMix)
+            putBoolean(KEY_CROSSFADE_ENABLED, mode != CrossmixMode.OFF)
+            if (mode == CrossmixMode.AUTO_CROSSFADE) {
+                putFloat(KEY_CROSSFADE_DURATION, 5f)
+            }
         }
     }
 
-    fun setAutoMixPerformanceMode(mode: String) {
-        _autoMixPerformanceMode.value = mode
-        prefs.edit { putString(KEY_AUTOMIX_PERFORMANCE_MODE, mode) }
+    fun setCrossmixStyle(style: String) {
+        _crossmixStyle.value = style
+        prefs.edit { putString(KEY_CROSSMIX_STYLE, style) }
+    }
+
+    fun setCrossmixLength(length: CrossmixLength) {
+        _crossmixLength.value = length
+        prefs.edit { putString(KEY_CROSSMIX_LENGTH, length.name) }
+    }
+
+    fun setCrossmixTempoMatch(tempo: CrossmixTempoMatch) {
+        _crossmixTempoMatch.value = tempo
+        prefs.edit { putString(KEY_CROSSMIX_TEMPO_MATCH, tempo.name) }
+    }
+
+    fun setCrossmixAlwaysMix(enabled: Boolean) {
+        _crossmixAlwaysMix.value = enabled
+        prefs.edit { putBoolean(KEY_CROSSMIX_ALWAYS_MIX, enabled) }
+    }
+
+    fun setCrossmixStunts(enabled: Boolean) {
+        _crossmixStunts.value = enabled
+        prefs.edit { putBoolean(KEY_CROSSMIX_STUNTS, enabled) }
+    }
+
+    fun setCrossfadeGapless(enabled: Boolean) {
+        _crossfadeGapless.value = enabled
+        prefs.edit { putBoolean(KEY_CROSSFADE_GAPLESS, enabled) }
+    }
+
+    fun setTransportEffect(effect: TransportEffect) {
+        _transportEffect.value = effect
+        prefs.edit { putString(KEY_TRANSPORT_EFFECT, effect.name) }
+    }
+
+    fun setAutoMixEnabled(enabled: Boolean) {
+        setTransitionMode(if (enabled) CrossmixMode.CROSSMIX else CrossmixMode.OFF)
     }
 
     // ── Volume Normalization ─────────────────────────────────────────────────
@@ -402,6 +476,16 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             if (_autoplayEnabled.value != enabled) {
                 _autoplayEnabled.value = enabled
             }
+        } else if (key == "yt_cookies") {
+            _ytCookies.value = sharedPreferences.getString("yt_cookies", null)
+        } else if (key == KEY_DATA_SAVER) {
+            _dataSaver.value = sharedPreferences.getBoolean(KEY_DATA_SAVER, false)
+        } else if (key == "pause_history") {
+            _pauseHistory.value = sharedPreferences.getBoolean("pause_history", false)
+        } else if (key == "dynamic_nav_style") {
+            _dynamicNavStyle.value = sharedPreferences.getBoolean("dynamic_nav_style", false)
+        } else if (key == "hide_nav_labels") {
+            _hideNavLabels.value = sharedPreferences.getBoolean("hide_nav_labels", false)
         } else if (key == KEY_PLAYER_THEME) {
             _playerTheme.value = sharedPreferences.getString(KEY_PLAYER_THEME, "fluid") ?: "fluid"
         } else if (key == KEY_MINI_PLAYER_THEME) {
@@ -414,17 +498,70 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             _allInOneLiquidGlass.value = sharedPreferences.getBoolean(KEY_ALL_IN_ONE_LIQUID_GLASS, false)
         } else if (key == KEY_SEEKBAR_STYLE) {
             _seekBarStyle.value = sharedPreferences.getString(KEY_SEEKBAR_STYLE, "apple") ?: "apple"
+        } else if (key == KEY_ARTWORK_DISPLAY_STYLE) {
+            _artworkDisplayStyle.value = sharedPreferences.getString(KEY_ARTWORK_DISPLAY_STYLE, "canvas_only") ?: "canvas_only"
         } else if (key == KEY_IS_SUPPORTER) {
             _isSupporter.value = sharedPreferences.getBoolean(KEY_IS_SUPPORTER, false)
         } else if (key == KEY_AUTOMIX_ENABLED) {
-            _autoMixEnabled.value = sharedPreferences.getBoolean(KEY_AUTOMIX_ENABLED, false)
-        } else if (key == KEY_AUTOMIX_PERFORMANCE_MODE) {
-            _autoMixPerformanceMode.value = sharedPreferences.getString(KEY_AUTOMIX_PERFORMANCE_MODE, "BALANCED") ?: "BALANCED"
+            val enabled = sharedPreferences.getBoolean(KEY_AUTOMIX_ENABLED, false)
+            _autoMixEnabled.value = enabled
+        } else if (key == KEY_CROSSMIX_MODE) {
+            _transitionMode.value = try {
+                CrossmixMode.valueOf(sharedPreferences.getString(KEY_CROSSMIX_MODE, CrossmixMode.OFF.name) ?: CrossmixMode.OFF.name)
+            } catch (_: Exception) { CrossmixMode.OFF }
+        } else if (key == KEY_CROSSMIX_STYLE) {
+            _crossmixStyle.value = sharedPreferences.getString(KEY_CROSSMIX_STYLE, "auto") ?: "auto"
+        } else if (key == KEY_CROSSMIX_LENGTH) {
+            _crossmixLength.value = try {
+                CrossmixLength.valueOf(sharedPreferences.getString(KEY_CROSSMIX_LENGTH, CrossmixLength.MEDIUM.name) ?: CrossmixLength.MEDIUM.name)
+            } catch (_: Exception) { CrossmixLength.MEDIUM }
+        } else if (key == KEY_CROSSMIX_TEMPO_MATCH) {
+            _crossmixTempoMatch.value = try {
+                CrossmixTempoMatch.valueOf(sharedPreferences.getString(KEY_CROSSMIX_TEMPO_MATCH, CrossmixTempoMatch.OFF.name) ?: CrossmixTempoMatch.OFF.name)
+            } catch (_: Exception) { CrossmixTempoMatch.OFF }
+        } else if (key == KEY_CROSSMIX_ALWAYS_MIX) {
+            _crossmixAlwaysMix.value = sharedPreferences.getBoolean(KEY_CROSSMIX_ALWAYS_MIX, false)
+        } else if (key == KEY_CROSSMIX_STUNTS) {
+            _crossmixStunts.value = sharedPreferences.getBoolean(KEY_CROSSMIX_STUNTS, false)
+        } else if (key == KEY_CROSSFADE_GAPLESS) {
+            _crossfadeGapless.value = sharedPreferences.getBoolean(KEY_CROSSFADE_GAPLESS, true)
+        } else if (key == KEY_TRANSPORT_EFFECT) {
+            _transportEffect.value = try {
+                TransportEffect.valueOf(sharedPreferences.getString(KEY_TRANSPORT_EFFECT, TransportEffect.OFF.name) ?: TransportEffect.OFF.name)
+            } catch (_: Exception) { TransportEffect.OFF }
+        } else if (key == KEY_HAPTICS_ENABLED) {
+            _hapticsEnabled.value = sharedPreferences.getBoolean(KEY_HAPTICS_ENABLED, false)
+        } else if (key == KEY_VIBRATION_STRENGTH) {
+            _vibrationStrength.value = sharedPreferences.getFloat(KEY_VIBRATION_STRENGTH, 80f)
+        } else if (key == KEY_HAPTIC_AUDIO_MODE) {
+            _hapticAudioMode.value = sharedPreferences.getString(KEY_HAPTIC_AUDIO_MODE, "full") ?: "full"
+        } else if (key == KEY_HAPTIC_PUNCH_BOOST) {
+            _hapticPunchBoost.value = sharedPreferences.getBoolean(KEY_HAPTIC_PUNCH_BOOST, true)
+        } else if (key == KEY_HAPTIC_UI_FEEDBACK) {
+            _hapticUiFeedback.value = sharedPreferences.getBoolean(KEY_HAPTIC_UI_FEEDBACK, true)
+        } else if (key == KEY_HAPTIC_PLAY_PAUSE) {
+            _hapticPlayPause.value = sharedPreferences.getBoolean(KEY_HAPTIC_PLAY_PAUSE, true)
+        } else if (key == KEY_HAPTIC_SLIDER_TICKS) {
+            _hapticSliderTicks.value = sharedPreferences.getBoolean(KEY_HAPTIC_SLIDER_TICKS, true)
+        } else if (key == KEY_HAPTIC_QUEUE) {
+            _hapticQueue.value = sharedPreferences.getBoolean(KEY_HAPTIC_QUEUE, true)
+        } else if (key == KEY_HAPTIC_FAVORITE) {
+            _hapticFavorite.value = sharedPreferences.getBoolean(KEY_HAPTIC_FAVORITE, true)
+        } else if (key == KEY_HAPTIC_PAUSE_BACKGROUND) {
+            _hapticPauseInBackground.value = sharedPreferences.getBoolean(KEY_HAPTIC_PAUSE_BACKGROUND, true)
+        } else if (key == KEY_HAPTIC_BATTERY_SAVER) {
+            _hapticBatterySaver.value = sharedPreferences.getBoolean(KEY_HAPTIC_BATTERY_SAVER, true)
         }
     }
 
     init {
         prefs.registerOnSharedPreferenceChangeListener(preferenceListener)
+        viewModelScope.launch(Dispatchers.IO) {
+            val hasVib = runCatching {
+                com.codetrio.spatialflow.util.PlayerHapticManager.getDeviceCapabilitiesAsync(context).hasVibrator
+            }.getOrDefault(false)
+            _hasHaptics.value = hasVib
+        }
     }
 
     override fun onCleared() {
@@ -521,35 +658,50 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val allInOneLiquidGlass: StateFlow<Boolean> = _allInOneLiquidGlass.asStateFlow()
 
     fun setAllInOneLiquidGlass(enabled: Boolean) {
-        _allInOneLiquidGlass.value = enabled
-        prefs.edit { putBoolean(KEY_ALL_IN_ONE_LIQUID_GLASS, enabled) }
         if (enabled) {
-            if (_navigationBlur.value) {
-                _navigationBlur.value = false
-                prefs.edit { putBoolean(KEY_NAVIGATION_BLUR, false) }
-            }
-            setNavBarBlurOption("liquid")
-            setMiniPlayerTheme("liquid")
+            setLiquidGlassState()
         } else {
-            setNavBarBlurOption("static")
-            setMiniPlayerTheme("static")
-            if (_playerTheme.value == "liquid") {
-                setPlayerTheme("fluid")
-            }
+            setFrostedGlassState()
+        }
+    }
+
+    fun setLiquidGlassState() {
+        _allInOneLiquidGlass.value = true
+        _navigationBlur.value = false
+        _navBarBlurOption.value = "liquid"
+        _miniPlayerTheme.value = "liquid"
+        prefs.edit {
+            putBoolean(KEY_ALL_IN_ONE_LIQUID_GLASS, true)
+            putBoolean(KEY_NAVIGATION_BLUR, false)
+            putString(KEY_NAV_BAR_BLUR_OPTION, "liquid")
+            putString(KEY_MINI_PLAYER_THEME, "liquid")
+        }
+    }
+
+    fun setFrostedGlassState() {
+        _allInOneLiquidGlass.value = false
+        _navigationBlur.value = true
+        _navBarBlurOption.value = "blur"
+        _miniPlayerTheme.value = "blur"
+        prefs.edit {
+            putBoolean(KEY_ALL_IN_ONE_LIQUID_GLASS, false)
+            putBoolean(KEY_NAVIGATION_BLUR, true)
+            putString(KEY_NAV_BAR_BLUR_OPTION, "blur")
+            putString(KEY_MINI_PLAYER_THEME, "blur")
         }
     }
 
     fun setSolidState() {
         _allInOneLiquidGlass.value = false
         _navigationBlur.value = false
+        _navBarBlurOption.value = "static"
+        _miniPlayerTheme.value = "static"
         prefs.edit {
             putBoolean(KEY_ALL_IN_ONE_LIQUID_GLASS, false)
             putBoolean(KEY_NAVIGATION_BLUR, false)
             putString(KEY_NAV_BAR_BLUR_OPTION, "static")
             putString(KEY_MINI_PLAYER_THEME, "static")
         }
-        _navBarBlurOption.value = "static"
-        _miniPlayerTheme.value = "static"
         if (_playerTheme.value == "liquid") {
             setPlayerTheme("fluid")
         }
@@ -600,6 +752,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         prefs.edit { putString(KEY_SEEKBAR_STYLE, style) }
     }
 
+    // ── Artwork Display Style ─────────────────────────────────────────
+    private val _artworkDisplayStyle = MutableStateFlow(prefs.getString(KEY_ARTWORK_DISPLAY_STYLE, "canvas_only") ?: "canvas_only")
+    val artworkDisplayStyle: StateFlow<String> = _artworkDisplayStyle.asStateFlow()
+
+    fun setArtworkDisplayStyle(style: String) {
+        _artworkDisplayStyle.value = style
+        prefs.edit { putString(KEY_ARTWORK_DISPLAY_STYLE, style) }
+    }
+
 
     // ── Ignore Short Audio ──────────────────────────────────────────────────
     private val _ignoreShortAudio = MutableStateFlow(prefs.getBoolean(KEY_IGNORE_SHORT_AUDIO, false))
@@ -625,7 +786,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setDataSaver(enabled: Boolean) {
         _dataSaver.value = enabled
         prefs.edit {putBoolean(KEY_DATA_SAVER, enabled)}
-        com.codetrio.spatialflow.data.innertube.NewPipeStreamExtractor.clearAllCaches()
+        com.codetrio.spatialflow.data.innertube.YouTubeMusic.clearCache()
     }
 
     // ── Audio Quality ────────────────────────────────────────────────────────
@@ -635,7 +796,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setAudioQuality(quality: String) {
         _audioQuality.value = quality
         prefs.edit {putString(KEY_AUDIO_QUALITY, quality)}
-        com.codetrio.spatialflow.data.innertube.NewPipeStreamExtractor.clearAllCaches()
+        com.codetrio.spatialflow.data.innertube.YouTubeMusic.clearCache()
     }
 
     private val _forceOpus = MutableStateFlow(prefs.getBoolean(KEY_FORCE_OPUS, true))
@@ -644,7 +805,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setForceOpus(enabled: Boolean) {
         _forceOpus.value = enabled
         prefs.edit { putBoolean(KEY_FORCE_OPUS, enabled) }
-        com.codetrio.spatialflow.data.innertube.NewPipeStreamExtractor.clearAllCaches()
+        com.codetrio.spatialflow.data.innertube.YouTubeMusic.clearCache()
     }
 
     // ── Lossless Streaming (Source Pool FLAC) ─────────────────────────────────
@@ -732,14 +893,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         com.codetrio.spatialflow.util.QualityModeSelector.setNativeSampleRate(context, enabled)
     }
 
-    private val _dacFixedVolume = MutableStateFlow(
-        prefs.getBoolean(com.codetrio.spatialflow.util.QualityModeSelector.KEY_DAC_FIXED_VOLUME, false)
-    )
-    val dacFixedVolume: StateFlow<Boolean> = _dacFixedVolume.asStateFlow()
+    val dacFixedVolume: StateFlow<Boolean> =
+        com.codetrio.spatialflow.util.QualityModeSelector.dacFixedVolumeFlow
 
     fun setDacFixedVolume(enabled: Boolean) {
-        _dacFixedVolume.value = enabled
-        prefs.edit { putBoolean(com.codetrio.spatialflow.util.QualityModeSelector.KEY_DAC_FIXED_VOLUME, enabled) }
+        com.codetrio.spatialflow.util.QualityModeSelector.setDacFixedVolume(context, enabled)
     }
 
     private val _dacBannerEnabled = MutableStateFlow(
@@ -796,6 +954,18 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     // ── Haptics Granular ─────────────────────────────────────────────────────
+    private val _hapticUiFeedback = MutableStateFlow(
+        if (prefs.contains(KEY_HAPTIC_UI_FEEDBACK)) {
+            prefs.getBoolean(KEY_HAPTIC_UI_FEEDBACK, true)
+        } else {
+            prefs.getBoolean(KEY_HAPTIC_PLAY_PAUSE, true) ||
+                prefs.getBoolean(KEY_HAPTIC_SLIDER_TICKS, true) ||
+                prefs.getBoolean(KEY_HAPTIC_QUEUE, true) ||
+                prefs.getBoolean(KEY_HAPTIC_FAVORITE, true)
+        }
+    )
+    val hapticUiFeedback: StateFlow<Boolean> = _hapticUiFeedback.asStateFlow()
+
     private val _hapticPlayPause = MutableStateFlow(prefs.getBoolean(KEY_HAPTIC_PLAY_PAUSE, true))
     val hapticPlayPause: StateFlow<Boolean> = _hapticPlayPause.asStateFlow()
 
@@ -814,24 +984,94 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _hapticBatterySaver = MutableStateFlow(prefs.getBoolean(KEY_HAPTIC_BATTERY_SAVER, true))
     val hapticBatterySaver: StateFlow<Boolean> = _hapticBatterySaver.asStateFlow()
 
+    fun setHapticUiFeedback(enabled: Boolean) {
+        _hapticUiFeedback.value = enabled
+        val restoreAllSubToggles = enabled &&
+            !_hapticPlayPause.value &&
+            !_hapticSliderTicks.value &&
+            !_hapticQueue.value &&
+            !_hapticFavorite.value
+        if (restoreAllSubToggles) {
+            _hapticPlayPause.value = true
+            _hapticSliderTicks.value = true
+            _hapticQueue.value = true
+            _hapticFavorite.value = true
+        }
+        prefs.edit {
+            putBoolean(KEY_HAPTIC_UI_FEEDBACK, enabled)
+            if (restoreAllSubToggles) {
+                putBoolean(KEY_HAPTIC_PLAY_PAUSE, true)
+                putBoolean(KEY_HAPTIC_SLIDER_TICKS, true)
+                putBoolean(KEY_HAPTIC_QUEUE, true)
+                putBoolean(KEY_HAPTIC_FAVORITE, true)
+            }
+        }
+    }
+
     fun setHapticPlayPause(enabled: Boolean) {
         _hapticPlayPause.value = enabled
-        prefs.edit {putBoolean(KEY_HAPTIC_PLAY_PAUSE, enabled)}
+        prefs.edit { putBoolean(KEY_HAPTIC_PLAY_PAUSE, enabled) }
     }
 
     fun setHapticSliderTicks(enabled: Boolean) {
         _hapticSliderTicks.value = enabled
-        prefs.edit {putBoolean(KEY_HAPTIC_SLIDER_TICKS, enabled)}
+        prefs.edit { putBoolean(KEY_HAPTIC_SLIDER_TICKS, enabled) }
     }
 
     fun setHapticQueue(enabled: Boolean) {
         _hapticQueue.value = enabled
-        prefs.edit {putBoolean(KEY_HAPTIC_QUEUE, enabled)}
+        prefs.edit { putBoolean(KEY_HAPTIC_QUEUE, enabled) }
     }
 
     fun setHapticFavorite(enabled: Boolean) {
         _hapticFavorite.value = enabled
-        prefs.edit {putBoolean(KEY_HAPTIC_FAVORITE, enabled)}
+        prefs.edit { putBoolean(KEY_HAPTIC_FAVORITE, enabled) }
+    }
+
+    fun resetAllPlaybackSettings() {
+        setTransitionMode(CrossmixMode.OFF)
+        setCrossfadeDuration(3f)
+        setCrossfadeMode("auto")
+        setCrossmixStyle("auto")
+        setCrossmixLength(CrossmixLength.MEDIUM)
+        setCrossmixTempoMatch(CrossmixTempoMatch.OFF)
+        setCrossmixAlwaysMix(false)
+        setCrossmixStunts(false)
+        setCrossfadeGapless(true)
+        setTransportEffect(TransportEffect.OFF)
+
+        setAudioQuality("High")
+        setForceOpus(true)
+        setVolumeNormalizationEnabled(false)
+        setTargetLufs(-14f)
+
+        setLosslessStreamPool(true)
+        resetLosslessPriorityOrder()
+        setDacDirectMode(true)
+        setDacBitPerfect(true)
+        setNativeSampleRate(true)
+        setDacFixedVolume(false)
+        setDacBannerEnabled(true)
+
+        setAutoplayEnabled(true)
+        setAudioFocus(true)
+        setDisconnectAction("pause")
+        setResumeOnConnect(false)
+
+        prefs.edit {
+            putBoolean("realtime_quality_upgrade", true)
+            putInt(
+                "upgrade_length_slack_seconds",
+                com.codetrio.spatialflow.service.quality.QualityUpgradeManager.DEFAULT_SLACK_SECONDS
+            )
+            putBoolean(com.codetrio.spatialflow.util.QualityModeSelector.KEY_USB_EXCLUSIVE_MODE, true)
+        }
+        com.codetrio.spatialflow.util.QualityModeSelector.setDacDirectMode(context, true)
+        com.codetrio.spatialflow.data.innertube.YouTubeMusic.clearCache()
+        com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.clearCache()
+        runCatching {
+            com.codetrio.spatialflow.service.AudioPlaybackService.currentInstance?.checkAndApplyDacRouting()
+        }
     }
 
     fun setHapticPauseInBackground(enabled: Boolean) {
@@ -955,7 +1195,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setSongCacheMaxSize(sizeMb: Int) {
         _songCacheMaxSize.value = sizeMb
-        prefs.edit {putInt("song_cache_max_size", sizeMb)}
+        prefs.edit { putInt("song_cache_max_size", sizeMb) }
+        com.codetrio.spatialflow.di.MediaModule.updateSongCacheLimitMb(getApplication(), sizeMb)
+        viewModelScope.launch(Dispatchers.IO) {
+            cacheDataSource.autoTrimIfNeeded()
+        }
     }
 
     private val _imageCacheMaxSize = MutableStateFlow(prefs.getInt("image_cache_max_size", 128)) // Default 128MB
@@ -963,7 +1207,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setImageCacheMaxSize(sizeMb: Int) {
         _imageCacheMaxSize.value = sizeMb
-        prefs.edit {putInt("image_cache_max_size", sizeMb)}
+        prefs.edit { putInt("image_cache_max_size", sizeMb) }
+        viewModelScope.launch(Dispatchers.IO) {
+            cacheDataSource.autoTrimIfNeeded()
+        }
     }
 
     // ── Database & Scanning Tools ─────────────────────────────────────────────
@@ -1496,7 +1743,22 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     _crossfadeDuration.value = prefs.getFloat(KEY_CROSSFADE_DURATION, 3f)
                     _crossfadeMode.value = prefs.getString(KEY_CROSSFADE_MODE, "auto") ?: "auto"
                     _autoMixEnabled.value = prefs.getBoolean(KEY_AUTOMIX_ENABLED, false)
-                    _autoMixPerformanceMode.value = prefs.getString(KEY_AUTOMIX_PERFORMANCE_MODE, "BALANCED") ?: "BALANCED"
+                    _transitionMode.value = try {
+                        CrossmixMode.valueOf(prefs.getString(KEY_CROSSMIX_MODE, CrossmixMode.OFF.name) ?: CrossmixMode.OFF.name)
+                    } catch (_: Exception) { CrossmixMode.OFF }
+                    _crossmixStyle.value = prefs.getString(KEY_CROSSMIX_STYLE, "auto") ?: "auto"
+                    _crossmixLength.value = try {
+                        CrossmixLength.valueOf(prefs.getString(KEY_CROSSMIX_LENGTH, CrossmixLength.MEDIUM.name) ?: CrossmixLength.MEDIUM.name)
+                    } catch (_: Exception) { CrossmixLength.MEDIUM }
+                    _crossmixTempoMatch.value = try {
+                        CrossmixTempoMatch.valueOf(prefs.getString(KEY_CROSSMIX_TEMPO_MATCH, CrossmixTempoMatch.OFF.name) ?: CrossmixTempoMatch.OFF.name)
+                    } catch (_: Exception) { CrossmixTempoMatch.OFF }
+                    _crossmixAlwaysMix.value = prefs.getBoolean(KEY_CROSSMIX_ALWAYS_MIX, false)
+                    _crossmixStunts.value = prefs.getBoolean(KEY_CROSSMIX_STUNTS, false)
+                    _crossfadeGapless.value = prefs.getBoolean(KEY_CROSSFADE_GAPLESS, true)
+                    _transportEffect.value = try {
+                        TransportEffect.valueOf(prefs.getString(KEY_TRANSPORT_EFFECT, TransportEffect.OFF.name) ?: TransportEffect.OFF.name)
+                    } catch (_: Exception) { TransportEffect.OFF }
                     _audioFocus.value = prefs.getBoolean(KEY_AUDIO_FOCUS, true)
                     _dataSaver.value = prefs.getBoolean(KEY_DATA_SAVER, false)
                     _audioQuality.value = prefs.getString(KEY_AUDIO_QUALITY, "High") ?: "High"
@@ -1504,10 +1766,23 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     _downloadFolder.value = prefs.getString("download_folder", null)
                     _songCacheMaxSize.value = prefs.getInt("song_cache_max_size", 256)
                     _imageCacheMaxSize.value = prefs.getInt("image_cache_max_size", 128)
+                    _hapticsEnabled.value = prefs.getBoolean(KEY_HAPTICS_ENABLED, false)
+                    _hapticUiFeedback.value = if (prefs.contains(KEY_HAPTIC_UI_FEEDBACK)) {
+                        prefs.getBoolean(KEY_HAPTIC_UI_FEEDBACK, true)
+                    } else {
+                        prefs.getBoolean(KEY_HAPTIC_PLAY_PAUSE, true) ||
+                            prefs.getBoolean(KEY_HAPTIC_SLIDER_TICKS, true) ||
+                            prefs.getBoolean(KEY_HAPTIC_QUEUE, true) ||
+                            prefs.getBoolean(KEY_HAPTIC_FAVORITE, true)
+                    }
                     _hapticPlayPause.value = prefs.getBoolean(KEY_HAPTIC_PLAY_PAUSE, true)
+                    _hapticSliderTicks.value = prefs.getBoolean(KEY_HAPTIC_SLIDER_TICKS, true)
                     _hapticQueue.value = prefs.getBoolean(KEY_HAPTIC_QUEUE, true)
                     _hapticFavorite.value = prefs.getBoolean(KEY_HAPTIC_FAVORITE, true)
+                    _dynamicNavStyle.value = prefs.getBoolean("dynamic_nav_style", false)
+                    _hideNavLabels.value = prefs.getBoolean("hide_nav_labels", false)
                     _hapticPauseInBackground.value = prefs.getBoolean(KEY_HAPTIC_PAUSE_BACKGROUND, true)
+                    _hapticBatterySaver.value = prefs.getBoolean(KEY_HAPTIC_BATTERY_SAVER, true)
                     _volumeNormalizationEnabled.value = prefs.getBoolean(KEY_VOLUME_NORMALIZATION_ENABLED, false)
                     _targetLufs.value = prefs.getFloat(KEY_TARGET_LUFS, -14f)
                     _navigationBlur.value = prefs.getBoolean(KEY_NAVIGATION_BLUR, true)
@@ -1669,7 +1944,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         const val KEY_CROSSFADE_DURATION = "crossfade_duration"
         const val KEY_CROSSFADE_MODE = "crossfade_mode"
         const val KEY_AUTOMIX_ENABLED = "automix_enabled"
-        const val KEY_AUTOMIX_PERFORMANCE_MODE = "automix_performance_mode"
+        const val KEY_CROSSMIX_MODE = "crossmix_mode"
+        const val KEY_CROSSMIX_STYLE = "crossmix_style"
+        const val KEY_CROSSMIX_LENGTH = "crossmix_length"
+        const val KEY_CROSSMIX_TEMPO_MATCH = "crossmix_tempo_match"
+        const val KEY_CROSSMIX_ALWAYS_MIX = "crossmix_always_mix"
+        const val KEY_CROSSMIX_STUNTS = "crossmix_stunts"
+        const val KEY_CROSSFADE_GAPLESS = "crossfade_gapless"
+        const val KEY_TRANSPORT_EFFECT = "transport_effect"
         const val KEY_AUDIO_FOCUS = "audio_focus"
         const val KEY_LIBRARY_PATHS = "library_paths"
         const val KEY_HIDDEN_FOLDERS = "hidden_folders"
@@ -1680,6 +1962,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         const val KEY_AUDIO_QUALITY = "audio_quality"
         const val KEY_SYNC_FREQUENCY = "sync_frequency"
         const val KEY_HAPTICS_ENABLED = "haptics_enabled"
+        const val KEY_HAPTIC_UI_FEEDBACK = "haptic_ui_feedback"
         const val KEY_HAPTIC_PLAY_PAUSE = "haptic_play_pause"
         const val KEY_HAPTIC_QUEUE = "haptic_queue"
         const val KEY_HAPTIC_FAVORITE = "haptic_favorite"
@@ -1706,6 +1989,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         const val KEY_RESUME_ON_CONNECT = "resume_on_connect"
         const val KEY_FORCE_OPUS = "force_opus"
         const val KEY_SEEKBAR_STYLE = "seekbar_style"
+        const val KEY_ARTWORK_DISPLAY_STYLE = "artwork_display_style"
     }
 }
 
@@ -1743,6 +2027,9 @@ private fun Context.findActivity(): Activity? {
     return null
 }
 
+private fun Context.findComponentActivityOrNull(): androidx.activity.ComponentActivity? =
+    findActivity() as? androidx.activity.ComponentActivity
+
 @RequiresApi(Build.VERSION_CODES.Q)
 fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavController) {
     val enterAnim: androidx.compose.animation.AnimatedContentTransitionScope<androidx.navigation.NavBackStackEntry>.() -> androidx.compose.animation.EnterTransition = {
@@ -1761,7 +2048,10 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         aospSharedAxisPopExit()
     }
 
-    composableWithBlur(SettingsRoute.Main.route) {
+    composableWithBlur(
+        route = SettingsRoute.Main.route,
+        enableBlur = false
+    ) {
         SettingsMainScreen(navController = navController)
     }
 
@@ -1770,21 +2060,18 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         val context = LocalContext.current
-        val activity = context.findActivity() as androidx.activity.ComponentActivity
-        val viewModel: SettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel(activity)
+        val activity = context.findComponentActivityOrNull()
+        val viewModel: SettingsViewModel =
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
+        val playerSharedViewModel: PlayerSharedViewModel =
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
 
-        val libraryPaths by viewModel.libraryPaths.collectAsStateWithLifecycle()
-        val songCacheSize by viewModel.songCacheSize.collectAsStateWithLifecycle()
-        val imageCacheSize by viewModel.imageCacheSize.collectAsStateWithLifecycle()
-        val songCacheMaxSize by viewModel.songCacheMaxSize.collectAsStateWithLifecycle()
-        val imageCacheMaxSize by viewModel.imageCacheMaxSize.collectAsStateWithLifecycle()
-        val downloadFolder by viewModel.downloadFolder.collectAsStateWithLifecycle()
-        val ignoreShortAudio by viewModel.ignoreShortAudio.collectAsStateWithLifecycle()
-        val ignoreShortAudioDuration by viewModel.ignoreShortAudioDuration.collectAsStateWithLifecycle()
-        val hiddenFolders by viewModel.hiddenFolders.collectAsStateWithLifecycle()
         LaunchedEffect(Unit) {
             kotlinx.coroutines.delay(350)
             viewModel.calculateCacheSize()
@@ -1829,65 +2116,13 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
             }
         }
 
-        val isScanning by viewModel.isLibraryScanning.collectAsStateWithLifecycle()
-        val cacheBreakdown by viewModel.cacheBreakdown.collectAsStateWithLifecycle()
-        val playerSharedViewModel: PlayerSharedViewModel = androidx.lifecycle.viewmodel.compose.viewModel(activity)
-
         MusicManagementScreen(
             navController = navController,
-            libraryPaths = libraryPaths,
-            onRemovePath = { viewModel.removeLibraryPath(it) },
+            viewModel = viewModel,
+            playerSharedViewModel = playerSharedViewModel,
             onAddPathClick = { directoryPickerLauncher.launch(null) },
-            cacheBreakdown = cacheBreakdown,
-            onClearCategory = { category ->
-                viewModel.clearCategoryCache(category) {
-                    (context as? MainActivity)?.showSnackbar("${category.displayName} cleared", 0)
-                }
-            },
-            onClearAllCaches = {
-                viewModel.clearAllCaches {
-                    (context as? MainActivity)?.showSnackbar("All cache cleared", 0)
-                }
-            },
-            onRefreshCache = {
-                viewModel.calculateCacheSize()
-            },
-            songCacheSize = songCacheSize,
-            imageCacheSize = imageCacheSize,
-            onClearSongCache = {
-                viewModel.clearSongCache {
-                    (context as? MainActivity)?.showSnackbar("Song cache cleared", 0)
-                }
-            },
-            onClearImageCache = {
-                viewModel.clearImageCache {
-                    (context as? MainActivity)?.showSnackbar("Image cache cleared", 0)
-                }
-            },
-            songCacheMaxSize = songCacheMaxSize,
-            onSongCacheMaxSizeChange = { viewModel.setSongCacheMaxSize(it) },
-            imageCacheMaxSize = imageCacheMaxSize,
-            onImageCacheMaxSizeChange = { viewModel.setImageCacheMaxSize(it) },
-            downloadFolder = downloadFolder,
             onDownloadFolderClick = { downloadFolderPickerLauncher.launch(null) },
-            ignoreShortAudio = ignoreShortAudio,
-            onIgnoreShortAudioChange = { viewModel.setIgnoreShortAudio(it) },
-            ignoreShortAudioDuration = ignoreShortAudioDuration,
-            onIgnoreShortAudioDurationChange = { viewModel.setIgnoreShortAudioDuration(it) },
-            hiddenFolders = hiddenFolders,
-            onAddHiddenFolderClick = { hiddenFolderPickerLauncher.launch(null) },
-            onRemoveHiddenFolder = { viewModel.removeHiddenFolder(it) },
-            isScanning = isScanning,
-            onRescanClick = {
-                viewModel.performFullScan(playerSharedViewModel) {
-                    (context as? MainActivity)?.showSnackbar("Library rescan complete", 0)
-                }
-            },
-            onRebuildDatabaseClick = {
-                viewModel.rebuildDatabase(playerSharedViewModel) {
-                    (context as? MainActivity)?.showSnackbar("Database rebuilt successfully", 0)
-                }
-            }
+            onAddHiddenFolderClick = { hiddenFolderPickerLauncher.launch(null) }
         )
     }
 
@@ -1896,11 +2131,14 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         val context = LocalContext.current
-        val activity = context.findActivity() as androidx.activity.ComponentActivity
-        val viewModel: SettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel(activity)
+        val activity = context.findComponentActivityOrNull()
+        val viewModel: SettingsViewModel =
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
 
         BackupRestoreScreen(
             navController = navController,
@@ -1913,26 +2151,27 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         val context = LocalContext.current
-        val activity = context.findActivity() as androidx.activity.ComponentActivity
-        val viewModel: SettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel(activity)
-        val ytCookies by viewModel.ytCookies.collectAsStateWithLifecycle()
-        val dataSaver by viewModel.dataSaver.collectAsStateWithLifecycle()
-        val pauseHistory by viewModel.pauseHistory.collectAsStateWithLifecycle()
-        val accountViewModel: com.codetrio.spatialflow.viewmodel.AccountViewModel = androidx.lifecycle.viewmodel.compose.viewModel(activity)
-        val spotifyViewModel: com.codetrio.spatialflow.viewmodel.SpotifyViewModel = androidx.lifecycle.viewmodel.compose.viewModel(activity)
-        val lastFmViewModel: com.codetrio.spatialflow.viewmodel.LastFmViewModel = androidx.lifecycle.viewmodel.compose.viewModel(activity)
+        val activity = context.findComponentActivityOrNull()
+        val viewModel: SettingsViewModel =
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
+        val accountViewModel: com.codetrio.spatialflow.viewmodel.AccountViewModel =
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
+        val spotifyViewModel: com.codetrio.spatialflow.viewmodel.SpotifyViewModel =
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
+        val lastFmViewModel: com.codetrio.spatialflow.viewmodel.LastFmViewModel =
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
 
         AccountScreen(
             navController = navController,
-            ytCookies = ytCookies,
-            onYtCookiesChange = { viewModel.setYtCookies(it) },
-            dataSaver = dataSaver,
-            onDataSaverChange = { viewModel.setDataSaver(it) },
-            pauseHistory = pauseHistory,
-            onPauseHistoryChange = { viewModel.setPauseHistory(it) },
+            viewModel = viewModel,
             accountViewModel = accountViewModel,
             spotifyViewModel = spotifyViewModel,
             lastFmViewModel = lastFmViewModel
@@ -1944,11 +2183,14 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         val context = LocalContext.current
-        val activity = context.findActivity() as androidx.activity.ComponentActivity
-        val lastFmViewModel: com.codetrio.spatialflow.viewmodel.LastFmViewModel = androidx.lifecycle.viewmodel.compose.viewModel(activity)
+        val activity = context.findComponentActivityOrNull()
+        val lastFmViewModel: com.codetrio.spatialflow.viewmodel.LastFmViewModel =
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
         com.codetrio.spatialflow.ui.settings.LastFmSettingsScreen(
             navController = navController,
             viewModel = lastFmViewModel
@@ -1960,11 +2202,14 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         val context = LocalContext.current
-        val activity = context.findActivity() as androidx.activity.ComponentActivity
-        val lastFmViewModel: com.codetrio.spatialflow.viewmodel.LastFmViewModel = androidx.lifecycle.viewmodel.compose.viewModel(activity)
+        val activity = context.findComponentActivityOrNull()
+        val lastFmViewModel: com.codetrio.spatialflow.viewmodel.LastFmViewModel =
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
         com.codetrio.spatialflow.ui.lastfm.LastFmSignInScreen(
             lastFmViewModel = lastFmViewModel,
             onSignInSuccess = { navController.navigateUp() },
@@ -1977,67 +2222,30 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         val context = LocalContext.current
-        val activity = context.findActivity() as androidx.activity.ComponentActivity
-        val viewModel: SettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel(activity)
-        val darkMode by viewModel.darkMode.collectAsStateWithLifecycle()
-        val amoledBlack by viewModel.amoledBlack.collectAsStateWithLifecycle()
-        val showAnimatedArt by viewModel.showAnimatedArt.collectAsStateWithLifecycle()
-        val canvasProviderOrder by viewModel.canvasProviderOrder.collectAsStateWithLifecycle()
-        val dynamicAlbumTheme by viewModel.dynamicAlbumTheme.collectAsStateWithLifecycle()
-        val hideNavLabels by viewModel.hideNavLabels.collectAsStateWithLifecycle()
-        val slideNavOnScroll by viewModel.slideNavOnScroll.collectAsStateWithLifecycle()
-        val dynamicNavStyle by viewModel.dynamicNavStyle.collectAsStateWithLifecycle()
-        val navigationBlur by viewModel.navigationBlur.collectAsStateWithLifecycle()
-        val tabSwitchBlur by viewModel.tabSwitchBlur.collectAsStateWithLifecycle()
-        val playerTheme by viewModel.playerTheme.collectAsStateWithLifecycle()
-        val miniPlayerTheme by viewModel.miniPlayerTheme.collectAsStateWithLifecycle()
-        val navBarBlurOption by viewModel.navBarBlurOption.collectAsStateWithLifecycle()
-        val navStyle by viewModel.navStyle.collectAsStateWithLifecycle()
-        val allInOneLiquidGlass by viewModel.allInOneLiquidGlass.collectAsStateWithLifecycle()
-        val forceHighRefreshRate by viewModel.forceHighRefreshRate.collectAsStateWithLifecycle()
-        val seekBarStyle by viewModel.seekBarStyle.collectAsStateWithLifecycle()
+        val activity = context.findComponentActivityOrNull()
+        val viewModel: SettingsViewModel =
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
 
         AppearanceScreen(
             navController = navController,
-            darkMode = darkMode,
-            onDarkModeChange = { viewModel.setDarkMode(it) },
-            amoledBlack = amoledBlack,
-            onAmoledBlackChange = { viewModel.setAmoledBlack(it) },
-            showAnimatedArt = showAnimatedArt,
-            onShowAnimatedArtChange = { viewModel.setShowAnimatedArt(it) },
-            canvasProviderOrder = canvasProviderOrder,
-            onCanvasProviderOrderChange = { viewModel.setCanvasProviderOrder(it) },
-            dynamicAlbumTheme = dynamicAlbumTheme,
-            onDynamicAlbumThemeChange = { viewModel.setDynamicAlbumTheme(it) },
-            hideNavLabels = hideNavLabels,
-            onHideNavLabelsChange = { viewModel.setHideNavLabels(it) },
-            slideNavOnScroll = slideNavOnScroll,
-            onSlideNavOnScrollChange = { viewModel.setSlideNavOnScroll(it) },
-            dynamicNavStyle = dynamicNavStyle,
-            onDynamicNavStyleChange = { viewModel.setDynamicNavStyle(it) },
-            navigationBlur = navigationBlur,
-            onNavigationBlurChange = { viewModel.setNavigationBlur(it) },
-            tabSwitchBlur = tabSwitchBlur,
-            onTabSwitchBlurChange = { viewModel.setTabSwitchBlur(it) },
-            playerTheme = playerTheme,
-            onPlayerThemeChange = { viewModel.setPlayerTheme(it) },
-            miniPlayerTheme = miniPlayerTheme,
-            onMiniPlayerThemeChange = { viewModel.setMiniPlayerTheme(it) },
-            allInOneLiquidGlass = allInOneLiquidGlass,
-            onAllInOneLiquidGlassChange = { viewModel.setAllInOneLiquidGlass(it) },
-            onSolidStateSelect = { viewModel.setSolidState() },
-            navBarBlurOption = navBarBlurOption,
-            onNavBarBlurOptionChange = { viewModel.setNavBarBlurOption(it) },
-            navStyle = navStyle,
-            onNavStyleChange = { viewModel.setNavStyle(it) },
-            seekBarStyle = seekBarStyle,
-            onSeekBarStyleChange = { viewModel.setSeekBarStyle(it) },
-            forceHighRefreshRate = forceHighRefreshRate,
-            onForceHighRefreshRateChange = { viewModel.setForceHighRefreshRate(it) }
+            viewModel = viewModel
         )
+    }
+
+    composableWithBlur(
+        route = SettingsRoute.LiquidGlassSettings.route,
+        enterTransition = enterAnim,
+        exitTransition = exitAnim,
+        popEnterTransition = popEnterAnim,
+        popExitTransition = popExitAnim,
+        enableBlur = false
+    ) {
+        LiquidGlassSettingsScreen(navController = navController)
     }
 
     composableWithBlur(
@@ -2045,89 +2253,42 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         val context = LocalContext.current
-        val activity = context.findActivity() as androidx.activity.ComponentActivity
-        val viewModel: SettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel(activity)
-        val playerSharedViewModel: PlayerSharedViewModel = androidx.lifecycle.viewmodel.compose.viewModel(activity)
+        val activity = context.findComponentActivityOrNull()
+        val viewModel: SettingsViewModel =
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
+        val playerSharedViewModel: PlayerSharedViewModel =
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
 
-        val crossfadeEnabled by viewModel.crossfadeEnabled.collectAsStateWithLifecycle()
-        val crossfadeDuration by viewModel.crossfadeDuration.collectAsStateWithLifecycle()
-        val crossfadeMode by viewModel.crossfadeMode.collectAsStateWithLifecycle()
-        val autoMixEnabled by viewModel.autoMixEnabled.collectAsStateWithLifecycle()
-        val autoMixPerformanceMode by viewModel.autoMixPerformanceMode.collectAsStateWithLifecycle()
-        val audioFocus by viewModel.audioFocus.collectAsStateWithLifecycle()
-        val autoplayEnabled by viewModel.autoplayEnabled.collectAsStateWithLifecycle()
-        val sleepTimerEndTime by playerSharedViewModel.sleepTimerEndTime.collectAsStateWithLifecycle()
-        val sleepTimerMode by playerSharedViewModel.sleepTimerMode.collectAsStateWithLifecycle()
-        val audioQuality by viewModel.audioQuality.collectAsStateWithLifecycle()
-        val forceOpus by viewModel.forceOpus.collectAsStateWithLifecycle()
-        val losslessStreamPool by viewModel.losslessStreamPool.collectAsStateWithLifecycle()
-        val losslessPriorityOrder by viewModel.losslessPriorityOrder.collectAsStateWithLifecycle()
-        val disabledLosslessProviders by viewModel.disabledLosslessProviders.collectAsStateWithLifecycle()
-        val dacDirectMode by viewModel.dacDirectMode.collectAsStateWithLifecycle()
-        val dacBitPerfect by viewModel.dacBitPerfect.collectAsStateWithLifecycle()
-        val nativeSampleRate by viewModel.nativeSampleRate.collectAsStateWithLifecycle()
-        val dacFixedVolume by viewModel.dacFixedVolume.collectAsStateWithLifecycle()
-        val dacBannerEnabled by viewModel.dacBannerEnabled.collectAsStateWithLifecycle()
-        val volumeNormalizationEnabled by viewModel.volumeNormalizationEnabled.collectAsStateWithLifecycle()
-        val targetLufs by viewModel.targetLufs.collectAsStateWithLifecycle()
-        val disconnectAction by viewModel.disconnectAction.collectAsStateWithLifecycle()
-        val resumeOnConnect by viewModel.resumeOnConnect.collectAsStateWithLifecycle()
         PlaybackScreen(
             navController = navController,
-            crossfadeEnabled = crossfadeEnabled,
-            onCrossfadeToggle = { viewModel.setCrossfadeEnabled(it) },
-            crossfadeDuration = crossfadeDuration,
-            onCrossfadeDurationChange = { viewModel.setCrossfadeDuration(it) },
-            crossfadeMode = crossfadeMode,
-            onCrossfadeModeChange = { viewModel.setCrossfadeMode(it) },
-            autoMixEnabled = autoMixEnabled,
-            onAutoMixToggle = { viewModel.setAutoMixEnabled(it) },
-            autoMixPerformanceMode = autoMixPerformanceMode,
-            onAutoMixPerformanceModeChange = { viewModel.setAutoMixPerformanceMode(it) },
-            audioFocus = audioFocus,
-            onAudioFocusToggle = { viewModel.setAudioFocus(it) },
-            disconnectAction = disconnectAction,
-            onDisconnectActionChange = { viewModel.setDisconnectAction(it) },
-            resumeOnConnect = resumeOnConnect,
-            onResumeOnConnectChange = { viewModel.setResumeOnConnect(it) },
-            autoplayEnabled = autoplayEnabled,
-            onAutoplayToggle = { viewModel.setAutoplayEnabled(it) },
-            sleepTimerEndTime = sleepTimerEndTime,
-            sleepTimerMode = sleepTimerMode,
-            onStartSleepTimer = { playerSharedViewModel.startCustomSleepTimer(it) },
-            onCancelSleepTimer = { playerSharedViewModel.cancelSleepTimer() },
-            onSetEndOfSong = { enable ->
-                if (enable) playerSharedViewModel.setSleepTimerMode(PlayerSharedViewModel.SleepTimerMode.END_OF_SONG)
-                else playerSharedViewModel.cancelSleepTimer()
-            },
-            audioQuality = audioQuality,
-            onAudioQualityChange = { viewModel.setAudioQuality(it) },
-            forceOpus = forceOpus,
-            onForceOpusChange = { viewModel.setForceOpus(it) },
-            losslessStreamPool = losslessStreamPool,
-            onLosslessStreamPoolChange = { viewModel.setLosslessStreamPool(it) },
-            losslessPriorityOrder = losslessPriorityOrder,
-            disabledLosslessProviders = disabledLosslessProviders,
-            onLosslessPriorityOrderChange = { viewModel.setLosslessPriorityOrder(it) },
-            onToggleLosslessProvider = { provider, enabled -> viewModel.toggleLosslessProvider(provider, enabled) },
-            onResetLosslessPriorityOrder = { viewModel.resetLosslessPriorityOrder() },
-            dacDirectMode = dacDirectMode,
-            onDacDirectModeChange = { viewModel.setDacDirectMode(it) },
-            dacBitPerfect = dacBitPerfect,
-            onDacBitPerfectChange = { viewModel.setDacBitPerfect(it) },
-            nativeSampleRate = nativeSampleRate,
-            onNativeSampleRateChange = { viewModel.setNativeSampleRate(it) },
-            dacFixedVolume = dacFixedVolume,
-            onDacFixedVolumeChange = { viewModel.setDacFixedVolume(it) },
-            dacBannerEnabled = dacBannerEnabled,
-            onDacBannerChange = { viewModel.setDacBannerEnabled(it) },
-            volumeNormalizationEnabled = volumeNormalizationEnabled,
-            onVolumeNormalizationChange = { viewModel.setVolumeNormalizationEnabled(it) },
-            targetLufs = targetLufs,
-            onTargetLufsChange = { viewModel.setTargetLufs(it) }
+            viewModel = viewModel,
+            playerSharedViewModel = playerSharedViewModel
+        )
+    }
+
+    composableWithBlur(
+        route = SettingsRoute.CrossmixSettings.route,
+        enterTransition = enterAnim,
+        exitTransition = exitAnim,
+        popEnterTransition = popEnterAnim,
+        popExitTransition = popExitAnim,
+        enableBlur = false
+    ) {
+        val context = LocalContext.current
+        val activity = context.findComponentActivityOrNull()
+        val viewModel: SettingsViewModel =
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
+
+        com.codetrio.spatialflow.ui.settings.CrossmixSettingsScreen(
+            navController = navController,
+            viewModel = viewModel
         )
     }
 
@@ -2136,45 +2297,18 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         val context = LocalContext.current
-        val activity = context.findActivity() as androidx.activity.ComponentActivity
-        val viewModel: SettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel(activity)
-        val hapticsEnabled by viewModel.hapticsEnabled.collectAsStateWithLifecycle()
-        val vibrationStrength by viewModel.vibrationStrength.collectAsStateWithLifecycle()
-        val hapticAudioMode by viewModel.hapticAudioMode.collectAsStateWithLifecycle()
-        val hapticPunchBoost by viewModel.hapticPunchBoost.collectAsStateWithLifecycle()
-        val hapticPlayPause by viewModel.hapticPlayPause.collectAsStateWithLifecycle()
-        val hapticSliderTicks by viewModel.hapticSliderTicks.collectAsStateWithLifecycle()
-        val hapticQueue by viewModel.hapticQueue.collectAsStateWithLifecycle()
-        val hapticFavorite by viewModel.hapticFavorite.collectAsStateWithLifecycle()
-        val hapticPauseInBackground by viewModel.hapticPauseInBackground.collectAsStateWithLifecycle()
-        val hapticBatterySaver by viewModel.hapticBatterySaver.collectAsStateWithLifecycle()
+        val activity = context.findComponentActivityOrNull()
+        val viewModel: SettingsViewModel =
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
 
         HapticsScreen(
             navController = navController,
-            hasHaptics = viewModel.hasHaptics,
-            hapticsEnabled = hapticsEnabled,
-            onHapticsEnabledChange = { viewModel.setHapticsEnabled(it) },
-            vibrationStrength = vibrationStrength,
-            onVibrationStrengthChange = { viewModel.setVibrationStrength(it) },
-            hapticAudioMode = hapticAudioMode,
-            onHapticAudioModeChange = { viewModel.setHapticAudioMode(it) },
-            hapticPunchBoost = hapticPunchBoost,
-            onHapticPunchBoostChange = { viewModel.setHapticPunchBoost(it) },
-            hapticPlayPause = hapticPlayPause,
-            onHapticPlayPauseChange = { viewModel.setHapticPlayPause(it) },
-            hapticSliderTicks = hapticSliderTicks,
-            onHapticSliderTicksChange = { viewModel.setHapticSliderTicks(it) },
-            hapticQueue = hapticQueue,
-            onHapticQueueChange = { viewModel.setHapticQueue(it) },
-            hapticFavorite = hapticFavorite,
-            onHapticFavoriteChange = { viewModel.setHapticFavorite(it) },
-            hapticPauseInBackground = hapticPauseInBackground,
-            onHapticPauseInBackgroundChange = { viewModel.setHapticPauseInBackground(it) },
-            hapticBatterySaver = hapticBatterySaver,
-            onHapticBatterySaverChange = { viewModel.setHapticBatterySaver(it) }
+            viewModel = viewModel
         )
     }
 
@@ -2183,7 +2317,8 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         val context = LocalContext.current
         AboutScreen(
@@ -2198,7 +2333,11 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
             },
             onWhatsNew = { navController.navigate(SettingsRoute.WhatsNew.route) },
             onOpenUrl = { url ->
-                context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                }.onFailure {
+                    SnackbarController.showMessage("No browser app found to open link")
+                }
             }
         )
     }
@@ -2208,7 +2347,8 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         FeedbackScreen(navController = navController)
     }
@@ -2218,7 +2358,8 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         com.codetrio.spatialflow.ui.settings.DeveloperLoggerScreen(navController = navController)
     }
@@ -2228,7 +2369,8 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         WhatsNewScreen(navController = navController)
     }
@@ -2238,19 +2380,14 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         val context = LocalContext.current
-        val activity = context.findActivity() as androidx.activity.ComponentActivity
-        val viewModel: SettingsViewModel = androidx.lifecycle.viewmodel.compose.viewModel(activity)
-
-        val wifiOnlyDownload by viewModel.wifiOnlyDownload.collectAsStateWithLifecycle()
-        val downloadAudioQuality by viewModel.downloadAudioQuality.collectAsStateWithLifecycle()
-        val downloadAudioFormat by viewModel.downloadAudioFormat.collectAsStateWithLifecycle()
-        val autoDownloadFavorites by viewModel.autoDownloadFavorites.collectAsStateWithLifecycle()
-        val offlineLyrics by viewModel.offlineLyrics.collectAsStateWithLifecycle()
-        val offlineOnlyMode by viewModel.offlineOnlyMode.collectAsStateWithLifecycle()
-        val downloadFolder by viewModel.downloadFolder.collectAsStateWithLifecycle()
+        val activity = context.findComponentActivityOrNull()
+        val viewModel: SettingsViewModel =
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
 
         val downloadFolderPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
             contract = ActivityResultContracts.OpenDocumentTree()
@@ -2264,22 +2401,43 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
             }
         }
 
-        DownloadsScreen(
+        com.codetrio.spatialflow.ui.settings.DownloadsScreen(
             navController = navController,
-            wifiOnlyDownload = wifiOnlyDownload,
-            onWifiOnlyDownloadChange = { viewModel.setWifiOnlyDownload(it) },
-            downloadAudioQuality = downloadAudioQuality,
-            onDownloadAudioQualityChange = { viewModel.setDownloadAudioQuality(it) },
-            downloadAudioFormat = downloadAudioFormat,
-            onDownloadAudioFormatChange = { viewModel.setDownloadAudioFormat(it) },
-            autoDownloadFavorites = autoDownloadFavorites,
-            onAutoDownloadFavoritesChange = { viewModel.setAutoDownloadFavorites(it) },
-            offlineLyrics = offlineLyrics,
-            onOfflineLyricsChange = { viewModel.setOfflineLyrics(it) },
-            offlineOnlyMode = offlineOnlyMode,
-            onOfflineOnlyModeChange = { viewModel.setOfflineOnlyMode(it) },
-            downloadFolder = downloadFolder,
+            viewModel = viewModel,
             onDownloadFolderClick = { downloadFolderPickerLauncher.launch(null) }
+        )
+    }
+
+    composableWithBlur(
+        route = SettingsRoute.LosslessSettings.route,
+        enterTransition = enterAnim,
+        exitTransition = exitAnim,
+        popEnterTransition = popEnterAnim,
+        popExitTransition = popExitAnim,
+        enableBlur = false
+    ) {
+        val context = LocalContext.current
+        val activity = context.findComponentActivityOrNull()
+        val viewModel: SettingsViewModel =
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
+
+        com.codetrio.spatialflow.ui.settings.LosslessSettingsScreen(
+            navController = navController,
+            viewModel = viewModel
+        )
+    }
+
+    composableWithBlur(
+        route = SettingsRoute.LosslessAddons.route,
+        enterTransition = enterAnim,
+        exitTransition = exitAnim,
+        popEnterTransition = popEnterAnim,
+        popExitTransition = popExitAnim,
+        enableBlur = false
+    ) {
+        com.codetrio.spatialflow.ui.settings.extensions.LosslessAddonsScreen(
+            navController = navController
         )
     }
 
@@ -2288,12 +2446,14 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         val context = LocalContext.current
-        val activity = context.findActivity() as androidx.activity.ComponentActivity
+        val activity = context.findComponentActivityOrNull()
         val viewModel: com.codetrio.spatialflow.ui.settings.sourcepool.SourcePoolViewModel =
-            androidx.lifecycle.viewmodel.compose.viewModel(activity)
+            activity?.let { androidx.lifecycle.viewmodel.compose.viewModel(it) }
+                ?: androidx.lifecycle.viewmodel.compose.viewModel()
 
         com.codetrio.spatialflow.ui.settings.sourcepool.SourcePoolStatusScreen(
             navController = navController,
@@ -2302,11 +2462,25 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
     }
 
     composableWithBlur(
+        route = SettingsRoute.CheckProviders.route,
+        enterTransition = enterAnim,
+        exitTransition = exitAnim,
+        popEnterTransition = popEnterAnim,
+        popExitTransition = popExitAnim,
+        enableBlur = false
+    ) {
+        com.codetrio.spatialflow.ui.settings.CheckProvidersScreen(
+            navController = navController
+        )
+    }
+
+    composableWithBlur(
         route = SettingsRoute.DeezerSettings.route,
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         com.codetrio.spatialflow.ui.settings.deezer.DeezerSettingsScreen(
             navController = navController,
@@ -2319,7 +2493,8 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         com.codetrio.spatialflow.ui.settings.deezer.DeezerSignInScreen(
             onSignInSuccess = { navController.navigateUp() },
@@ -2332,7 +2507,8 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         com.codetrio.spatialflow.ui.settings.tidal.TidalSettingsScreen(
             navController = navController,
@@ -2345,11 +2521,146 @@ fun NavGraphBuilder.settingsGraph(navController: androidx.navigation.NavControll
         enterTransition = enterAnim,
         exitTransition = exitAnim,
         popEnterTransition = popEnterAnim,
-        popExitTransition = popExitAnim
+        popExitTransition = popExitAnim,
+        enableBlur = false
     ) {
         com.codetrio.spatialflow.ui.settings.tidal.TidalSignInScreen(
             onSignInSuccess = { navController.navigateUp() },
             onNavigateUp = { navController.navigateUp() }
+        )
+    }
+
+    composableWithBlur(
+        route = SettingsRoute.MuzoSettings.route,
+        enterTransition = enterAnim,
+        exitTransition = exitAnim,
+        popEnterTransition = popEnterAnim,
+        popExitTransition = popExitAnim,
+        enableBlur = false
+    ) {
+        com.codetrio.spatialflow.ui.settings.muzo.MuzoSettingsScreen(
+            navController = navController
+        )
+    }
+
+    composableWithBlur(
+        route = SettingsRoute.MuzoCloudAccount.route,
+        enterTransition = enterAnim,
+        exitTransition = exitAnim,
+        popEnterTransition = popEnterAnim,
+        popExitTransition = popExitAnim,
+        enableBlur = false
+    ) {
+        com.codetrio.spatialflow.ui.muzocloud.MuzoCloudAccountScreen(
+            onNavigateBack = { navController.navigateUp() },
+            onOpenSocial = { navController.navigate(SettingsRoute.MuzoSocial.route) }
+        )
+    }
+
+    composableWithBlur(
+        route = SettingsRoute.MuzoSignIn.route,
+        enterTransition = enterAnim,
+        exitTransition = exitAnim,
+        popEnterTransition = popEnterAnim,
+        popExitTransition = popExitAnim,
+        enableBlur = false
+    ) {
+        com.codetrio.spatialflow.ui.muzocloud.MuzoSignInScreen(
+            onSignInSuccess = { navController.navigateUp() },
+            onNavigateUp = { navController.navigateUp() }
+        )
+    }
+
+    composableWithBlur(
+        route = SettingsRoute.MuzoSocial.route,
+        enterTransition = enterAnim,
+        exitTransition = exitAnim,
+        popEnterTransition = popEnterAnim,
+        popExitTransition = popExitAnim,
+        enableBlur = false
+    ) {
+        com.codetrio.spatialflow.ui.muzocloud.MuzoSocialScreen(
+            onNavigateBack = { navController.navigateUp() }
+        )
+    }
+
+    composableWithBlur(
+        route = SettingsRoute.TelegramSettings.route,
+        enterTransition = enterAnim,
+        exitTransition = exitAnim,
+        popEnterTransition = popEnterAnim,
+        popExitTransition = popExitAnim,
+        enableBlur = false
+    ) {
+        com.codetrio.spatialflow.ui.settings.telegram.TelegramSettingsScreen(
+            navController = navController
+        )
+    }
+
+    composableWithBlur(
+        route = SettingsRoute.TelegramLogin.route,
+        enterTransition = enterAnim,
+        exitTransition = exitAnim,
+        popEnterTransition = popEnterAnim,
+        popExitTransition = popExitAnim,
+        enableBlur = false
+    ) {
+        com.codetrio.spatialflow.ui.settings.telegram.TelegramLoginScreen(
+            navController = navController
+        )
+    }
+
+    composableWithBlur(
+        route = SettingsRoute.TelegramBrowse.route,
+        enterTransition = enterAnim,
+        exitTransition = exitAnim,
+        popEnterTransition = popEnterAnim,
+        popExitTransition = popExitAnim,
+        enableBlur = false
+    ) {
+        com.codetrio.spatialflow.ui.settings.telegram.TelegramBrowseScreen(
+            navController = navController
+        )
+    }
+
+    composableWithBlur(
+        route = SettingsRoute.TelegramBots.route,
+        enterTransition = enterAnim,
+        exitTransition = exitAnim,
+        popEnterTransition = popEnterAnim,
+        popExitTransition = popExitAnim,
+        enableBlur = false
+    ) {
+        com.codetrio.spatialflow.ui.settings.telegram.TelegramBotsScreen(
+            navController = navController
+        )
+    }
+
+    composableWithBlur(
+        route = SettingsRoute.TelegramBotChat.route,
+        enterTransition = enterAnim,
+        exitTransition = exitAnim,
+        popEnterTransition = popEnterAnim,
+        popExitTransition = popExitAnim,
+        enableBlur = false
+    ) { backStackEntry ->
+        val botId = backStackEntry.arguments?.getString("botId").orEmpty()
+        com.codetrio.spatialflow.ui.settings.telegram.TelegramBotChatScreen(
+            botId = botId,
+            navController = navController
+        )
+    }
+
+    composableWithBlur(
+        route = SettingsRoute.DiscordSettings.route,
+        enterTransition = enterAnim,
+        exitTransition = exitAnim,
+        popEnterTransition = popEnterAnim,
+        popExitTransition = popExitAnim,
+        enableBlur = false
+    ) {
+        com.codetrio.spatialflow.ui.settings.discord.DiscordSettingsScreen(
+            navController = navController
         )
     }
 }
@@ -2365,7 +2676,7 @@ private fun SettingsDetailTopBar(title: String, onBack: () -> Unit) {
     TopAppBar(
         title = { Text(title) },
         navigationIcon = {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = onBack, shapes = ExpressiveButtonTokens.iconShapes()) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
         },
@@ -2383,7 +2694,11 @@ sealed class SettingsRoute(val route: String) {
     object Downloads : SettingsRoute("downloads")
     object Account : SettingsRoute("account")
     object Appearance : SettingsRoute("appearance")
+    object LiquidGlassSettings : SettingsRoute("liquid_glass_settings")
     object Playback : SettingsRoute("playback")
+    object CrossmixSettings : SettingsRoute("crossmix_settings")
+    object LosslessSettings : SettingsRoute("lossless_settings")
+    object LosslessAddons : SettingsRoute("lossless_addons")
     object Haptics : SettingsRoute("haptics")
     object About : SettingsRoute("about")
     object Feedback : SettingsRoute("feedback")
@@ -2397,17 +2712,119 @@ sealed class SettingsRoute(val route: String) {
     object DeezerSignIn : SettingsRoute("deezer_signin")
     object TidalSettings : SettingsRoute("tidal_settings")
     object TidalSignIn : SettingsRoute("tidal_signin")
+    object MuzoSettings : SettingsRoute("muzo_settings")
+    object MuzoCloudAccount : SettingsRoute("muzocloud_account")
+    object MuzoSignIn : SettingsRoute("muzo_signin")
+    object MuzoSocial : SettingsRoute("muzocloud_social")
+    object TelegramSettings : SettingsRoute("telegram_settings")
+    object TelegramLogin : SettingsRoute("telegram_login")
+    object TelegramBrowse : SettingsRoute("telegram_browse")
+    object TelegramBots : SettingsRoute("telegram_bots")
+    object TelegramBotChat : SettingsRoute("telegram_bot_chat/{botId}")
+    object DiscordSettings : SettingsRoute("discord_settings")
+    object CheckProviders : SettingsRoute("check_providers")
 }
+
+internal enum class SettingsCategoryPalette {
+    PRIMARY, SECONDARY, TERTIARY
+}
+
+internal data class SettingsMainCategory(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val route: String,
+    val palette: SettingsCategoryPalette
+)
+
+internal val SETTINGS_MAIN_CATEGORIES = listOf(
+    SettingsMainCategory(
+        key = "account",
+        title = "Account & Sync",
+        subtitle = "Connected services, Live Presence, YT sync & data saver",
+        icon = Icons.Rounded.AccountCircle,
+        route = SettingsRoute.Account.route,
+        palette = SettingsCategoryPalette.PRIMARY
+    ),
+    SettingsMainCategory(
+        key = "playback",
+        title = "Playback",
+        subtitle = "Audio behavior, crossfade, audio focus",
+        icon = Icons.Rounded.PlayCircle,
+        route = SettingsRoute.Playback.route,
+        palette = SettingsCategoryPalette.SECONDARY
+    ),
+    SettingsMainCategory(
+        key = "music_management",
+        title = "Music Management",
+        subtitle = "Manage folders, refresh library, storage",
+        icon = Icons.Rounded.LibraryMusic,
+        route = SettingsRoute.MusicManagement.route,
+        palette = SettingsCategoryPalette.TERTIARY
+    ),
+    SettingsMainCategory(
+        key = "downloads",
+        title = "Downloads",
+        subtitle = "Download manager, storage, offline mode & audio format",
+        icon = Icons.Rounded.Download,
+        route = SettingsRoute.Downloads.route,
+        palette = SettingsCategoryPalette.PRIMARY
+    ),
+    SettingsMainCategory(
+        key = "appearance",
+        title = "Appearance",
+        subtitle = "Themes, layout, visual styles",
+        icon = Icons.Rounded.Palette,
+        route = SettingsRoute.Appearance.route,
+        palette = SettingsCategoryPalette.SECONDARY
+    ),
+    SettingsMainCategory(
+        key = "haptics",
+        title = "Haptics",
+        subtitle = "Vibration strength, haptic feedback",
+        icon = Icons.Rounded.Vibration,
+        route = SettingsRoute.Haptics.route,
+        palette = SettingsCategoryPalette.TERTIARY
+    ),
+    SettingsMainCategory(
+        key = "backup_restore",
+        title = "Backup & Restore",
+        subtitle = "Export and import your library and settings",
+        icon = Icons.Rounded.SettingsBackupRestore,
+        route = SettingsRoute.BackupRestore.route,
+        palette = SettingsCategoryPalette.PRIMARY
+    ),
+    SettingsMainCategory(
+        key = "feedback",
+        title = "Feedback & Bug Reports",
+        subtitle = "Report issues, request features, export logs",
+        icon = Icons.Rounded.BugReport,
+        route = SettingsRoute.Feedback.route,
+        palette = SettingsCategoryPalette.SECONDARY
+    ),
+    SettingsMainCategory(
+        key = "about",
+        title = "About",
+        subtitle = "App version, credits, updates",
+        icon = Icons.Rounded.Info,
+        route = SettingsRoute.About.route,
+        palette = SettingsCategoryPalette.TERTIARY
+    )
+)
 
 @Composable
 private fun SettingsMainScreen(navController: androidx.navigation.NavController) {
-    val scrollState = rememberScrollState()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val context = LocalContext.current
     val mainActivity = context as? MainActivity
 
-    val nestedScrollConnection = remember {
+    LaunchedEffect(context) {
+        com.codetrio.spatialflow.data.muzocloud.MuzoCloudClient.ensureInitialized(context)
+    }
+
+    val nestedScrollConnection = remember(isLandscape, mainActivity) {
         object : NestedScrollConnection {
             override fun onPostScroll(
                 consumed: Offset, available: Offset, source: NestedScrollSource
@@ -2422,178 +2839,174 @@ private fun SettingsMainScreen(navController: androidx.navigation.NavController)
         }
     }
 
-    Column(
+    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
+    val onPrimaryContainer = MaterialTheme.colorScheme.onPrimaryContainer
+    val secondaryContainer = MaterialTheme.colorScheme.secondaryContainer
+    val onSecondaryContainer = MaterialTheme.colorScheme.onSecondaryContainer
+    val tertiaryContainer = MaterialTheme.colorScheme.tertiaryContainer
+    val onTertiaryContainer = MaterialTheme.colorScheme.onTertiaryContainer
+
+    val primaryPastel = remember(primaryContainer) { primaryContainer.copy(alpha = 0.12f) }
+    val secondaryPastel = remember(secondaryContainer) { secondaryContainer.copy(alpha = 0.12f) }
+    val tertiaryPastel = remember(tertiaryContainer) { tertiaryContainer.copy(alpha = 0.12f) }
+
+    val categoryCount = SETTINGS_MAIN_CATEGORIES.size
+    val segmentedGap = ListItemDefaults.SegmentedGap
+
+    androidx.compose.foundation.lazy.LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
             .statusBarsPadding()
-            .nestedScroll(nestedScrollConnection)
-            .verticalScroll(scrollState)
-            .padding(horizontal = 24.dp)
-            .padding(bottom = 120.dp)
+            .nestedScroll(nestedScrollConnection),
+        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 120.dp)
     ) {
-        Text(
-            text = "Settings",
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 16.dp, bottom = 16.dp)
-        )
-
-        val prefs = remember(context) {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        item(key = "settings_header", contentType = "screen_header") {
+            Text(
+                text = "Settings",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 16.dp, bottom = 12.dp)
+            )
         }
-        val isSupporter by prefs.observeKey(KEY_IS_SUPPORTER, false)
-        var showSupportBottomSheet by remember { mutableStateOf(false) }
 
-        SupporterBannerCard(
+        item(key = "settings_search", contentType = "search_bar") {
+            com.codetrio.spatialflow.ui.settings.SettingsSearchBar(
+                onNavigateRoute = { route -> navController.navigate(route) },
+                modifier = Modifier.padding(bottom = 16.dp)
+            )
+        }
+
+        item(key = "supporter_banner", contentType = "supporter_banner") {
+            SupporterBannerSection()
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        item(key = "muzo_profile_hero", contentType = "profile_hero") {
+            MuzoProfileHeroSection(
+                onOpenProfile = {
+                    val loggedIn = com.codetrio.spatialflow.data.muzocloud.MuzoCloudClient.isLoggedIn.value
+                    navController.navigate(
+                        if (loggedIn) SettingsRoute.MuzoCloudAccount.route else SettingsRoute.MuzoSignIn.route
+                    )
+                },
+                onOpenFriends = { navController.navigate(SettingsRoute.MuzoSocial.route) }
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+        }
+
+        itemsIndexed(
+            items = SETTINGS_MAIN_CATEGORIES,
+            key = { _, category -> category.key },
+            contentType = { _, _ -> "settings_category_item" }
+        ) { index, category ->
+            val containerColor: Color
+            val iconContainerColor: Color
+            val iconContentColor: Color
+            when (category.palette) {
+                SettingsCategoryPalette.PRIMARY -> {
+                    containerColor = primaryPastel
+                    iconContainerColor = primaryContainer
+                    iconContentColor = onPrimaryContainer
+                }
+                SettingsCategoryPalette.SECONDARY -> {
+                    containerColor = secondaryPastel
+                    iconContainerColor = secondaryContainer
+                    iconContentColor = onSecondaryContainer
+                }
+                SettingsCategoryPalette.TERTIARY -> {
+                    containerColor = tertiaryPastel
+                    iconContainerColor = tertiaryContainer
+                    iconContentColor = onTertiaryContainer
+                }
+            }
+            val onCategoryClick = remember(navController, category.route) {
+                { navController.navigate(category.route) }
+            }
+            Surface(
+                shape = com.codetrio.spatialflow.ui.settings.getSettingsSegmentedShape(index, categoryCount),
+                color = containerColor,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = if (index < categoryCount - 1) segmentedGap else 4.dp)
+            ) {
+                SettingsCategoryItem(
+                    title = category.title,
+                    subtitle = category.subtitle,
+                    icon = category.icon,
+                    iconContainerColor = iconContainerColor,
+                    iconContentColor = iconContentColor,
+                    onClick = onCategoryClick
+                )
+            }
+        }
+
+        item(key = "app_logo", contentType = "app_logo") {
+            AppLogoSection(isLandscape = isLandscape)
+        }
+    }
+}
+
+@Composable
+private fun SupporterBannerSection() {
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+    val isSupporter by prefs.observeKey(KEY_IS_SUPPORTER, false)
+    var showSupportBottomSheet by remember { mutableStateOf(false) }
+
+    SupporterBannerCard(
+        isSupporter = isSupporter,
+        onOpenSupportSheet = { showSupportBottomSheet = true }
+    )
+
+    if (showSupportBottomSheet) {
+        com.codetrio.spatialflow.ui.settings.SupportBottomSheet(
             isSupporter = isSupporter,
-            onOpenSupportSheet = {
-                showSupportBottomSheet = true
+            onDismissRequest = { showSupportBottomSheet = false },
+            onOpenSupportSite = {
+                try {
+                    prefs.edit {
+                        putBoolean(KEY_AWAITING_SUPPORTER_REWARD, true)
+                        putLong(KEY_SUPPORTER_REWARD_LAUNCH_TIME, System.currentTimeMillis())
+                    }
+                    val intent = Intent(Intent.ACTION_VIEW, "https://supportspatialflow.vercel.app/".toUri())
+                    context.startActivity(intent)
+                } catch (_: Exception) {
+                    android.widget.Toast.makeText(context, "Could not open browser", android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         )
+    }
+}
 
-        if (showSupportBottomSheet) {
-            com.codetrio.spatialflow.ui.settings.SupportBottomSheet(
-                isSupporter = isSupporter,
-                onDismissRequest = { showSupportBottomSheet = false },
-                onOpenSupportSite = {
-                    try {
-                        prefs.edit()
-                            .putBoolean(KEY_AWAITING_SUPPORTER_REWARD, true)
-                            .putLong(KEY_SUPPORTER_REWARD_LAUNCH_TIME, System.currentTimeMillis())
-                            .apply()
-                        val intent = Intent(Intent.ACTION_VIEW, "https://supportspatialflow.vercel.app/".toUri())
-                        context.startActivity(intent)
-                    } catch (_: Exception) {
-                        android.widget.Toast.makeText(context, "Could not open browser", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                }
-            )
+@Composable
+private fun MuzoProfileHeroSection(
+    onOpenProfile: () -> Unit,
+    onOpenFriends: () -> Unit
+) {
+    val isMuzoLoggedIn by com.codetrio.spatialflow.data.muzocloud.MuzoCloudClient.isLoggedIn.collectAsStateWithLifecycle()
+    val muzoUser by com.codetrio.spatialflow.data.muzocloud.MuzoCloudClient.currentUser.collectAsStateWithLifecycle()
+
+    MuzoProfileHeroCard(
+        isLoggedIn = isMuzoLoggedIn,
+        user = muzoUser,
+        onOpenProfile = onOpenProfile,
+        onOpenFriends = onOpenFriends
+    )
+}
+
+@Composable
+private fun MuzoFriendsUnreadBadge() {
+    val unreadCounts by com.codetrio.spatialflow.data.muzocloud.MuzoRealtimeClient.unreadCounts.collectAsStateWithLifecycle()
+    val unreadCount = remember(unreadCounts) { unreadCounts.values.sum() }
+    if (unreadCount > 0) {
+        Badge {
+            Text(if (unreadCount > 99) "99+" else "$unreadCount")
         }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        val primaryContainer = MaterialTheme.colorScheme.primaryContainer
-        val onPrimaryContainer = MaterialTheme.colorScheme.onPrimaryContainer
-        val secondaryContainer = MaterialTheme.colorScheme.secondaryContainer
-        val onSecondaryContainer = MaterialTheme.colorScheme.onSecondaryContainer
-        val tertiaryContainer = MaterialTheme.colorScheme.tertiaryContainer
-        val onTertiaryContainer = MaterialTheme.colorScheme.onTertiaryContainer
-
-        val primaryPastel = primaryContainer.copy(alpha = 0.12f)
-        val secondaryPastel = secondaryContainer.copy(alpha = 0.12f)
-        val tertiaryPastel = tertiaryContainer.copy(alpha = 0.12f)
-
-        SettingsGroupCard(
-            containerColors = listOf(
-                primaryPastel,
-                secondaryPastel,
-                tertiaryPastel,
-                primaryPastel,
-                secondaryPastel,
-                tertiaryPastel,
-                primaryPastel,
-                secondaryPastel,
-                tertiaryPastel,
-                primaryPastel
-            ),
-            items = listOf(
-                {
-                    SettingsCategoryItem(
-                        title = "Account & Sync",
-                        subtitle = "YouTube Music login, history sync",
-                        icon = Icons.Rounded.AccountCircle,
-                        iconContainerColor = primaryContainer,
-                        iconContentColor = onPrimaryContainer,
-                        onClick = { navController.navigate(SettingsRoute.Account.route) }
-                    )
-                },
-                {
-                    SettingsCategoryItem(
-                        title = "Playback",
-                        subtitle = "Audio behavior, crossfade, audio focus",
-                        icon = Icons.Rounded.PlayCircle,
-                        iconContainerColor = secondaryContainer,
-                        iconContentColor = onSecondaryContainer,
-                        onClick = { navController.navigate(SettingsRoute.Playback.route) }
-                    )
-                },
-                {
-                    SettingsCategoryItem(
-                        title = "Music Management",
-                        subtitle = "Manage folders, refresh library, storage",
-                        icon = Icons.Rounded.LibraryMusic,
-                        iconContainerColor = tertiaryContainer,
-                        iconContentColor = onTertiaryContainer,
-                        onClick = { navController.navigate(SettingsRoute.MusicManagement.route) }
-                    )
-                },
-                {
-                    SettingsCategoryItem(
-                        title = "Downloads",
-                        subtitle = "Download manager, storage, offline mode & audio format",
-                        icon = Icons.Rounded.Download,
-                        iconContainerColor = primaryContainer,
-                        iconContentColor = onPrimaryContainer,
-                        onClick = { navController.navigate(SettingsRoute.Downloads.route) }
-                    )
-                },
-                {
-                    SettingsCategoryItem(
-                        title = "Appearance",
-                        subtitle = "Themes, layout, visual styles",
-                        icon = Icons.Rounded.Palette,
-                        iconContainerColor = secondaryContainer,
-                        iconContentColor = onSecondaryContainer,
-                        onClick = { navController.navigate(SettingsRoute.Appearance.route) }
-                    )
-                },
-                {
-                    SettingsCategoryItem(
-                        title = "Haptics",
-                        subtitle = "Vibration strength, haptic feedback",
-                        icon = Icons.Rounded.Vibration,
-                        iconContainerColor = tertiaryContainer,
-                        iconContentColor = onTertiaryContainer,
-                        onClick = { navController.navigate(SettingsRoute.Haptics.route) }
-                    )
-                },
-                {
-                    SettingsCategoryItem(
-                        title = "Backup & Restore",
-                        subtitle = "Export and import your library and settings",
-                        icon = Icons.Rounded.SettingsBackupRestore,
-                        iconContainerColor = primaryContainer,
-                        iconContentColor = onPrimaryContainer,
-                        onClick = { navController.navigate(SettingsRoute.BackupRestore.route) }
-                    )
-                },
-                {
-                    SettingsCategoryItem(
-                        title = "Feedback & Bug Reports",
-                        subtitle = "Report issues, request features, export logs",
-                        icon = Icons.Rounded.BugReport,
-                        iconContainerColor = secondaryContainer,
-                        iconContentColor = onSecondaryContainer,
-                        onClick = { navController.navigate(SettingsRoute.Feedback.route) }
-                    )
-                },
-                {
-                    SettingsCategoryItem(
-                        title = "About",
-                        subtitle = "App version, credits, updates",
-                        icon = Icons.Rounded.Info,
-                        iconContainerColor = tertiaryContainer,
-                        iconContentColor = onTertiaryContainer,
-                        onClick = { navController.navigate(SettingsRoute.About.route) }
-                    )
-                }
-            )
-        )
-        
-        AppLogoSection(isLandscape = isLandscape)
     }
 }
 
@@ -2637,209 +3050,227 @@ private fun SettingsCategoryItem(
 }
 
 @Composable
+private fun MuzoProfileHeroCard(
+    isLoggedIn: Boolean,
+    user: com.codetrio.spatialflow.data.muzocloud.MuzoCloudUser?,
+    unreadCount: Int? = null,
+    onOpenProfile: () -> Unit,
+    onOpenFriends: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = SpatialShapes.Large,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ),
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onOpenProfile()
+        }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            val avatarUrl = user?.bestAvatar
+            if (isLoggedIn && !avatarUrl.isNullOrBlank()) {
+                com.codetrio.spatialflow.ui.explore.SpatialImage(
+                    model = avatarUrl,
+                    contentDescription = user.displayTitle,
+                    size = com.codetrio.spatialflow.ui.explore.ImageSemanticSize.AvatarSmall,
+                    shape = CircleShape,
+                    innerBorder = null,
+                    showShimmer = false,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.size(52.dp)
+                )
+            } else {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(52.dp)
+                ) {
+                    if (isLoggedIn) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            Text(
+                                text = (user?.displayTitle?.firstOrNull() ?: 'M').uppercase(),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    } else {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isLoggedIn) (user?.displayTitle ?: "Muzo Listener") else "Sign in with Muzo",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = if (isLoggedIn) {
+                        val handle = user?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
+                        handle ?: user?.email.orEmpty().ifBlank { "Profile & Connectors" }
+                    } else {
+                        "Profile, Friends, Chats & Connectors"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (isLoggedIn) {
+                FilledTonalButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenFriends()
+                    },
+                    shape = SpatialShapes.Pill,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    BadgedBox(
+                        badge = {
+                            if (unreadCount != null) {
+                                if (unreadCount > 0) {
+                                    Badge {
+                                        Text(if (unreadCount > 99) "99+" else "$unreadCount")
+                                    }
+                                }
+                            } else {
+                                MuzoFriendsUnreadBadge()
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Group,
+                            contentDescription = "Friends",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Friends",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SupporterBannerCard(
     isSupporter: Boolean,
     onOpenSupportSheet: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
 
-    if (isSupporter) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = SpatialShapes.Large,
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainer
-            ),
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onOpenSupportSheet()
-            }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = SpatialShapes.Large,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
+        ),
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onOpenSupportSheet()
+        }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp)
+            Surface(
+                shape = SpatialShapes.Medium,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(36.dp)
             ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    Icon(
+                        imageVector = if (isSupporter) Icons.Rounded.Verified else Icons.Rounded.Favorite,
+                        contentDescription = if (isSupporter) "Supporter" else "Support",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Surface(
-                        shape = SpatialShapes.Medium,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                            Icon(
-                                imageVector = Icons.Rounded.Verified,
-                                contentDescription = "Supporter",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.width(16.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Text(
+                        text = if (isSupporter) "SpatialFlow Supporter" else "Support SpatialFlow",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (isSupporter) {
+                        Surface(
+                            shape = SpatialShapes.Pill,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                         ) {
                             Text(
-                                text = "SpatialFlow Supporter",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Surface(
-                                shape = SpatialShapes.Pill,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Text(
-                                        text = "ACTIVE",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = 0.5.sp
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Thank you for supporting SpatialFlow! Your supporter badge is active.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                FilledTonalButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onOpenSupportSheet()
-                    },
-                    shape = SpatialShapes.MediumLarge,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                    ),
-                    contentPadding = PaddingValues(vertical = 12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Favorite,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Support Again",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-    } else {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = SpatialShapes.Large,
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainer
-            ),
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onOpenSupportSheet()
-            }
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = SpatialShapes.Medium,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                            Icon(
-                                imageVector = Icons.Rounded.Favorite,
-                                contentDescription = "Support",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(24.dp)
+                                text = "ACTIVE",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.5.sp
+                                ),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
                     }
-
-                    Spacer(modifier = Modifier.width(16.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Support SpatialFlow",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "Star on GitHub, watch an offer, or direct tip via UPI.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Button(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onOpenSupportSheet()
-                    },
-                    shape = SpatialShapes.MediumLarge,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    contentPadding = PaddingValues(vertical = 12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Favorite,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Support SpatialFlow",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                Text(
+                    text = if (isSupporter) "Thank you for supporting!" else "Star, offer, or direct tip",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
+
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -3145,7 +3576,11 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                                 )
                                 val url =
                                     "https://github.com/MythicalSHUB/SpatialFlow/issues/new?title=$title&body=$body"
-                                context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                                }.onFailure {
+                                    SnackbarController.showMessage("No browser app found to open link")
+                                }
                             }
                         )
                     },
@@ -3198,12 +3633,14 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                                         "Report template copied. Paste in Telegram.",
                                         android.widget.Toast.LENGTH_LONG
                                     ).show()
-                                    context.startActivity(
-                                        Intent(
-                                            Intent.ACTION_VIEW,
-                                            Uri.parse("https://t.me/SpatialFlow")
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                Intent.ACTION_VIEW,
+                                                Uri.parse("https://t.me/SpatialFlow")
+                                            )
                                         )
-                                    )
+                                    }
                                 }
                             }
                         )
@@ -3238,7 +3675,11 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                                 )
                                 val url =
                                     "https://github.com/MythicalSHUB/SpatialFlow/issues/new?title=$title&body=$body"
-                                context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                                }.onFailure {
+                                    SnackbarController.showMessage("No browser app found to open link")
+                                }
                             }
                         )
                     },
@@ -3267,12 +3708,14 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                             modifier = Modifier.clickable {
                                 try {
-                                    context.startActivity(
-                                        Intent(
-                                            Intent.ACTION_VIEW,
-                                            Uri.parse("https://t.me/SpatialFlow")
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                Intent.ACTION_VIEW,
+                                                Uri.parse("https://t.me/SpatialFlow")
+                                            )
                                         )
-                                    )
+                                    }
                                 } catch (e: Exception) {
                                     android.widget.Toast.makeText(
                                         context,
@@ -3374,12 +3817,16 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                                     putExtra(Intent.EXTRA_TEXT, debugInfo)
                                     type = "text/plain"
                                 }
-                                context.startActivity(
-                                    Intent.createChooser(
-                                        sendIntent,
-                                        "Export Logs"
+                                runCatching {
+                                    context.startActivity(
+                                        Intent.createChooser(
+                                            sendIntent,
+                                            "Export Logs"
+                                        )
                                     )
-                                )
+                                }.onFailure {
+                                    SnackbarController.showMessage("No app found to export logs")
+                                }
                             }
                         )
                     },
@@ -3412,559 +3859,6 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
                     }
                 )
             )
-        }
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// DOWNLOADS SCREEN (MATERIAL 3 EXPRESSIVE)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
-@Composable
-private fun DownloadsScreen(
-    navController: androidx.navigation.NavController,
-    wifiOnlyDownload: Boolean,
-    onWifiOnlyDownloadChange: (Boolean) -> Unit,
-    downloadAudioQuality: String,
-    onDownloadAudioQualityChange: (String) -> Unit,
-    downloadAudioFormat: String,
-    onDownloadAudioFormatChange: (String) -> Unit,
-    autoDownloadFavorites: Boolean,
-    onAutoDownloadFavoritesChange: (Boolean) -> Unit,
-    offlineLyrics: Boolean,
-    onOfflineLyricsChange: (Boolean) -> Unit,
-    offlineOnlyMode: Boolean,
-    onOfflineOnlyModeChange: (Boolean) -> Unit,
-    downloadFolder: String?,
-    onDownloadFolderClick: () -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var selectedTab by remember { mutableStateOf(0) }
-    var downloadedSongs by remember { mutableStateOf(emptyList<com.codetrio.spatialflow.model.SongItem>()) }
-    var storageBytes by remember { mutableStateOf(0L) }
-    var songToDeleteConfirm by remember { mutableStateOf<com.codetrio.spatialflow.model.SongItem?>(null) }
-    val downloadProgressMap by com.codetrio.spatialflow.util.SongDownloader.downloadProgress.collectAsStateWithLifecycle()
-
-    fun refreshData() {
-        scope.launch(Dispatchers.IO) {
-            val songs = com.codetrio.spatialflow.util.SongDownloader.getAllDownloadedSongs(context)
-            val bytes = com.codetrio.spatialflow.util.SongDownloader.getDownloadedStorageBytes(context)
-            withContext(Dispatchers.Main) {
-                downloadedSongs = songs
-                storageBytes = bytes
-            }
-        }
-    }
-
-    fun formatStorage(bytes: Long): String {
-        if (bytes <= 0) return "0 B"
-        val units = arrayOf("B", "KB", "MB", "GB")
-        val digitGroups = (Math.log10(bytes.toDouble()) / Math.log10(1024.0)).toInt().coerceAtMost(units.size - 1)
-        return DecimalFormat("#.##").format(bytes / Math.pow(1024.0, digitGroups.toDouble())) + " " + units[digitGroups]
-    }
-
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                refreshData()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
-    if (songToDeleteConfirm != null) {
-        val s = songToDeleteConfirm!!
-        AlertDialog(
-            onDismissRequest = { songToDeleteConfirm = null },
-            title = { Text("Delete Track?", fontWeight = FontWeight.Bold) },
-            text = { Text("Are you sure you want to delete '${s.title}' by ${s.artist} from offline storage?") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val target = songToDeleteConfirm
-                        songToDeleteConfirm = null
-                        if (target != null) {
-                            com.codetrio.spatialflow.util.SongDownloader.deleteDownloadedSong(context, target)
-                            refreshData()
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { songToDeleteConfirm = null }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
-    Scaffold(
-        topBar = { SettingsDetailTopBar("Downloads") { navController.popBackStack() } }
-    ) { paddingValues ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-        ) {
-            val haptic = LocalHapticFeedback.current
-
-            ButtonGroup(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                expandedRatio = 0.25f,
-                overflowIndicator = {}
-            ) {
-                val scope = this
-                val tabs = listOf(
-                    Triple(0, Icons.Rounded.Download, "Manager & Format"),
-                    Triple(1, Icons.Rounded.MusicNote, "Tracks (${downloadedSongs.size})")
-                )
-                tabs.forEach { (tabIdx, iconVector, label) ->
-                    val checked = selectedTab == tabIdx
-                    customItem(
-                        buttonGroupContent = {
-                            val interactionSource = remember { MutableInteractionSource() }
-                            val isPressed by interactionSource.collectIsPressedAsState()
-                            val cornerRadius by animateDpAsState(
-                                targetValue = if (isPressed) 6.dp else if (checked) 20.dp else 10.dp,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium
-                                ),
-                                label = "DownloadsTabCorner"
-                            )
-
-                            Button(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    selectedTab = tabIdx
-                                    refreshData()
-                                },
-                                modifier = with(scope) {
-                                    Modifier
-                                        .animateWidth(interactionSource)
-                                        .weight(1f)
-                                        .height(48.dp)
-                                },
-                                interactionSource = interactionSource,
-                                shape = RoundedCornerShape(cornerRadius),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    contentColor = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                                ),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
-                                ) {
-                                    Icon(
-                                        imageVector = iconVector,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                }
-                            }
-                        },
-                        menuContent = {}
-                    )
-                }
-            }
-
-            if (selectedTab == 0) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 24.dp)
-                        .padding(bottom = 120.dp)
-                ) {
-                    SettingsHeader("Storage & Offline Status")
-                    Card(
-                        shape = RoundedCornerShape(24.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 16.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(20.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column {
-                                    Text(
-                                        text = "${downloadedSongs.size} Tracks Saved",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = "${formatStorage(storageBytes)} used by SpatialFlow downloads",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (downloadProgressMap.isNotEmpty()) {
-                                    CircularWavyProgressIndicator(
-                                        modifier = Modifier.size(32.dp),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Rounded.DownloadDone,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(32.dp)
-                                    )
-                                }
-                            }
-
-                            Spacer(Modifier.height(16.dp))
-
-                            if (downloadProgressMap.isNotEmpty()) {
-                                Text(
-                                    text = "Active Downloading (${downloadProgressMap.size} files)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                LinearWavyProgressIndicator(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(8.dp),
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            } else {
-                                val progressFloat = (storageBytes.toFloat() / (1024 * 1024 * 1024 * 5f)).coerceIn(0.02f, 1f)
-                                LinearWavyProgressIndicator(
-                                    progress = { progressFloat },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(8.dp),
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-
-                            Spacer(Modifier.height(16.dp))
-
-                            Button(
-                                onClick = { selectedTab = 1 },
-                                shape = RoundedCornerShape(24.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Rounded.MusicNote, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("View All Tracks")
-                            }
-                        }
-                    }
-
-                    SettingsHeader("Offline & Network Behavior")
-                    SettingsGroupCard(
-                        items = listOf(
-                            {
-                                ListItem(
-                                    headlineContent = { Text("Offline Only Mode") },
-                                    supportingContent = { Text("Hide remote streams and prioritize local downloads") },
-                                    leadingContent = {
-                                        ToggleButton(
-                                            checked = offlineOnlyMode,
-                                            onCheckedChange = onOfflineOnlyModeChange,
-                                            shapes = ToggleButtonDefaults.shapes(shape = if (offlineOnlyMode) RoundedCornerShape(16.dp) else CircleShape),
-                                            colors = ToggleButtonDefaults.toggleButtonColors(
-                                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                            )
-                                        ) {
-                                            Icon(Icons.Rounded.DownloadForOffline, contentDescription = null)
-                                        }
-                                    },
-                                    trailingContent = {
-                                        Switch(
-                                            checked = offlineOnlyMode,
-                                            onCheckedChange = onOfflineOnlyModeChange
-                                        )
-                                    }
-                                )
-                            },
-                            {
-                                ListItem(
-                                    headlineContent = { Text("Download over Wi-Fi Only") },
-                                    supportingContent = { Text("Prevent downloading songs on cellular mobile data") },
-                                    leadingContent = {
-                                        ToggleButton(
-                                            checked = wifiOnlyDownload,
-                                            onCheckedChange = onWifiOnlyDownloadChange,
-                                            shapes = ToggleButtonDefaults.shapes(shape = if (wifiOnlyDownload) RoundedCornerShape(16.dp) else CircleShape),
-                                            colors = ToggleButtonDefaults.toggleButtonColors(
-                                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                            )
-                                        ) {
-                                            Icon(if (wifiOnlyDownload) Icons.Rounded.Wifi else Icons.Rounded.SignalWifiOff, contentDescription = null)
-                                        }
-                                    },
-                                    trailingContent = {
-                                        Switch(
-                                            checked = wifiOnlyDownload,
-                                            onCheckedChange = onWifiOnlyDownloadChange
-                                        )
-                                    }
-                                )
-                            },
-                            {
-                                ListItem(
-                                    headlineContent = { Text("Auto-Download Favorites") },
-                                    supportingContent = { Text("Automatically download tracks when added to Favorites") },
-                                    leadingContent = {
-                                        ToggleButton(
-                                            checked = autoDownloadFavorites,
-                                            onCheckedChange = onAutoDownloadFavoritesChange,
-                                            shapes = ToggleButtonDefaults.shapes(shape = if (autoDownloadFavorites) RoundedCornerShape(16.dp) else CircleShape),
-                                            colors = ToggleButtonDefaults.toggleButtonColors(
-                                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                            )
-                                        ) {
-                                            Icon(Icons.Rounded.Download, contentDescription = null)
-                                        }
-                                    },
-                                    trailingContent = {
-                                        Switch(
-                                            checked = autoDownloadFavorites,
-                                            onCheckedChange = onAutoDownloadFavoritesChange
-                                        )
-                                    }
-                                )
-                            },
-                            {
-                                ListItem(
-                                    headlineContent = { Text("Offline Synced Lyrics") },
-                                    supportingContent = { Text("Fetch and save LRC lyrics files alongside tracks") },
-                                    leadingContent = {
-                                        ToggleButton(
-                                            checked = offlineLyrics,
-                                            onCheckedChange = onOfflineLyricsChange,
-                                            shapes = ToggleButtonDefaults.shapes(shape = if (offlineLyrics) RoundedCornerShape(16.dp) else CircleShape),
-                                            colors = ToggleButtonDefaults.toggleButtonColors(
-                                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                            )
-                                        ) {
-                                            Icon(Icons.Rounded.Lyrics, contentDescription = null)
-                                        }
-                                    },
-                                    trailingContent = {
-                                        Switch(
-                                            checked = offlineLyrics,
-                                            onCheckedChange = onOfflineLyricsChange
-                                        )
-                                    }
-                                )
-                            }
-                        )
-                    )
-
-                    SettingsHeader("Format & Quality")
-                    Card(
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 16.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text(
-                                text = "Audio Container Format",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Opus provides higher efficiency; MP3 offers maximum legacy compatibility",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(12.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                listOf("Opus", "MP3", "FLAC").forEach { fmt ->
-                                    val selected = downloadAudioFormat.equals(fmt, ignoreCase = true)
-                                    FilledTonalButton(
-                                        onClick = { onDownloadAudioFormatChange(fmt) },
-                                        colors = if (selected)
-                                            ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary)
-                                        else ButtonDefaults.filledTonalButtonColors(),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                    ) {
-                                        Text(fmt, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-
-                            Spacer(Modifier.height(20.dp))
-
-                            Text(
-                                text = "Audio Bitrate Quality",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "High (256/320kbps), Medium (160kbps), Data Saver (96kbps)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(12.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                listOf("High", "Medium", "Low").forEach { q ->
-                                    val selected = downloadAudioQuality.equals(q, ignoreCase = true)
-                                    FilledTonalButton(
-                                        onClick = { onDownloadAudioQualityChange(q) },
-                                        colors = if (selected)
-                                            ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.secondary, contentColor = MaterialTheme.colorScheme.onSecondary)
-                                        else ButtonDefaults.filledTonalButtonColors(),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                    ) {
-                                        Text(
-                                            text = if (q == "Low") "Data Saver" else q,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    SettingsHeader("Storage Destination")
-                    SettingsGroupCard(
-                        items = listOf(
-                            {
-                                ListItem(
-                                    headlineContent = { Text("Download Directory") },
-                                    supportingContent = { Text(downloadFolder ?: "Default: Downloads / SpatialFlow / Songs") },
-                                    leadingContent = { Icon(Icons.Rounded.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                    modifier = Modifier.clickable { onDownloadFolderClick() }
-                                )
-                            }
-                        )
-                    )
-                }
-
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 24.dp)
-                ) {
-                    SettingsHeader("Downloaded Offline Songs (${downloadedSongs.size})")
-
-                    if (downloadedSongs.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(
-                                    Icons.Rounded.Download,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(56.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(Modifier.height(12.dp))
-                                Text(
-                                    "No downloaded songs yet",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    "Downloaded tracks will appear here for offline playback",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    } else {
-                        androidx.compose.foundation.lazy.LazyColumn(
-                            contentPadding = PaddingValues(bottom = 120.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            itemsIndexed(
-                                items = downloadedSongs,
-                                key = { idx, song -> "dl_song_${idx}_${song.id}" }
-                            ) { _, song ->
-                                Card(
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    ListItem(
-                                        headlineContent = { Text(song.title, maxLines = 1, fontWeight = FontWeight.SemiBold) },
-                                        supportingContent = { Text(song.artist, maxLines = 1) },
-                                        leadingContent = {
-                                            Surface(
-                                                shape = RoundedCornerShape(16.dp.concentricInner(8.dp)),
-                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                modifier = Modifier.size(44.dp)
-                                            ) {
-                                                SpatialImage(
-                                                    model = song,
-                                                    contentDescription = null,
-                                                    size = ImageSemanticSize.ThumbnailSmall,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    error = painterResource(id = R.drawable.default_album_art)
-                                                )
-                                            }
-                                        },
-                                        trailingContent = {
-                                            IconButton(
-                                                onClick = {
-                                                    songToDeleteConfirm = song
-                                                }
-                                            ) {
-                                                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
-                                            }
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }

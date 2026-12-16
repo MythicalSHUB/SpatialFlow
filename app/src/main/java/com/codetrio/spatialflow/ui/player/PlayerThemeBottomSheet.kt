@@ -1,6 +1,8 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.player
 
-import androidx.compose.foundation.clickable
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,24 +14,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.ViewArray
+import androidx.compose.material.icons.rounded.ViewStream
+import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.codetrio.spatialflow.ui.settings.SegmentedSelectionList
+import com.codetrio.spatialflow.ui.settings.SelectionOption
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -38,8 +43,26 @@ fun PlayerThemeBottomSheet(
     currentTheme: String,
     onThemeSelect: (String) -> Unit
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val options = listOf(
+        SelectionOption(
+            key = "fluid",
+            title = "Fluid Theme",
+            description = "Organic mesh gradient with drifting colors and video motion art when available",
+            icon = Icons.Rounded.WaterDrop
+        ),
+        SelectionOption(
+            key = "static",
+            title = "Static Theme",
+            description = "Single solid background color with video motion art when available",
+            icon = Icons.Rounded.Palette
+        )
+    )
+
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
+        sheetState = sheetState,
         dragHandle = { BottomSheetDefaults.DragHandle() }
     ) {
         Column(
@@ -52,84 +75,38 @@ fun PlayerThemeBottomSheet(
             Text(
                 text = "Player Theme",
                 style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 16.dp)
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Choose the visual atmosphere for the Now Playing screen",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // Option 1: Fluid Theme
-            ListItem(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onThemeSelect("fluid") },
-                headlineContent = {
-                    Text(
-                        text = "Fluid Theme",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                },
-                supportingContent = {
-                    Text(
-                        text = "Organic mesh gradient with drifting colors and video motion art when available.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                trailingContent = {
-                    RadioButton(
-                        selected = currentTheme == "fluid",
-                        onClick = { onThemeSelect("fluid") }
-                    )
-                },
-                colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent)
+            Spacer(modifier = Modifier.height(16.dp))
+
+            SegmentedSelectionList(
+                options = options,
+                selectedKey = currentTheme,
+                onSelect = onThemeSelect
             )
 
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.15f),
-                thickness = 1.dp,
-                modifier = Modifier.padding(vertical = 8.dp)
-            )
+            Spacer(modifier = Modifier.height(24.dp))
 
-            // Option 2: Static Theme
-            ListItem(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onThemeSelect("static") },
-                headlineContent = {
-                    Text(
-                        text = "Static Theme",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                },
-                supportingContent = {
-                    Text(
-                        text = "Single solid background color with video motion art when available.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                trailingContent = {
-                    RadioButton(
-                        selected = currentTheme == "static",
-                        onClick = { onThemeSelect("static") }
-                    )
-                },
-                colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent)
-            )
-
-            Spacer(modifier = Modifier.height(28.dp))
-
-            // Close Button
             Button(
                 onClick = onDismissRequest,
-                shape = RoundedCornerShape(24.dp),
+                shapes = ExpressiveButtonTokens.shapes(),
                 colors = ButtonDefaults.filledTonalButtonColors(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
             ) {
-                Icon(Icons.Default.Close, contentDescription = "Close Theme Selector", modifier = Modifier.size(18.dp))
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Close Theme Selector",
+                    modifier = Modifier.size(18.dp)
+                )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Close", fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
@@ -144,8 +121,26 @@ fun NavStyleBottomSheet(
     currentStyle: String,
     onStyleSelect: (String) -> Unit
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val options = listOf(
+        SelectionOption(
+            key = "docked",
+            title = "Docked Navigation Bar",
+            description = "Classic full-width bottom navigation bar docked at the bottom of the screen",
+            icon = Icons.Rounded.ViewStream
+        ),
+        SelectionOption(
+            key = "floating",
+            title = "Floating Expressive Bar",
+            description = "Floating pill navigation bar with dynamic morphing pills and tactile spring animations",
+            icon = Icons.Rounded.ViewArray
+        )
+    )
+
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
+        sheetState = sheetState,
         dragHandle = { BottomSheetDefaults.DragHandle() }
     ) {
         Column(
@@ -158,88 +153,41 @@ fun NavStyleBottomSheet(
             Text(
                 text = "Navigation Bar Style",
                 style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 16.dp)
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Select your preferred navigation bar design and animations",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // Option 1: Docked Style
-            ListItem(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onStyleSelect("docked") },
-                headlineContent = {
-                    Text(
-                        text = "Docked Navigation Bar",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                },
-                supportingContent = {
-                    Text(
-                        text = "Classic full-width bottom navigation bar docked at the bottom of the screen.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                trailingContent = {
-                    RadioButton(
-                        selected = currentStyle == "docked",
-                        onClick = { onStyleSelect("docked") }
-                    )
-                },
-                colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent)
+            Spacer(modifier = Modifier.height(16.dp))
+
+            SegmentedSelectionList(
+                options = options,
+                selectedKey = currentStyle,
+                onSelect = onStyleSelect
             )
 
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.15f),
-                thickness = 1.dp,
-                modifier = Modifier.padding(vertical = 8.dp)
-            )
+            Spacer(modifier = Modifier.height(24.dp))
 
-            // Option 2: Floating Expressive Style
-            ListItem(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onStyleSelect("floating") },
-                headlineContent = {
-                    Text(
-                        text = "Floating Expressive Bar",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                },
-                supportingContent = {
-                    Text(
-                        text = "Floating pill navigation bar with dynamic morphing pills and tactile spring animations.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                trailingContent = {
-                    RadioButton(
-                        selected = currentStyle == "floating",
-                        onClick = { onStyleSelect("floating") }
-                    )
-                },
-                colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent)
-            )
-
-            Spacer(modifier = Modifier.height(28.dp))
-
-            // Close Button
             Button(
                 onClick = onDismissRequest,
-                shape = RoundedCornerShape(24.dp),
+                shapes = ExpressiveButtonTokens.shapes(),
                 colors = ButtonDefaults.filledTonalButtonColors(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
             ) {
-                Icon(Icons.Default.Close, contentDescription = "Close Nav Style Selector", modifier = Modifier.size(18.dp))
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Close Nav Style Selector",
+                    modifier = Modifier.size(18.dp)
+                )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Close", fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
 }
-

@@ -5,6 +5,9 @@ import com.codetrio.spatialflow.BuildConfig
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.metrolist.innertubex.models.YouTubeClient
+import io.ktor.client.statement.bodyAsText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -35,7 +38,7 @@ object SongCreditsResolver {
     private val cache = ConcurrentHashMap<String, SongCreditsData>()
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        com.codetrio.spatialflow.data.network.NetworkHub.newApiBuilder()
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(4, TimeUnit.SECONDS)
             .build()
@@ -58,12 +61,18 @@ object SongCreditsResolver {
         val resolvedGenres = mutableListOf<String>()
         var isVerified = false
 
-        // Strategy 1: InnerTube Official Credits Endpoint
+        // Strategy 1: InnerTubeX Official Credits Endpoint
         try {
-            val nextResponse = InnerTubeClient.next(song.videoId)
+            val nextText = InnerTubeBase.innerTube.next(YouTubeClient.WEB_REMIX, videoId = song.videoId).bodyAsText()
+            val nextResponse = JsonParser.parseString(nextText).asJsonObject
             val creditsEndpoint = findCreditsBrowseEndpoint(nextResponse)
             if (creditsEndpoint != null) {
-                val browseResponse = InnerTubeClient.browse(creditsEndpoint.first, creditsEndpoint.second)
+                val browseText = InnerTubeBase.innerTube.browse(
+                    YouTubeClient.WEB_REMIX,
+                    browseId = creditsEndpoint.first,
+                    params = creditsEndpoint.second,
+                ).bodyAsText()
+                val browseResponse = JsonParser.parseString(browseText).asJsonObject
                 val parsed = parseInnerTubeCreditsResponse(browseResponse)
                 if (parsed.performers.isNotEmpty()) {
                     parsed.performers.forEach { if (!parsedPerformers.contains(it)) parsedPerformers.add(it) }
@@ -84,7 +93,8 @@ object SongCreditsResolver {
         // Strategy 2: YouTube Video Description Parser (Standard YouTube Music Upload Format)
         if (!isVerified || resolvedWriters.isEmpty()) {
             try {
-                val playerResp = InnerTubeClient.player(song.videoId)
+                val playerText = InnerTubeBase.innerTube.player(YouTubeClient.WEB_REMIX, song.videoId).bodyAsText()
+                val playerResp = JsonParser.parseString(playerText).asJsonObject
                 val description = playerResp.getAsJsonObject("videoDetails")?.get("shortDescription")?.asString
                 if (!description.isNullOrBlank()) {
                     val descCredits = parseDescriptionCredits(description)

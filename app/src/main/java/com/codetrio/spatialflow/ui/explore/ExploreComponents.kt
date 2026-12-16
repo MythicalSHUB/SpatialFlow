@@ -3,6 +3,7 @@
 package com.codetrio.spatialflow.ui.explore
  
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -17,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,9 +38,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -99,8 +103,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -110,16 +114,24 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import com.codetrio.spatialflow.ui.components.damageBoundary
 import com.codetrio.spatialflow.ui.theme.SpatialShapes
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -139,8 +151,9 @@ import com.codetrio.spatialflow.data.innertube.OnlinePlaylist
 import com.codetrio.spatialflow.data.innertube.OnlineSong
 import com.codetrio.spatialflow.data.innertube.SearchItem
 import com.codetrio.spatialflow.data.innertube.isWidescreenVideo
+import androidx.compose.material.icons.rounded.Explicit
 import com.codetrio.spatialflow.data.innertube.preferredThumbnailRatio
-import com.codetrio.spatialflow.data.innertube.resize
+import com.codetrio.spatialflow.data.innertube.stableKey
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.ui.components.SwipeToEnqueueContainer
 import com.codetrio.spatialflow.util.FavoritesManager
@@ -309,6 +322,22 @@ val LocalShimmerOffset = androidx.compose.runtime.compositionLocalOf { 0f }
  * shimmer offset that all child [ShimmerModifier] elements read, producing
  * one cohesive diagonal sweep across the entire skeleton layout.
  */
+private val BentoCardShape = RoundedCornerShape(24.dp)
+private val SpeedDialCardShape = RoundedCornerShape(12.dp)
+private val DiscoverCardShape = RoundedCornerShape(16.dp)
+private val CarouselCardShape = RoundedCornerShape(8.dp)
+private val DurationBadgeShape = RoundedCornerShape(4.dp)
+private val SongRowShape = RoundedCornerShape(12.dp)
+private val CommunityCardShape = RoundedCornerShape(24.dp)
+private val CommunityArtworkShape = RoundedCornerShape(18.dp)
+private val CommunityPlayShape = RoundedCornerShape(16.dp)
+private val CommunityActionShape = RoundedCornerShape(14.dp)
+private val CommunityPressedShape = RoundedCornerShape(8.dp)
+private val ExpressivePressSpring = spring<Float>(
+    dampingRatio = Spring.DampingRatioMediumBouncy,
+    stiffness = Spring.StiffnessMedium
+)
+
 @Composable
 fun UnifiedShimmerProvider(content: @Composable () -> Unit) {
     val transition = rememberInfiniteTransition(label = "unified_shimmer")
@@ -322,13 +351,15 @@ fun UnifiedShimmerProvider(content: @Composable () -> Unit) {
         label = "unified_shimmer_offset"
     )
     androidx.compose.runtime.CompositionLocalProvider(LocalShimmerOffset provides shimmerOffset) {
-        content()
+        Box(modifier = Modifier.damageBoundary()) {
+            content()
+        }
     }
 }
 
 /**
  * Standard UI Shimmer Modifier to render placeholder skeleton states efficiently.
- * Reads from [LocalShimmerOffset] so all elements share a single diagonal sweep.
+ * Caches gradient brush in [drawWithCache] without continuous `onGloballyPositioned`.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -355,7 +386,6 @@ fun ShimmerModifier(
     }
 
     val globalShimmerOffset = LocalShimmerOffset.current
-    var posInRoot by remember { mutableStateOf(Offset.Zero) }
     val colorLow = MaterialTheme.colorScheme.surfaceContainerLow
     val colorHigh = MaterialTheme.colorScheme.surfaceContainerHigh
 
@@ -363,20 +393,19 @@ fun ShimmerModifier(
         modifier = Modifier
             .size(width = width, height = height)
             .clip(finalShape)
-            .onGloballyPositioned { coords ->
-                posInRoot = coords.positionInRoot()
-            }
-            .drawWithContent {
-                drawContent()
-                // Offset the shared sweep band by this element's root position
-                // so the gradient appears to sweep across the entire screen as one.
-                val localOffset = globalShimmerOffset - posInRoot.x - posInRoot.y
-                val brush = Brush.linearGradient(
-                    colors = listOf(colorLow, colorHigh, colorLow),
-                    start = Offset(localOffset, localOffset),
-                    end = Offset(localOffset + 600f, localOffset + 600f)
+            .background(colorLow)
+            .drawWithCache {
+                val bandBrush = Brush.linearGradient(
+                    colors = listOf(Color.Transparent, colorHigh, Color.Transparent),
+                    start = Offset.Zero,
+                    end = Offset(600f, 600f)
                 )
-                drawRect(brush = brush)
+                onDrawBehind {
+                    val shift = (globalShimmerOffset % 1800f) - 600f
+                    translate(left = shift, top = shift * 0.35f) {
+                        drawRect(brush = bandBrush)
+                    }
+                }
             }
     )
 }
@@ -385,31 +414,93 @@ fun Modifier.shimmerEffect(shape: Shape = RoundedCornerShape(8.dp)): Modifier =
     clip(shape).background(Color.Transparent)
 
 /**
- * Material 3 Expressive spring press scale modifier.
- * Animates touch press scale below recomposition layer via graphicsLayer.
+ * Material 3 Expressive spring press scale modifier implemented via [Modifier.Node]
+ * to eliminate `Modifier.composed` subcomposition overhead and stay purely in the Draw phase.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 fun Modifier.expressivePressScale(
     interactionSource: MutableInteractionSource,
     targetScale: Float = 0.95f
-): Modifier = composed {
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) targetScale else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "expressive_press_scale"
-    )
-    this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
+): Modifier = this then ExpressivePressScaleElement(interactionSource, targetScale)
+
+private data class ExpressivePressScaleElement(
+    val interactionSource: MutableInteractionSource,
+    val targetScale: Float
+) : ModifierNodeElement<ExpressivePressScaleNode>() {
+    override fun create(): ExpressivePressScaleNode =
+        ExpressivePressScaleNode(interactionSource, targetScale)
+
+    override fun update(node: ExpressivePressScaleNode) {
+        node.updateParams(interactionSource, targetScale)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "expressivePressScale"
+        properties["targetScale"] = targetScale
+    }
+}
+
+private class ExpressivePressScaleNode(
+    private var interactionSource: MutableInteractionSource,
+    private var targetScale: Float
+) : DrawModifierNode, Modifier.Node() {
+    private val scaleAnim = Animatable(1f)
+    private var collectJob: Job? = null
+
+    override fun onAttach() {
+        startCollecting()
+    }
+
+    fun updateParams(newSource: MutableInteractionSource, newTargetScale: Float) {
+        val sourceChanged = interactionSource !== newSource
+        interactionSource = newSource
+        targetScale = newTargetScale
+        if (sourceChanged && isAttached) {
+            startCollecting()
+        }
+    }
+
+    private fun startCollecting() {
+        collectJob?.cancel()
+        collectJob = coroutineScope.launch {
+            var activePresses = 0
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> {
+                        activePresses++
+                        launch { scaleAnim.animateTo(targetScale, ExpressivePressSpring) }
+                    }
+                    is PressInteraction.Release,
+                    is PressInteraction.Cancel -> {
+                        activePresses = (activePresses - 1).coerceAtLeast(0)
+                        if (activePresses == 0) {
+                            launch { scaleAnim.animateTo(1f, ExpressivePressSpring) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        val s = scaleAnim.value
+        if (s == 1f) {
+            drawContent()
+        } else {
+            scale(scale = s, pivot = center) {
+                this@draw.drawContent()
+            }
+        }
+    }
+
+    override fun onDetach() {
+        collectJob?.cancel()
+        collectJob = null
     }
 }
 
 /**
  * Rhythmic audio level indicators used to communicate "now playing" context visually.
+ * Isolated via [damageBoundary] so infinite frames never trigger full-window backdrop re-blur.
  */
 @Composable
 fun AnimatedEqualizerBars(
@@ -432,7 +523,11 @@ fun AnimatedEqualizerBars(
         animationSpec = infiniteRepeatable(animation = tween(550, easing = LinearEasing), repeatMode = RepeatMode.Reverse),
         label = "bar3"
     )
-    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
+    Row(
+        modifier = modifier.damageBoundary(),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
         val barWidth = 3.dp
         Box(
             modifier = Modifier
@@ -477,7 +572,7 @@ fun HomeFeedSkeleton() {
             modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
             contentPadding = PaddingValues(bottom = 120.dp)
         ) {
-            item {
+            item(key = "skel-header", contentType = "skel_header") {
                 Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp)) {
                     ShimmerModifier(width = 160.dp, height = 40.dp, shape = RoundedCornerShape(12.dp))
                     Spacer(modifier = Modifier.height(20.dp))
@@ -489,7 +584,7 @@ fun HomeFeedSkeleton() {
                     }
                 }
             }
-            items(4) {
+            items(count = 4, key = { "skel-sec-$it" }, contentType = { "skel_section" }) {
                 Column(modifier = Modifier.padding(vertical = 10.dp)) {
                     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -497,7 +592,7 @@ fun HomeFeedSkeleton() {
                         ShimmerModifier(width = 64.dp, height = 28.dp, shape = CircleShape)
                     }
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(4) {
+                        items(count = 4, key = { "skel-card-$it" }, contentType = { "skel_card" }) {
                             Column(horizontalAlignment = Alignment.Start) {
                                 ShimmerModifier(width = 170.dp, height = 170.dp, useMorphingLoadingShape = true)
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -837,12 +932,152 @@ fun SearchSectionHeader(
 
 // ===== Search Result Item =====
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun YouTubeVideoSearchCard(
+    song: OnlineSong,
+    isCurrentlyPlaying: Boolean,
+    isLoading: Boolean,
+    onTouchDown: () -> Unit = {},
+    onClick: () -> Unit,
+    onMenuClick: (() -> Unit)? = null
+) {
+    val handleCardClick = remember(onTouchDown, onClick) {
+        {
+            onTouchDown()
+            onClick()
+        }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .combinedClickable(
+                onClick = handleCardClick,
+                onLongClick = onMenuClick
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+        ) {
+            val hdCandidate = remember(song.thumbnailUrl) {
+                com.codetrio.spatialflow.data.innertube.InnerTubePageMapper.ytimgHq720Candidate(song.thumbnailUrl)
+            }
+            var thumbUrl by remember(song.thumbnailUrl) { mutableStateOf(hdCandidate ?: song.thumbnailUrl) }
+            SpatialImage(
+                model = thumbUrl,
+                contentDescription = song.title,
+                size = ImageSemanticSize.Hero,
+                shape = RoundedCornerShape(12.dp),
+                aspectRatio = 16f / 9f,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                onError = {
+                    if (thumbUrl != song.thumbnailUrl) thumbUrl = song.thumbnailUrl
+                }
+            )
+            if (isCurrentlyPlaying || isLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isLoading) {
+                        androidx.compose.material3.LoadingIndicator(
+                            modifier = Modifier.size(32.dp),
+                            color = Color.White
+                        )
+                    } else {
+                        AnimatedEqualizerBars(
+                            modifier = Modifier.size(36.dp).height(26.dp),
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+            if (!song.duration.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = song.duration,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = song.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isCurrentlyPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (song.isExplicit) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Explicit,
+                            contentDescription = "Explicit",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = song.artist.ifBlank { "YouTube Video" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (onMenuClick != null) {
+                IconButton(
+                    onClick = onMenuClick,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "More options",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun SearchResultItem(
     item: SearchItem,
     isCurrentlyPlaying: Boolean,
     isLoading: Boolean,
     onSongMenuClick: ((OnlineSong) -> Unit)? = null,
+    onItemLongClick: ((SearchItem) -> Unit)? = null,
     onTouchDown: () -> Unit = {},
     onClick: () -> Unit
 ) {
@@ -872,6 +1107,7 @@ fun SearchResultItem(
                 isCurrentlyPlaying = isCurrentlyPlaying,
                 isLoading = isLoading,
                 onSongMenuClick = onSongMenuClick,
+                onItemLongClick = onItemLongClick,
                 onTouchDown = onTouchDown,
                 onClick = onClick
             )
@@ -882,6 +1118,7 @@ fun SearchResultItem(
             isCurrentlyPlaying = isCurrentlyPlaying,
             isLoading = isLoading,
             onSongMenuClick = onSongMenuClick,
+            onItemLongClick = onItemLongClick,
             onTouchDown = onTouchDown,
             onClick = onClick
         )
@@ -894,6 +1131,7 @@ private fun SearchResultItemContent(
     isCurrentlyPlaying: Boolean,
     isLoading: Boolean,
     onSongMenuClick: ((OnlineSong) -> Unit)? = null,
+    onItemLongClick: ((SearchItem) -> Unit)? = null,
     onTouchDown: () -> Unit = {},
     onClick: () -> Unit
 ) {
@@ -941,6 +1179,8 @@ private fun SearchResultItemContent(
                 onLongClick = {
                     if (item is SearchItem.Song && onSongMenuClick != null) {
                         onSongMenuClick(item.song)
+                    } else {
+                        onItemLongClick?.invoke(item)
                     }
                 }
             )
@@ -993,9 +1233,13 @@ private fun SearchResultItemContent(
                     else -> false
                 }
                 if (isExplicit) {
-                    com.codetrio.spatialflow.ui.components.ExplicitBadge(
-                        size = 13.dp,
-                        modifier = Modifier.padding(end = 4.dp)
+                    Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Rounded.Explicit,
+                        contentDescription = "Explicit",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .size(16.dp)
                     )
                 }
                 if (!itemBadge.isNullOrBlank()) {
@@ -1307,64 +1551,64 @@ fun BentoCell(
         is SearchItem.Playlist -> item.playlist.thumbnailUrl
     }
 
-    Card(
-        modifier = modifier.clip(RoundedCornerShape(24.dp)).clickable(onClick = onClick),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        elevation = CardDefaults.cardElevation(0.dp)
+    val bentoScrim = remember(isFeature) {
+        Brush.verticalGradient(
+            colors = listOf(Color.Transparent, Color.Black.copy(alpha = if (isFeature) 0.9f else 0.7f)),
+            startY = 50f
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .clip(BentoCardShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable(onClick = onClick)
     ) {
-        Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
-            SpatialImage(
-                model = thumbnailUrl,
-                contentDescription = null,
-                size = ImageSemanticSize.ThumbnailLarge,
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-            Box(
-                modifier = Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = if (isFeature) 0.9f else 0.7f)),
-                        startY = 50f
+        SpatialImage(
+            model = thumbnailUrl,
+            contentDescription = null,
+            size = ImageSemanticSize.ThumbnailLarge,
+            shape = BentoCardShape,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop
+        )
+        Box(
+            modifier = Modifier.fillMaxSize().background(bentoScrim)
+        )
+        Column(
+            modifier = Modifier.fillMaxSize().padding(if (isFeature) 16.dp else 12.dp),
+            verticalArrangement = Arrangement.Bottom
+        ) {
+            if (isFeature) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                    shape = CircleShape,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                ) {
+                    Text(
+                        text = "Feature",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
-                )
-            )
-            Column(
-                modifier = Modifier.fillMaxSize().padding(if (isFeature) 16.dp else 12.dp),
-                verticalArrangement = Arrangement.Bottom
-            ) {
-                if (isFeature) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
-                        shape = CircleShape,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    ) {
-                        Text(
-                            text = "Feature",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Black,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
                 }
-                Text(
-                    text = title,
-                    style = if (isFeature) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = if (isFeature) 2 else 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.8f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
+            Text(
+                text = title,
+                style = if (isFeature) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = if (isFeature) 2 else 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.8f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -1375,6 +1619,7 @@ fun BentoCell(
 fun HomeSectionRow(
     section: HomeSection,
     currentSongId: String? = null,
+    rowState: androidx.compose.foundation.lazy.LazyListState? = null,
     onSongClick: (OnlineSong, List<OnlineSong>, Int) -> Unit,
     onAlbumClick: (OnlineAlbum) -> Unit,
     onArtistClick: (OnlineArtist) -> Unit,
@@ -1383,7 +1628,9 @@ fun HomeSectionRow(
     onSongTouchDown: (OnlineSong) -> Unit = {},
     onSectionClick: (browseId: String, params: String?, title: String) -> Unit = { _, _, _ -> },
     onRadioClick: (SearchItem) -> Unit = {},
-    onSaveClick: (SearchItem) -> Unit = {}
+    onSaveClick: (SearchItem) -> Unit = {},
+    onItemLongClick: ((SearchItem) -> Unit)? = null,
+    currentSongIdProvider: (() -> String?)? = null
 ) {
     val hasSongsOnly = section.items.isNotEmpty() && section.items.all { it is SearchItem.Song }
 
@@ -1396,6 +1643,24 @@ fun HomeSectionRow(
             val idx = sectionSongs.indexOfFirst { it.videoId == song.videoId }
             onSongClick(song, sectionSongs, idx)
         }
+    }
+
+    val effectiveRowState = rowState ?: rememberLazyListState(
+        prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 4) }
+    )
+    val scrimColor = MaterialTheme.colorScheme.scrim
+    val speedDialScrim = remember(scrimColor) {
+        Brush.verticalGradient(
+            colors = listOf(Color.Transparent, scrimColor.copy(alpha = 0.72f)),
+            startY = 80f
+        )
+    }
+    val discoverScrim = remember(scrimColor) {
+        Brush.verticalGradient(
+            0f to scrimColor.copy(alpha = 0.5f),
+            0.35f to Color.Transparent,
+            1f to scrimColor.copy(alpha = 0.88f)
+        )
     }
 
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).animateContentSize()) {
@@ -1547,7 +1812,7 @@ fun HomeSectionRow(
                                 }
                                 Box(
                                     modifier = Modifier.weight(1f).aspectRatio(1f)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(SpeedDialCardShape)
                                         .clickable {
                                             when (item) {
                                                 is SearchItem.Song -> handleSongClick(item.song)
@@ -1562,21 +1827,12 @@ fun HomeSectionRow(
                                         model = thumbnailUrl,
                                         contentDescription = null,
                                         size = ImageSemanticSize.ThumbnailMedium,
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = SpeedDialCardShape,
                                         modifier = Modifier.fillMaxSize(),
                                         contentScale = ContentScale.Crop
                                     )
-                                    // Scrim overlay using theme token scrim is always dark by M3 spec
                                     Box(
-                                        modifier = Modifier.fillMaxSize().background(
-                                            Brush.verticalGradient(
-                                                colors = listOf(
-                                                    Color.Transparent,
-                                                    MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f)
-                                                ),
-                                                startY = 80f
-                                            )
-                                        )
+                                        modifier = Modifier.fillMaxSize().background(speedDialScrim)
                                     )
                                     Text(
                                         text = title,
@@ -1598,6 +1854,7 @@ fun HomeSectionRow(
             // 2. YOUR DAILY DISCOVER — Large Immersive Cards
             section.title.contains("daily discover", ignoreCase = true) -> {
                 LazyRow(
+                    state = effectiveRowState,
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
@@ -1650,7 +1907,7 @@ fun HomeSectionRow(
 
                         Box(
                             modifier = Modifier.widthIn(min = 260.dp, max = 320.dp).aspectRatio(1f).animateContentSize()
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(DiscoverCardShape)
                                 .clickable {
                                     when (item) {
                                         is SearchItem.Song -> handleSongClick(item.song)
@@ -1665,18 +1922,12 @@ fun HomeSectionRow(
                                 model = thumbnailUrl,
                                 contentDescription = null,
                                 size = ImageSemanticSize.ThumbnailMedium,
-                                shape = RoundedCornerShape(16.dp),
+                                shape = DiscoverCardShape,
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop
                             )
                             Box(
-                                modifier = Modifier.fillMaxSize().background(
-                                    Brush.verticalGradient(
-                                        0f to MaterialTheme.colorScheme.scrim.copy(alpha = 0.5f),
-                                        0.35f to Color.Transparent,
-                                        1f to MaterialTheme.colorScheme.scrim.copy(alpha = 0.88f)
-                                    )
-                                )
+                                modifier = Modifier.fillMaxSize().background(discoverScrim)
                             )
                             Column(
                                 modifier = Modifier.fillMaxSize().padding(16.dp),
@@ -1716,6 +1967,7 @@ fun HomeSectionRow(
             // 3. FROM THE COMMUNITY — Expressive Playlist Card
             section.title.contains("community", ignoreCase = true) -> {
                 LazyRow(
+                    state = effectiveRowState,
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
@@ -1756,6 +2008,7 @@ fun HomeSectionRow(
                         section.items.filterIsInstance<SearchItem.Song>().chunked(4)
                     }
                     LazyRow(
+                        state = effectiveRowState,
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
@@ -1766,9 +2019,11 @@ fun HomeSectionRow(
                         ) { _, songChunk ->
                             Column(modifier = Modifier.widthIn(min = 280.dp, max = 340.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 songChunk.forEach { item ->
+                                    val vid = item.song.videoId
                                     HomeSongListItem(
                                         song = item.song,
-                                        isPlaying = item.song.videoId == currentSongId,
+                                        isPlaying = if (currentSongIdProvider != null) false else vid == currentSongId,
+                                        isPlayingProvider = if (currentSongIdProvider != null) { { currentSongIdProvider() == vid } } else null,
                                         onTouchDown = { onSongTouchDown(item.song) },
                                         onClick = { handleSongClick(item.song) },
                                         onMenuClick = { onSongMenuClick(item.song) }
@@ -1777,8 +2032,49 @@ fun HomeSectionRow(
                             }
                         }
                     }
+                } else if (section.title.contains("new release", ignoreCase = true) && section.items.size > 4) {
+                    val chunkedItems = remember(section.items) {
+                        section.items.distinctBy { it.stableKey }.chunked(2)
+                    }
+                    val sectionScope = remember(section.title) { section.title.hashCode() }
+                    LazyRow(
+                        state = effectiveRowState,
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        itemsIndexed(
+                            items = chunkedItems,
+                            key = { _, pair -> "new-rel-$sectionScope-${pair.firstOrNull()?.stableKey.orEmpty()}" },
+                            contentType = { _, _ -> "new_releases_column" }
+                        ) { _, pair ->
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                pair.forEach { item ->
+                                    val songId = (item as? SearchItem.Song)?.song?.videoId
+                                    HomeCarouselItem(
+                                        item = item,
+                                        sectionTitle = section.title,
+                                        isPlaying = if (currentSongIdProvider != null || songId == null) false else songId == currentSongId,
+                                        isPlayingProvider = if (currentSongIdProvider != null && songId != null) { { currentSongIdProvider() == songId } } else null,
+                                        onTouchDown = {
+                                            if (item is SearchItem.Song) onSongTouchDown(item.song)
+                                        },
+                                        onClick = {
+                                            when (item) {
+                                                is SearchItem.Song -> handleSongClick(item.song)
+                                                is SearchItem.Album -> onAlbumClick(item.album)
+                                                is SearchItem.Artist -> onArtistClick(item.artist)
+                                                is SearchItem.Playlist -> onPlaylistClick(item.playlist)
+                                                is SearchItem.TopResult, is SearchItem.Header -> {}
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 } else {
                     LazyRow(
+                        state = effectiveRowState,
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -1800,13 +2096,12 @@ fun HomeSectionRow(
                                 if (item.isWidescreenVideo || isVideoSection) "video_card" else "carousel_card"
                             }
                         ) { _, item ->
+                            val songId = (item as? SearchItem.Song)?.song?.videoId
                             HomeCarouselItem(
                                 item = item,
                                 sectionTitle = section.title,
-                                isPlaying = when (item) {
-                                    is SearchItem.Song -> item.song.videoId == currentSongId
-                                    else -> false
-                                },
+                                isPlaying = if (currentSongIdProvider != null || songId == null) false else songId == currentSongId,
+                                isPlayingProvider = if (currentSongIdProvider != null && songId != null) { { currentSongIdProvider() == songId } } else null,
                                 onTouchDown = {
                                     if (item is SearchItem.Song) onSongTouchDown(item.song)
                                 },
@@ -1831,32 +2126,40 @@ fun HomeSectionRow(
 // ===== Carousel Item =====
 
 @Composable
+private fun CarouselPlayingOverlay(
+    isPlayingProvider: (() -> Boolean)?,
+    isPlayingFallback: Boolean
+) {
+    if (isPlayingProvider?.invoke() ?: isPlayingFallback) {
+        Box(
+            modifier = Modifier.fillMaxSize()
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedEqualizerBars(
+                modifier = Modifier.size(32.dp).height(24.dp),
+                color = MaterialTheme.colorScheme.inverseOnSurface
+            )
+        }
+    }
+}
+
+@Composable
 fun HomeCarouselItem(
     item: SearchItem,
-    isPlaying: Boolean,
+    isPlaying: Boolean = false,
     sectionTitle: String? = null,
     onTouchDown: () -> Unit = {},
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isPlayingProvider: (() -> Boolean)? = null
 ) {
     val isCircle = item is SearchItem.Artist
     val ratio = remember(item, sectionTitle) { item.preferredThumbnailRatio(sectionTitle) }
     val isWidescreen = ratio > 1.2f
-    val imageShape = if (isCircle) CircleShape else RoundedCornerShape(8.dp)
+    val imageShape = if (isCircle) CircleShape else CarouselCardShape
     val baseAlbumHeight = 160.dp
-    val cardWidth = when {
-        isWidescreen -> (baseAlbumHeight * ratio)
-        isCircle -> baseAlbumHeight
-        else -> baseAlbumHeight
-    }
-    val itemId = when (item) {
-        is SearchItem.TopResult -> "top-${item.title}"
-        is SearchItem.Header -> "header-${item.title}"
-        is SearchItem.Song -> item.song.videoId
-        is SearchItem.Album -> item.album.browseId
-        is SearchItem.Artist -> item.artist.browseId
-        is SearchItem.Playlist -> item.playlist.playlistId
-    }
+    val cardWidth = if (isWidescreen) (baseAlbumHeight * ratio) else baseAlbumHeight
     val thumbnailUrl = when (item) {
         is SearchItem.TopResult -> item.thumbnailUrl
         is SearchItem.Header -> null
@@ -1873,15 +2176,17 @@ fun HomeCarouselItem(
         is SearchItem.Artist -> item.artist.title
         is SearchItem.Playlist -> item.playlist.title
     }
-    val subtitle = when (item) {
-        is SearchItem.TopResult -> item.subtitle
-        is SearchItem.Header -> ""
-        is SearchItem.Song -> item.song.artist
-        is SearchItem.Album -> item.album.artists.joinToString { it.name }
-        is SearchItem.Artist -> item.artist.subscriberCount?.replace("Spotify", "", ignoreCase = true)
-            ?.replace("Monthly Monthly Listeners", "Monthly Listeners", ignoreCase = true)
-            ?.trim() ?: ""
-        is SearchItem.Playlist -> item.playlist.author?.name ?: ""
+    val subtitle = remember(item) {
+        when (item) {
+            is SearchItem.TopResult -> item.subtitle
+            is SearchItem.Header -> ""
+            is SearchItem.Song -> item.song.artist
+            is SearchItem.Album -> item.album.artists.joinToString { it.name }
+            is SearchItem.Artist -> item.artist.subscriberCount?.replace("Spotify", "", ignoreCase = true)
+                ?.replace("Monthly Monthly Listeners", "Monthly Listeners", ignoreCase = true)
+                ?.trim() ?: ""
+            is SearchItem.Playlist -> item.playlist.author?.name ?: ""
+        }
     }
 
     Column(
@@ -1891,57 +2196,45 @@ fun HomeCarouselItem(
             .clickable(onClick = onClick),
         horizontalAlignment = Alignment.Start
     ) {
+        // Flattened container (Box + SpatialImage directly, removing redundant Box -> Card -> Box wrappers)
         Box(
-            modifier = Modifier.fillMaxWidth().aspectRatio(ratio),
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(ratio)
+                .clip(imageShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerLow),
             contentAlignment = Alignment.TopStart
         ) {
-            Card(
-                modifier = Modifier.fillMaxSize(),
+            SpatialImage(
+                model = thumbnailUrl,
+                contentDescription = null,
+                size = if (isWidescreen) ImageSemanticSize.ThumbnailLarge else ImageSemanticSize.ThumbnailMedium,
                 shape = imageShape,
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-            ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    SpatialImage(
-                        model = thumbnailUrl,
-                        contentDescription = null,
-                        size = if (isWidescreen) ImageSemanticSize.ThumbnailLarge else ImageSemanticSize.ThumbnailMedium,
-                        shape = imageShape,
-                        aspectRatio = ratio,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
+                aspectRatio = ratio,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+            CarouselPlayingOverlay(
+                isPlayingProvider = isPlayingProvider,
+                isPlayingFallback = isPlaying
+            )
+            val durationText = (item as? SearchItem.Song)?.song?.duration
+            if (isWidescreen && !durationText.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .background(
+                            color = Color.Black.copy(alpha = 0.75f),
+                            shape = DurationBadgeShape
+                        )
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = durationText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                        color = Color.White
                     )
-                    if (isPlaying) {
-                        Box(
-                            modifier = Modifier.fillMaxSize()
-                                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AnimatedEqualizerBars(
-                                modifier = Modifier.size(32.dp).height(24.dp),
-                                color = MaterialTheme.colorScheme.inverseOnSurface
-                            )
-                        }
-                    }
-                    val durationText = (item as? SearchItem.Song)?.song?.duration
-                    if (isWidescreen && !durationText.isNullOrBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(6.dp)
-                                .background(
-                                    color = Color.Black.copy(alpha = 0.75f),
-                                    shape = RoundedCornerShape(4.dp)
-                                )
-                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = durationText,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                color = Color.White
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -1971,19 +2264,40 @@ fun HomeCarouselItem(
 // ===== Song List Item =====
 
 @Composable
+private fun SongListPlayingOverlay(
+    isPlayingProvider: (() -> Boolean)?,
+    isPlayingFallback: Boolean
+) {
+    if (isPlayingProvider?.invoke() ?: isPlayingFallback) {
+        Box(
+            modifier = Modifier.fillMaxSize()
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedEqualizerBars(
+                modifier = Modifier.size(24.dp).height(16.dp),
+                color = MaterialTheme.colorScheme.inverseOnSurface
+            )
+        }
+    }
+}
+
+@Composable
 fun HomeSongListItem(
     song: OnlineSong,
-    isPlaying: Boolean,
+    isPlaying: Boolean = false,
     onTouchDown: () -> Unit = {},
     onClick: () -> Unit,
-    onMenuClick: () -> Unit
+    onMenuClick: () -> Unit,
+    isPlayingProvider: (() -> Boolean)? = null
 ) {
+    val active = isPlayingProvider?.invoke() ?: isPlaying
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .animateContentSize()
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (isPlaying) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f) else Color.Transparent)
+            .clip(SongRowShape)
+            .background(if (active) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f) else Color.Transparent)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onMenuClick
@@ -1996,37 +2310,36 @@ fun HomeSongListItem(
                 model = song.thumbnailUrl,
                 contentDescription = null,
                 size = ImageSemanticSize.ThumbnailSmall,
-                shape = RoundedCornerShape(8.dp),
+                shape = CarouselCardShape,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
             )
-            if (isPlaying) {
-                Box(
-                    modifier = Modifier.fillMaxSize()
-                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AnimatedEqualizerBars(
-                        modifier = Modifier.size(24.dp).height(16.dp),
-                        color = MaterialTheme.colorScheme.inverseOnSurface
-                    )
-                }
-            }
+            SongListPlayingOverlay(
+                isPlayingProvider = isPlayingProvider,
+                isPlayingFallback = isPlaying
+            )
         }
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = song.title,
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                fontWeight = if (isPlaying) FontWeight.Bold else FontWeight.SemiBold,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
             )
             Spacer(modifier = Modifier.height(2.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (song.isExplicit) {
-                    com.codetrio.spatialflow.ui.components.ExplicitBadge(modifier = Modifier.padding(end = 6.dp))
+                    Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Rounded.Explicit,
+                        contentDescription = "Explicit",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .size(17.dp)
+                    )
                 }
                 Text(
                     text = "${song.artist}${song.duration?.let { " • $it" } ?: ""}",
@@ -2412,25 +2725,17 @@ fun CommunityExpressiveCard(
 
     val haptic = LocalHapticFeedback.current
     val cardInteractionSource = remember { MutableInteractionSource() }
-    val isCardPressed by cardInteractionSource.collectIsPressedAsState()
-
-    val cardScale by animateFloatAsState(
-        targetValue = if (isCardPressed) 0.97f else 1.0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "CardScale"
-    )
-
-    val cardCornerRadius by animateDpAsState(
-        targetValue = if (isCardPressed) 18.dp else 24.dp,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioLowBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "CardCorner"
-    )
+    val primaryContainerColor = MaterialTheme.colorScheme.primaryContainer
+    val communityGlowBrush = remember(primaryContainerColor) {
+        Brush.radialGradient(
+            colors = listOf(
+                primaryContainerColor.copy(alpha = 0.20f),
+                Color.Transparent
+            ),
+            center = Offset(0f, 0f),
+            radius = 450f
+        )
+    }
 
     fun handleMainClick() {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -2447,17 +2752,14 @@ fun CommunityExpressiveCard(
         modifier = Modifier
             .widthIn(min = 280.dp, max = 340.dp)
             .animateContentSize()
-            .graphicsLayer {
-                scaleX = cardScale
-                scaleY = cardScale
-            }
-            .clip(RoundedCornerShape(cardCornerRadius))
+            .expressivePressScale(cardInteractionSource, targetScale = 0.97f)
+            .clip(CommunityCardShape)
             .clickable(
                 interactionSource = cardInteractionSource,
                 indication = null,
                 onClick = { handleMainClick() }
             ),
-        shape = RoundedCornerShape(cardCornerRadius),
+        shape = CommunityCardShape,
         color = MaterialTheme.colorScheme.surfaceContainer,
         tonalElevation = 2.dp,
         shadowElevation = 4.dp
@@ -2465,16 +2767,7 @@ fun CommunityExpressiveCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.20f),
-                            Color.Transparent
-                        ),
-                        center = Offset(0f, 0f),
-                        radius = 450f
-                    )
-                )
+                .background(communityGlowBrush)
         ) {
             Column(
                 modifier = Modifier
@@ -2542,8 +2835,7 @@ fun CommunityExpressiveCard(
                         model = thumbnailUrl,
                         contentDescription = title,
                         size = ImageSemanticSize.ThumbnailMedium,
-                        shape = RoundedCornerShape(18.dp),
-                        allowHardware = false,
+                        shape = CommunityArtworkShape,
                         modifier = Modifier
                             .size(86.dp)
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -2591,22 +2883,12 @@ fun CommunityExpressiveCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Hero Play Button with Spring Shape Morphing
-                    val playInteractionSource = remember { MutableInteractionSource() }
-                    val isPlayPressed by playInteractionSource.collectIsPressedAsState()
-                    val playCorner by animateDpAsState(
-                        targetValue = if (isPlayPressed) 8.dp else 16.dp,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        ),
-                        label = "PlayCornerMorph"
-                    )
-
                     Button(
                         onClick = { handleMainClick() },
-                        interactionSource = playInteractionSource,
-                        shape = RoundedCornerShape(playCorner),
+                        shapes = ButtonDefaults.shapes(
+                            shape = CommunityPlayShape,
+                            pressedShape = CommunityPressedShape
+                        ),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
@@ -2640,24 +2922,15 @@ fun CommunityExpressiveCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val radioInteractionSource = remember { MutableInteractionSource() }
-                        val isRadioPressed by radioInteractionSource.collectIsPressedAsState()
-                        val radioCorner by animateDpAsState(
-                            targetValue = if (isRadioPressed) 8.dp else 14.dp,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            ),
-                            label = "RadioCornerMorph"
-                        )
-
                         FilledTonalIconButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onRadioClick(item)
                             },
-                            interactionSource = radioInteractionSource,
-                            shape = RoundedCornerShape(radioCorner),
+                            shapes = IconButtonDefaults.shapes(
+                                shape = CommunityActionShape,
+                                pressedShape = CommunityPressedShape
+                            ),
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2671,24 +2944,15 @@ fun CommunityExpressiveCard(
                             )
                         }
 
-                        val saveInteractionSource = remember { MutableInteractionSource() }
-                        val isSavePressed by saveInteractionSource.collectIsPressedAsState()
-                        val saveCorner by animateDpAsState(
-                            targetValue = if (isSavePressed) 8.dp else 14.dp,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            ),
-                            label = "SaveCornerMorph"
-                        )
-
                         FilledTonalIconButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSaveClick(item)
                             },
-                            interactionSource = saveInteractionSource,
-                            shape = RoundedCornerShape(saveCorner),
+                            shapes = IconButtonDefaults.shapes(
+                                shape = CommunityActionShape,
+                                pressedShape = CommunityPressedShape
+                            ),
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2704,6 +2968,131 @@ fun CommunityExpressiveCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OnlineAlbumBottomSheet(
+    album: OnlineAlbum,
+    onDismissRequest: () -> Unit,
+    exploreViewModel: ExploreViewModel,
+    playerSharedViewModel: PlayerSharedViewModel
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 24.dp)
+        ) {
+            ListItem(
+                headlineContent = { Text(album.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                supportingContent = { Text(album.artists.joinToString(", ") { it.name }.ifBlank { "Album" }, maxLines = 1) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            ListItem(
+                headlineContent = { Text("Open Album") },
+                leadingContent = { Icon(Icons.Default.Album, contentDescription = null) },
+                modifier = Modifier.clickable {
+                    exploreViewModel.loadAlbum(album.browseId)
+                    onDismissRequest()
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            )
+            ListItem(
+                headlineContent = { Text("Start Radio") },
+                leadingContent = { Icon(Icons.Default.Radio, contentDescription = null) },
+                modifier = Modifier.clickable {
+                    exploreViewModel.startRadioForItem(SearchItem.Album(album))
+                    onDismissRequest()
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OnlinePlaylistBottomSheet(
+    playlist: OnlinePlaylist,
+    onDismissRequest: () -> Unit,
+    exploreViewModel: ExploreViewModel,
+    playerSharedViewModel: PlayerSharedViewModel
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 24.dp)
+        ) {
+            ListItem(
+                headlineContent = { Text(playlist.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                supportingContent = { Text(playlist.author?.name ?: playlist.songCount ?: "Playlist", maxLines = 1) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            ListItem(
+                headlineContent = { Text("Open Playlist") },
+                leadingContent = { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null) },
+                modifier = Modifier.clickable {
+                    exploreViewModel.loadPlaylist(playlist.playlistId)
+                    onDismissRequest()
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            )
+            ListItem(
+                headlineContent = { Text("Start Radio") },
+                leadingContent = { Icon(Icons.Default.Radio, contentDescription = null) },
+                modifier = Modifier.clickable {
+                    exploreViewModel.startRadioForItem(SearchItem.Playlist(playlist))
+                    onDismissRequest()
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OnlineArtistBottomSheet(
+    artist: OnlineArtist,
+    onDismissRequest: () -> Unit,
+    exploreViewModel: ExploreViewModel
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 24.dp)
+        ) {
+            ListItem(
+                headlineContent = { Text(artist.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                supportingContent = { Text(artist.subscriberCount ?: "Artist", maxLines = 1) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            ListItem(
+                headlineContent = { Text("Open Artist") },
+                leadingContent = { Icon(Icons.Default.Person, contentDescription = null) },
+                modifier = Modifier.clickable {
+                    exploreViewModel.loadArtist(artist.browseId)
+                    onDismissRequest()
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            )
         }
     }
 }

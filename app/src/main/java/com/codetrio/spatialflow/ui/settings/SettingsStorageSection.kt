@@ -5,6 +5,8 @@
 
 package com.codetrio.spatialflow.ui.settings
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.IconButtonDefaults
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +23,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -60,6 +65,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +79,7 @@ import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.ui.SnackbarController
 import com.codetrio.spatialflow.ui.SettingsViewModel
 import com.codetrio.spatialflow.util.SongDownloader
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -83,6 +90,7 @@ fun BackupRestoreScreen(
     viewModel: SettingsViewModel
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val localBackups by viewModel.localBackups.collectAsStateWithLifecycle()
     val discoveredBackup by viewModel.discoveredBackupPrompt.collectAsStateWithLifecycle()
     val autoBackupEnabled by viewModel.autoBackupEnabled.collectAsStateWithLifecycle()
@@ -160,12 +168,12 @@ fun BackupRestoreScreen(
                 ) { success, msg, manifestSongs ->
                     SnackbarController.showMessage(msg)
                     if (success && manifestSongs.isNotEmpty()) {
-                        val missing = manifestSongs.filter { song ->
-                            !SongDownloader.isSongDownloaded(context, song)
-                        }
-                        if (missing.isNotEmpty()) {
-                            missingSongsList = missing
-                            totalManifestCount = manifestSongs.size
+                        scope.launch {
+                            val missing = SongDownloader.filterMissingSongsAsync(context, manifestSongs)
+                            if (missing.isNotEmpty()) {
+                                missingSongsList = missing
+                                totalManifestCount = manifestSongs.size
+                            }
                         }
                     }
                 }
@@ -193,193 +201,218 @@ fun BackupRestoreScreen(
         title = "Backup & Restore",
         onBack = { navController.popBackStack() }
     ) { paddingValues ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 120.dp)
+                .padding(paddingValues),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 120.dp)
         ) {
             if (discoveredBackup != null) {
-                val backup = discoveredBackup!!
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 16.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp)
+                item(key = "discovered_backup", contentType = "discovered_backup") {
+                    val backup = discoveredBackup!!
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 16.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Column(
+                            modifier = Modifier.padding(16.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SettingsBackupRestore,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Text(
-                                text = "Existing Backup Discovered",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        val formattedDate = remember(backup.timestamp) {
-                            SimpleDateFormat("MMM dd, yyyy • HH:mm", Locale.getDefault()).format(
-                                Date(backup.timestamp)
-                            )
-                        }
-                        Text(
-                            text = "Found ${backup.fileName} ($formattedDate) with ${backup.playlistsCount} playlists, ${backup.favoritesCount} favorites, and ${backup.settingsCount} settings.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TextButton(
-                                onClick = { viewModel.dismissDiscoveredBackupPrompt() }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("Dismiss", color = MaterialTheme.colorScheme.onPrimaryContainer)
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Button(
-                                onClick = { inspectedSummary = backup },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                Icon(
+                                    imageVector = Icons.Rounded.SettingsBackupRestore,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(24.dp)
                                 )
+                                Text(
+                                    text = "Existing Backup Discovered",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            val formattedDate = remember(backup.timestamp) {
+                                SimpleDateFormat("MMM dd, yyyy • HH:mm", Locale.getDefault()).format(
+                                    Date(backup.timestamp)
+                                )
+                            }
+                            Text(
+                                text = "Found ${backup.fileName} ($formattedDate) with ${backup.playlistsCount} playlists, ${backup.favoritesCount} favorites, and ${backup.settingsCount} settings.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Review & Restore")
+                                TextButton(
+                                    onClick = { viewModel.dismissDiscoveredBackupPrompt() },
+                                    shapes = ExpressiveButtonTokens.shapes()
+                                ) {
+                                    Text("Dismiss", color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Button(
+                                    onClick = { inspectedSummary = backup },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    shapes = ExpressiveButtonTokens.shapes()
+                                ) {
+                                    Text("Review & Restore")
+                                }
                             }
                         }
                     }
                 }
             }
 
-            SettingsHeader("Backup Actions")
-            SettingsGroupCard(buildList {
-                add {
-                    ListItem(
-                        onClick = { showExportSheet = true },
-                        content = {
-                            Column {
-                                Text("Create Local Backup", style = MaterialTheme.typography.bodyLarge)
-                                Text("Save JSON backup directly to Downloads/SpatialFlow/Backups/", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        },
-                        leadingContent = {
-                            Icon(Icons.Rounded.Backup, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                    )
-                }
-                add {
-                    ListItem(
-                        onClick = { showAutoBackupSheet = true },
-                        content = {
-                            Column {
-                                Text("Auto-Backup Schedule", style = MaterialTheme.typography.bodyLarge)
-                                Text(if (autoBackupEnabled) "Active: ${autoBackupFreq.replaceFirstChar { it.uppercase() }}" else "Disabled", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        },
-                        leadingContent = {
-                            Icon(Icons.Rounded.Update, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                    )
-                }
-                add {
-                    ListItem(
-                        onClick = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
-                        content = {
-                            Column {
-                                Text("Import External File", style = MaterialTheme.typography.bodyLarge)
-                                Text("Pick an external JSON backup file to inspect & restore", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        },
-                        leadingContent = {
-                            Icon(Icons.Rounded.SettingsBackupRestore, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                    )
-                }
-            })
+            item(key = "header_backup_actions", contentType = "header") {
+                SettingsHeader("Backup Actions")
+            }
 
-            SettingsHeader("Available Local Backups (${localBackups.size})")
+            item(key = "card_backup_actions", contentType = "backup_actions") {
+                SettingsGroupCard(listOf(
+                    {
+                        ListItem(
+                            onClick = { showExportSheet = true },
+                            content = {
+                                Column {
+                                    Text("Create Local Backup", style = MaterialTheme.typography.bodyLarge)
+                                    Text("Save JSON backup directly to Downloads/SpatialFlow/Backups/", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            },
+                            leadingContent = {
+                                Icon(Icons.Rounded.Backup, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        )
+                    },
+                    {
+                        ListItem(
+                            onClick = { showAutoBackupSheet = true },
+                            content = {
+                                Column {
+                                    Text("Auto-Backup Schedule", style = MaterialTheme.typography.bodyLarge)
+                                    Text(if (autoBackupEnabled) "Active: ${autoBackupFreq.replaceFirstChar { it.uppercase() }}" else "Disabled", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            },
+                            leadingContent = {
+                                Icon(Icons.Rounded.Update, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        )
+                    },
+                    {
+                        ListItem(
+                            onClick = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                            content = {
+                                Column {
+                                    Text("Import External File", style = MaterialTheme.typography.bodyLarge)
+                                    Text("Pick an external JSON backup file to inspect & restore", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            },
+                            leadingContent = {
+                                Icon(Icons.Rounded.SettingsBackupRestore, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        )
+                    }
+                ))
+            }
+
+            item(key = "header_local_backups", contentType = "header") {
+                SettingsHeader("Available Local Backups (${localBackups.size})")
+            }
+
             if (localBackups.isEmpty()) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Box(modifier = Modifier.padding(24.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text("No local backup files found in Downloads or Documents", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                item(key = "empty_local_backups", contentType = "empty_state") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(modifier = Modifier.padding(24.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Text("No local backup files found in Downloads or Documents", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
             } else {
-                SettingsGroupCard(buildList {
-                    localBackups.forEach { summary ->
-                        add {
-                            val dateFormatted = remember(summary.timestamp) {
-                                if (summary.timestamp > 0) {
-                                    SimpleDateFormat("MMM dd, yyyy · HH:mm", Locale.getDefault()).format(Date(summary.timestamp))
-                                } else "Unknown Date"
-                            }
-                            val sizeFormatted = remember(summary.fileSizeBytes) {
-                                val kb = summary.fileSizeBytes / 1024.0
-                                if (kb >= 1024) String.format(Locale.getDefault(), "%.1f MB", kb / 1024.0)
-                                else String.format(Locale.getDefault(), "%.0f KB", kb)
-                            }
-
-                            ListItem(
-                                onClick = { inspectedSummary = summary },
-                                content = {
-                                    Column {
-                                        Text(summary.fileName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
-                                        Text("$dateFormatted · $sizeFormatted", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text("${summary.playlistsCount} Playlists | ${summary.favoritesCount} Favorites | ${summary.historyCount} History Events", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                },
-                                leadingContent = {
-                                    Icon(Icons.Rounded.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-                                },
-                                trailingContent = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(onClick = {
-                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "application/json"
-                                                putExtra(Intent.EXTRA_STREAM, summary.uri)
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            context.startActivity(Intent.createChooser(shareIntent, "Share Backup File"))
-                                        }) {
-                                            Icon(Icons.Rounded.Share, contentDescription = "Share", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        IconButton(onClick = {
-                                            viewModel.deleteLocalBackup(context, summary)
-                                        }) {
-                                            Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
-                                        }
-                                    }
-                                },
-                                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                            )
-                        }
+                itemsIndexed(
+                    items = localBackups,
+                    key = { _, summary -> "backup_${summary.uri}" },
+                    contentType = { _, _ -> "backup_item" }
+                ) { index, summary ->
+                    val dateFormatted = remember(summary.timestamp) {
+                        if (summary.timestamp > 0) {
+                            SimpleDateFormat("MMM dd, yyyy · HH:mm", Locale.getDefault()).format(Date(summary.timestamp))
+                        } else "Unknown Date"
                     }
-                })
+                    val sizeFormatted = remember(summary.fileSizeBytes) {
+                        val kb = summary.fileSizeBytes / 1024.0
+                        if (kb >= 1024) String.format(Locale.getDefault(), "%.1f MB", kb / 1024.0)
+                        else String.format(Locale.getDefault(), "%.0f KB", kb)
+                    }
+                    val itemShape = getSettingsSegmentedShape(index, localBackups.size)
+                    val bottomGap = if (index < localBackups.lastIndex) ListItemDefaults.SegmentedGap else 0.dp
+                    val topPad = if (index == 0) 4.dp else 0.dp
+
+                    androidx.compose.material3.Surface(
+                        shape = itemShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = topPad, bottom = bottomGap)
+                    ) {
+                        ListItem(
+                            onClick = { inspectedSummary = summary },
+                            content = {
+                                Column {
+                                    Text(summary.fileName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
+                                    Text("$dateFormatted · $sizeFormatted", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("${summary.playlistsCount} Playlists | ${summary.favoritesCount} Favorites | ${summary.historyCount} History Events", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                                }
+                            },
+                            leadingContent = {
+                                Icon(Icons.Rounded.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                            },
+                            trailingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/json"
+                                            putExtra(Intent.EXTRA_STREAM, summary.uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "Share Backup File"))
+                                    },
+    shapes = ExpressiveButtonTokens.iconShapes()) {
+                                        Icon(Icons.Rounded.Share, contentDescription = "Share", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    IconButton(onClick = {
+                                        viewModel.deleteLocalBackup(context, summary)
+                                    },
+    shapes = ExpressiveButtonTokens.iconShapes()) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        )
+                    }
+                }
             }
         }
     }
@@ -489,7 +522,8 @@ fun ExportOptionsBottomSheet(
 
             Button(
                 onClick = { onConfirmExport(incSettings, incFavorites, incPlaylists, incHistory, incDownloads) },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                shapes = ExpressiveButtonTokens.shapes()
             ) {
                 Icon(Icons.Rounded.Backup, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
@@ -636,7 +670,8 @@ fun BackupPreviewBottomSheet(
             Button(
                 onClick = { onConfirmRestore(restoreMode, resSettings, resFavorites, resPlaylists, resHistory, resDownloads) },
                 colors = if (restoreMode == SettingsViewModel.RestoreMode.OVERWRITE) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error) else ButtonDefaults.buttonColors(),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                shapes = ExpressiveButtonTokens.shapes()
             ) {
                 Icon(Icons.Rounded.SettingsBackupRestore, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
@@ -702,7 +737,7 @@ fun AutoBackupSettingsBottomSheet(
 
             Spacer(Modifier.height(12.dp))
 
-            Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth(), shapes = ExpressiveButtonTokens.shapes()) {
                 Text("Done")
             }
         }
@@ -741,10 +776,10 @@ fun MissingSongsRecoveryBottomSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                TextButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                TextButton(onClick = onDismiss, modifier = Modifier.weight(1f), shapes = ExpressiveButtonTokens.shapes()) {
                     Text("Skip")
                 }
-                Button(onClick = onConfirmDownload, modifier = Modifier.weight(1f)) {
+                Button(onClick = onConfirmDownload, modifier = Modifier.weight(1f), shapes = ExpressiveButtonTokens.shapes()) {
                     Icon(Icons.Rounded.Download, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text("Start Download (${missingSongs.size})")

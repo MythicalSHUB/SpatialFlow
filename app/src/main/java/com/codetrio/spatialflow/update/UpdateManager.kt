@@ -30,32 +30,7 @@ class UpdateManager(private val context: Context) {
     // -----------------------------------------------------
     // CHECK FOR UPDATE
     // -----------------------------------------------------
-    fun isInstalledFromFdroid(): Boolean {
-        return try {
-            val installer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getInstallerPackageName(context.packageName)
-            }
-            installer in listOf(
-                "org.fdroid.fdroid",
-                "org.fdroid.fdroid.privileged",
-                "com.looker.droidify",
-                "com.machiav3lli.fdroid",
-                "org.neo.store"
-            )
-        } catch (e: Exception) {
-            false
-        }
-    }
-
     fun checkForUpdate(rootView: View, currentVersion: String) {
-        if (isInstalledFromFdroid()) {
-            showSnackbarAnchored(rootView, "Updates are handled by F-Droid", Snackbar.LENGTH_LONG)
-            return
-        }
-
         showSnackbarAnchored(rootView, "Checking for updates...", Snackbar.LENGTH_SHORT)
 
         Thread {
@@ -195,11 +170,7 @@ class UpdateManager(private val context: Context) {
             context,
             0,
             intent,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            } else {
-                PendingIntent.FLAG_UPDATE_CURRENT
-            }
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val color = androidx.core.content.ContextCompat.getColor(context, com.codetrio.spatialflow.R.color.md_theme_primary)

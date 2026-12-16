@@ -30,7 +30,7 @@ jobs:
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
 
-      - name: Set keystore env vars
+      - name: Set build and keystore env vars
         run: |
           echo "ANDROID_KEYSTORE_PATH=$HOME/keystores/spatialflow.jks" >> $GITHUB_ENV
           echo "ANDROID_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" >> $GITHUB_ENV
@@ -39,7 +39,29 @@ jobs:
           echo "COMMUNITY_GATEWAY_URL=${{ secrets.COMMUNITY_GATEWAY_URL }}" >> $GITHUB_ENV
           echo "APP_HANDSHAKE_SALT=${{ secrets.APP_HANDSHAKE_SALT }}" >> $GITHUB_ENV
           echo "SOURCE_POOL_KEY=${{ secrets.SOURCE_POOL_KEY }}" >> $GITHUB_ENV
+          echo "SOURCE_PROVIDER_URL=${{ secrets.SOURCE_PROVIDER_URL }}" >> $GITHUB_ENV
+          echo "MUZO_API_URL=${{ secrets.MUZO_API_URL }}" >> $GITHUB_ENV
+          echo "MUZO_DATA_API_URL=${{ secrets.MUZO_DATA_API_URL }}" >> $GITHUB_ENV
+          echo "MUZO_CDN_URLS=${{ secrets.MUZO_CDN_URLS }}" >> $GITHUB_ENV
+          echo "MONOCHROME_API_URL=${{ secrets.MONOCHROME_API_URL }}" >> $GITHUB_ENV
+          echo "MONOCHROME_MIRRORS=${{ secrets.MONOCHROME_MIRRORS }}" >> $GITHUB_ENV
+          echo "JIOSAAVN_API_URL=${{ secrets.JIOSAAVN_API_URL }}" >> $GITHUB_ENV
+          echo "DEEZER_GATEWAY_URL=${{ secrets.DEEZER_GATEWAY_URL }}" >> $GITHUB_ENV
+          echo "DEEZER_MEDIA_URL=${{ secrets.DEEZER_MEDIA_URL }}" >> $GITHUB_ENV
+          echo "DEEZER_API_URL=${{ secrets.DEEZER_API_URL }}" >> $GITHUB_ENV
+          echo "TIDAL_API_URL=${{ secrets.TIDAL_API_URL }}" >> $GITHUB_ENV
+          echo "TIDAL_AUTH_URL=${{ secrets.TIDAL_AUTH_URL }}" >> $GITHUB_ENV
+          echo "QOBUZ_API_URL=${{ secrets.QOBUZ_API_URL }}" >> $GITHUB_ENV
+          echo "PAXSENIX_API_URL=${{ secrets.PAXSENIX_API_URL }}" >> $GITHUB_ENV
+          echo "ITUNES_API_URL=${{ secrets.ITUNES_API_URL }}" >> $GITHUB_ENV
           echo "SHARE_API_URL=${{ secrets.SHARE_API_URL }}" >> $GITHUB_ENV
+          echo "LIVE_API_URL=${{ secrets.LIVE_API_URL }}" >> $GITHUB_ENV
+          echo "LASTFM_API_KEY=${{ secrets.LASTFM_API_KEY }}" >> $GITHUB_ENV
+          echo "LASTFM_API_SECRET=${{ secrets.LASTFM_API_SECRET }}" >> $GITHUB_ENV
+          echo "APPLE_MUSIC_FALLBACK_TOKEN=${{ secrets.APPLE_MUSIC_FALLBACK_TOKEN }}" >> $GITHUB_ENV
+          echo "DISCORD_APPLICATION_ID=${{ secrets.DISCORD_APPLICATION_ID }}" >> $GITHUB_ENV
+          echo "TELEGRAM_API_ID=${{ secrets.TELEGRAM_API_ID }}" >> $GITHUB_ENV
+          echo "TELEGRAM_API_HASH=${{ secrets.TELEGRAM_API_HASH }}" >> $GITHUB_ENV
 
       - name: Accept Android SDK & NDK licenses
         run: |
@@ -49,6 +71,18 @@ jobs:
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
+
+      - name: Checkout private modules
+        uses: actions/checkout@v4
+        with:
+          repository: MythicalSHUB/SpatialFlow-Private
+          token: ${{ secrets.PRIVATE_MODULES_TOKEN }}
+          path: _private
+
+      - name: Copy private modules into build
+        run: |
+          cp -r _private/app/src/main/java/* app/src/main/java/
+          rm -rf _private
 
       - name: Build Release APKs
         run: ./gradlew assembleRelease --no-daemon --parallel

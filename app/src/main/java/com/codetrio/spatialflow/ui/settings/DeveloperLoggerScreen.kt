@@ -1,10 +1,13 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.settings
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.widget.Toast
+import com.codetrio.spatialflow.ui.SnackbarController
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,10 +55,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,8 +74,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codetrio.spatialflow.util.DeviceLogManager
+import com.codetrio.spatialflow.util.LogExportHelper
 import com.codetrio.spatialflow.util.LogcatEntry
 import com.codetrio.spatialflow.util.LogcatLevel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -80,9 +88,13 @@ fun DeveloperLoggerScreen(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
+    androidx.compose.runtime.DisposableEffect(Unit) {
         DeviceLogManager.startLogging()
+        onDispose {
+            DeviceLogManager.stopLogging()
+        }
     }
 
     val rawLogs by DeviceLogManager.logsFlow.collectAsStateWithLifecycle()
@@ -90,11 +102,11 @@ fun DeveloperLoggerScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedLevel by remember { mutableStateOf(LogcatLevel.ALL) }
+    var filteredLogs by remember { mutableStateOf<List<LogcatEntry>>(emptyList()) }
 
-    // High performance derived filter
-    val filteredLogs by remember(rawLogs, searchQuery, selectedLevel) {
-        derivedStateOf {
-            val query = searchQuery.trim()
+    LaunchedEffect(rawLogs, searchQuery, selectedLevel) {
+        val query = searchQuery.trim()
+        filteredLogs = withContext(Dispatchers.Default) {
             rawLogs.filter { entry ->
                 if (selectedLevel != LogcatLevel.ALL && entry.level.priority < selectedLevel.priority) {
                     return@filter false
@@ -133,7 +145,8 @@ fun DeveloperLoggerScreen(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             navController.popBackStack()
-                        }
+                        },
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -147,11 +160,12 @@ fun DeveloperLoggerScreen(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             DeviceLogManager.clear()
-                            Toast.makeText(context, "Logs cleared", Toast.LENGTH_SHORT).show()
+                            SnackbarController.showMessage("Logs cleared")
                         },
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                        )
+                        ),
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear Logs")
                     }
@@ -167,7 +181,8 @@ fun DeveloperLoggerScreen(
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = if (isPaused) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
                             contentColor = if (isPaused) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
-                        )
+                        ),
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(
                             imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
@@ -181,16 +196,23 @@ fun DeveloperLoggerScreen(
                     IconButton(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val exportText = DeviceLogManager.getExportText(filteredLogs)
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, exportText)
+                            scope.launch {
+                                val exportText = DeviceLogManager.getExportText(filteredLogs)
+                                val logFile = LogExportHelper.exportLogsToFile(
+                                    context = context,
+                                    logEntriesText = exportText
+                                )
+                                if (logFile != null) {
+                                    LogExportHelper.shareLogFile(context, logFile)
+                                } else {
+                                    SnackbarController.showMessage("Failed to create log export file")
+                                }
                             }
-                            context.startActivity(Intent.createChooser(shareIntent, "Share App Logs"))
                         },
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                        )
+                        ),
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(Icons.Rounded.Share, contentDescription = "Share Logs")
                     }
@@ -207,6 +229,7 @@ fun DeveloperLoggerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
+                .imePadding()
         ) {
             // ── Clean Search Bar (Zero Borders, Tonal) ──────────────────────
             Box(
@@ -236,7 +259,8 @@ fun DeveloperLoggerScreen(
                                 onClick = {
                                     searchQuery = ""
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
+                                },
+                                shapes = ExpressiveButtonTokens.iconShapes()
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
@@ -260,73 +284,31 @@ fun DeveloperLoggerScreen(
             }
 
             // ── Compact Level Selector (M3 Expressive ButtonGroup) ──────────
-            val levels = listOf(
-                LogcatLevel.ALL,
-                LogcatLevel.DEBUG,
-                LogcatLevel.INFO,
-                LogcatLevel.WARN,
-                LogcatLevel.ERROR
-            )
+            val levels = remember {
+                listOf(
+                    LogcatLevel.ALL,
+                    LogcatLevel.DEBUG,
+                    LogcatLevel.INFO,
+                    LogcatLevel.WARN,
+                    LogcatLevel.ERROR
+                )
+            }
 
-            ButtonGroup(
+            ExpressiveConnectedButtonGroup(
+                items = levels,
+                selectedItem = selectedLevel,
+                onItemSelected = { selectedLevel = it },
+                buttonHeight = ButtonDefaults.MinHeight,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                overflowIndicator = {}
-            ) {
-                val groupScope = this
-                levels.forEach { level ->
-                    val checked = selectedLevel == level
-                    customItem(
-                        buttonGroupContent = {
-                            Button(
-                                onClick = {
-                                    if (!checked) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        selectedLevel = level
-                                    }
-                                },
-                                modifier = with(groupScope) {
-                                    Modifier
-                                        .weight(1f)
-                                        .height(ButtonDefaults.MinHeight)
-                                },
-                                shape = MaterialTheme.shapes.medium,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (checked) {
-                                        when (level) {
-                                            LogcatLevel.ERROR -> MaterialTheme.colorScheme.errorContainer
-                                            LogcatLevel.WARN -> MaterialTheme.colorScheme.tertiaryContainer
-                                            LogcatLevel.INFO -> MaterialTheme.colorScheme.primaryContainer
-                                            else -> MaterialTheme.colorScheme.secondaryContainer
-                                        }
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHighest
-                                    },
-                                    contentColor = if (checked) {
-                                        when (level) {
-                                            LogcatLevel.ERROR -> MaterialTheme.colorScheme.onErrorContainer
-                                            LogcatLevel.WARN -> MaterialTheme.colorScheme.onTertiaryContainer
-                                            LogcatLevel.INFO -> MaterialTheme.colorScheme.onPrimaryContainer
-                                            else -> MaterialTheme.colorScheme.onSecondaryContainer
-                                        }
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                ),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = level.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal
-                                )
-                            }
-                        },
-                        menuContent = {}
-                    )
-                }
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+            ) { level, checked ->
+                Text(
+                    text = level.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal
+                )
             }
 
             Spacer(Modifier.height(4.dp))
@@ -367,7 +349,8 @@ fun DeveloperLoggerScreen(
                     ) {
                         itemsIndexed(
                             items = filteredLogs,
-                            key = { idx, entry -> "log_${idx}_${entry.id}" }
+                            key = { _, entry -> entry.id },
+                            contentType = { _, _ -> "log_entry" }
                         ) { _, entry ->
                             LogItemRow(
                                 entry = entry,
@@ -375,14 +358,18 @@ fun DeveloperLoggerScreen(
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     clipboard.setPrimaryClip(ClipData.newPlainText("Log", "${entry.tag}: ${entry.message}"))
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    Toast.makeText(context, "Log copied", Toast.LENGTH_SHORT).show()
+                                    SnackbarController.showMessage("Log copied")
                                 },
                                 onShare = {
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
                                         putExtra(Intent.EXTRA_TEXT, "${entry.timestamp} [${entry.level.letter}] ${entry.tag}: ${entry.message}")
                                     }
-                                    context.startActivity(Intent.createChooser(shareIntent, "Share Log"))
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(shareIntent, "Share Log"))
+                                    }.onFailure {
+                                        SnackbarController.showMessage("No app found to share log")
+                                    }
                                 }
                             )
                         }

@@ -10,6 +10,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codetrio.spatialflow.data.db.PlaylistEntity
 import com.codetrio.spatialflow.data.innertube.AccountManager
+import com.codetrio.spatialflow.data.innertube.OnlineAlbum
+import com.codetrio.spatialflow.data.innertube.OnlineArtist
 import com.codetrio.spatialflow.data.innertube.OnlinePlaylist
 import com.codetrio.spatialflow.data.innertube.OnlineSong
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
@@ -31,6 +33,9 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ExploreOverlayHost(
     selectedSongForMenu: OnlineSong?,
+    selectedAlbumForMenu: OnlineAlbum? = null,
+    selectedPlaylistForMenu: OnlinePlaylist? = null,
+    selectedArtistForMenu: OnlineArtist? = null,
     showCreditsForSong: OnlineSong?,
     showAddToPlaylistDialog: Boolean,
     showCreatePlaylistDialog: Boolean,
@@ -40,6 +45,9 @@ fun ExploreOverlayHost(
     playerSharedViewModel: PlayerSharedViewModel,
     exploreViewModel: ExploreViewModel,
     onDismissSongMenu: () -> Unit,
+    onDismissAlbumMenu: () -> Unit = {},
+    onDismissPlaylistMenu: () -> Unit = {},
+    onDismissArtistMenu: () -> Unit = {},
     onDismissCredits: () -> Unit,
     onShowAddToPlaylistDialogChange: (Boolean) -> Unit,
     onShowCreatePlaylistDialogChange: (Boolean) -> Unit,
@@ -71,6 +79,35 @@ fun ExploreOverlayHost(
         )
     }
 
+    // Album Menu Bottom Sheet
+    selectedAlbumForMenu?.let { album ->
+        OnlineAlbumBottomSheet(
+            album = album,
+            onDismissRequest = onDismissAlbumMenu,
+            exploreViewModel = exploreViewModel,
+            playerSharedViewModel = playerSharedViewModel
+        )
+    }
+
+    // Playlist Menu Bottom Sheet
+    selectedPlaylistForMenu?.let { playlist ->
+        OnlinePlaylistBottomSheet(
+            playlist = playlist,
+            onDismissRequest = onDismissPlaylistMenu,
+            exploreViewModel = exploreViewModel,
+            playerSharedViewModel = playerSharedViewModel
+        )
+    }
+
+    // Artist Menu Bottom Sheet
+    selectedArtistForMenu?.let { artist ->
+        OnlineArtistBottomSheet(
+            artist = artist,
+            onDismissRequest = onDismissArtistMenu,
+            exploreViewModel = exploreViewModel
+        )
+    }
+
     // Song Credits Bottom Sheet
     showCreditsForSong?.let { song ->
         SongCreditsBottomSheet(
@@ -87,7 +124,7 @@ fun ExploreOverlayHost(
     val exploreUiState by exploreViewModel.uiState.collectAsStateWithLifecycle()
     val onlinePlaylists = exploreUiState.onlinePlaylists
     val context = LocalContext.current.applicationContext
-    val isLoggedIn = remember(context) { AccountManager.isLoggedIn(context) }
+    val isLoggedIn = remember(context, showAddToPlaylistDialog) { AccountManager.isLoggedIn(context) }
     var createIsOnline by remember { mutableStateOf(false) }
 
     LaunchedEffect(isLoggedIn, showAddToPlaylistDialog) {

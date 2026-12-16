@@ -81,7 +81,11 @@ fun AppIconPickerBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 contentPadding = PaddingValues(bottom = 32.dp)
             ) {
-                itemsIndexed(AppIconManager.availableIcons, key = { idx, icon -> "icon_${idx}_${icon.id}" }) { _, icon ->
+                itemsIndexed(
+                    items = AppIconManager.availableIcons,
+                    key = { _, icon -> icon.id },
+                    contentType = { _, _ -> "app_icon" }
+                ) { _, icon ->
                     val isSelected = icon.aliasName == currentAlias
 
                     Surface(

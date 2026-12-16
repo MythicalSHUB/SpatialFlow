@@ -1,9 +1,15 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.explore
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.ButtonDefaults
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -14,6 +20,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -51,6 +59,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.codetrio.spatialflow.MainActivity
 import com.codetrio.spatialflow.data.innertube.AccountManager
+import com.codetrio.spatialflow.data.innertube.OnlineAlbum
+import com.codetrio.spatialflow.data.innertube.OnlineArtist
+import com.codetrio.spatialflow.data.innertube.OnlinePlaylist
 import com.codetrio.spatialflow.data.innertube.OnlineSong
 import com.codetrio.spatialflow.data.innertube.SearchItem
 import com.codetrio.spatialflow.data.spotify.SpotifyPrefs
@@ -111,10 +122,13 @@ fun ExploreScreen(
     val mainActivity = context as? MainActivity
     val scope = rememberCoroutineScope()
 
-    val homeListState = rememberLazyListState()
+    @OptIn(ExperimentalFoundationApi::class)
+    val homeListState = rememberLazyListState(
+        prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 2) }
+    )
     val searchListState = rememberLazyListState()
 
-    var isSearchActive by remember { mutableStateOf(false) }
+    var isSearchActive by rememberSaveable { mutableStateOf(false) }
 
     // 1. ISOLATED EVENT & SIDE-EFFECT HANDLING
     ExploreEffects(
@@ -150,11 +164,34 @@ fun ExploreScreen(
 
     // 3. OVERLAY & DIALOG LOCAL STATES
     var selectedSongForMenu by remember { mutableStateOf<OnlineSong?>(null) }
+    var selectedAlbumForMenu by remember { mutableStateOf<OnlineAlbum?>(null) }
+    var selectedPlaylistForMenu by remember { mutableStateOf<OnlinePlaylist?>(null) }
+    var selectedArtistForMenu by remember { mutableStateOf<OnlineArtist?>(null) }
     var showCreditsForSong by remember { mutableStateOf<OnlineSong?>(null) }
     var showAddToPlaylistDialog by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var songToAddPlaylist by remember { mutableStateOf<SongItem?>(null) }
     var isAccountVisible by rememberSaveable { mutableStateOf(false) }
+
+    val onItemLongClick = remember {
+        { item: SearchItem ->
+            when (item) {
+                is SearchItem.Song -> selectedSongForMenu = item.song
+                is SearchItem.Album -> selectedAlbumForMenu = item.album
+                is SearchItem.Playlist -> selectedPlaylistForMenu = item.playlist
+                is SearchItem.Artist -> selectedArtistForMenu = item.artist
+                is SearchItem.TopResult -> {
+                    when {
+                        item.song != null -> selectedSongForMenu = item.song
+                        item.album != null -> selectedAlbumForMenu = item.album
+                        item.playlist != null -> selectedPlaylistForMenu = item.playlist
+                        item.artist != null -> selectedArtistForMenu = item.artist
+                    }
+                }
+                is SearchItem.Header -> {}
+            }
+        }
+    }
 
     val searchResults by remember(viewModel) {
         viewModel.searchState.map { it.searchResults }.distinctUntilChanged()
@@ -177,37 +214,7 @@ fun ExploreScreen(
 
     val isPlayerExpanded by playerSharedViewModel.isPlayerExpanded.collectAsStateWithLifecycle()
 
-    // 4. BACK HANDLERS
-    androidx.activity.compose.BackHandler(enabled = showCreditsForSong != null && !isPlayerExpanded) {
-        showCreditsForSong = null
-    }
-
-
-
-    val appPrefs = remember { context.getSharedPreferences("AppSettings", 0) }
-    var exploreSectionPriority by remember { mutableStateOf(appPrefs.getString("explore_section_priority", "yt") ?: "yt") }
-    DisposableEffect(context) {
-        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
-            if (key == "yt_cookies") viewModel.forceReloadHomeFeed()
-            if (key == "explore_section_priority") exploreSectionPriority = p.getString("explore_section_priority", "yt") ?: "yt"
-        }
-        appPrefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { appPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-
-    val userProfile by accountVM.userProfile.collectAsStateWithLifecycle()
-    val spotifyAuthState by (spotifyViewModel?.authState?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(null) })
-    val isYtLoggedIn = remember(userProfile) { AccountManager.isLoggedIn(context) }
-    val isSpotifyLoggedIn = spotifyAuthState == SpotifyAuthState.CONNECTED || SpotifyPrefs.isConnected(context)
-
-    val effectiveExplorePriority = remember(isYtLoggedIn, isSpotifyLoggedIn, exploreSectionPriority) {
-        when {
-            isSpotifyLoggedIn && !isYtLoggedIn -> "spotify"
-            isYtLoggedIn && !isSpotifyLoggedIn -> "yt"
-            else -> exploreSectionPriority
-        }
-    }
-
+    // 4. UNIFIED PRIORITY-ORDERED BACK HANDLER
     val detailScreenActive = detailStack.isNotEmpty() || isLoadingDetail
 
     val handleDetailBack = remember(viewModel, mainActivity) {
@@ -228,20 +235,47 @@ fun ExploreScreen(
         }
     }
 
-    androidx.activity.compose.BackHandler(enabled = detailScreenActive && !isPlayerExpanded) {
-        handleDetailBack()
+    val hasActiveBackTarget = !isPlayerExpanded && (
+        showCreditsForSong != null ||
+        isAccountVisible ||
+        isSearchActive ||
+        detailScreenActive ||
+        searchQuery.isNotBlank() ||
+        searchResults.isNotEmpty()
+    )
+    androidx.activity.compose.BackHandler(enabled = hasActiveBackTarget) {
+        when {
+            showCreditsForSong != null -> showCreditsForSong = null
+            isAccountVisible -> isAccountVisible = false
+            isSearchActive -> isSearchActive = false
+            detailScreenActive -> handleDetailBack()
+            searchQuery.isNotBlank() || searchResults.isNotEmpty() -> viewModel.clearSearch()
+        }
     }
 
-    androidx.activity.compose.BackHandler(enabled = isSearchActive && !isPlayerExpanded) {
-        isSearchActive = false
+    val appPrefs = remember { context.getSharedPreferences("AppSettings", 0) }
+    var exploreSectionPriority by remember { mutableStateOf(appPrefs.getString("explore_section_priority", "yt") ?: "yt") }
+    DisposableEffect(context) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
+            if (key == "yt_cookies") viewModel.forceReloadHomeFeed()
+            if (key == "explore_section_priority") exploreSectionPriority = p.getString("explore_section_priority", "yt") ?: "yt"
+        }
+        appPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { appPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    androidx.activity.compose.BackHandler(enabled = searchQuery.isNotBlank() && !isPlayerExpanded) {
-        viewModel.clearSearch()
-    }
+    val userProfile by accountVM.userProfile.collectAsStateWithLifecycle()
+    val spotifyAuthState by (spotifyViewModel?.authState?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(null) })
+    val isYtLoggedIn = remember(userProfile) { AccountManager.isLoggedIn(context) }
+    val isSpotifyLoggedIn = spotifyAuthState == SpotifyAuthState.CONNECTED ||
+        remember(context, spotifyAuthState) { SpotifyPrefs.isConnected(context) }
 
-    androidx.activity.compose.BackHandler(enabled = isAccountVisible && !isPlayerExpanded) {
-        isAccountVisible = false
+    val effectiveExplorePriority = remember(isYtLoggedIn, isSpotifyLoggedIn, exploreSectionPriority) {
+        when {
+            isSpotifyLoggedIn && !isYtLoggedIn -> "spotify"
+            isYtLoggedIn && !isSpotifyLoggedIn -> "yt"
+            else -> exploreSectionPriority
+        }
     }
 
     LaunchedEffect(viewModel) { viewModel.loadHomeFeed() }
@@ -334,61 +368,10 @@ fun ExploreScreen(
         }
     }
 
-    val color1 = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-    val color2 = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.15f)
-    val color3 = MaterialTheme.colorScheme.secondary.copy(alpha = 0.05f)
-    val backgroundColor = MaterialTheme.colorScheme.background
-
-    val homeSectionsEmpty by remember(viewModel) {
-        viewModel.homeState.map { it.homeSections.isEmpty() }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(true)
-
-    val isLoadingHome by remember(viewModel) {
-        viewModel.homeState.map { it.isLoadingHome }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(false)
-
-    val gradientAlpha by animateFloatAsState(
-        targetValue = if (isLoadingHome || homeSectionsEmpty) 0f else 1f,
-        animationSpec = tween(durationMillis = 1200, easing = androidx.compose.animation.core.LinearOutSlowInEasing),
-        label = "GradientFadeIn"
-    )
-
-    val activeListState = if (isSearchActive || searchQuery.isNotBlank() || searchResults.isNotEmpty())
-        searchListState else homeListState
-
-    val sharedShimmer = rememberSharedShimmerOffset()
-
-    CompositionLocalProvider(
-        LocalSharedShimmer provides sharedShimmer
-    ) {
-        Box(modifier = Modifier.fillMaxSize().background(backgroundColor)) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(500.dp)
-                .graphicsLayer {
-                    val scrollY = if (activeListState.firstVisibleItemIndex == 0)
-                        activeListState.firstVisibleItemScrollOffset.toFloat() else 2000f
-                    val scrollAlpha = (1f - scrollY / 600f).coerceIn(0f, 1f)
-                    alpha = scrollAlpha * gradientAlpha
-                    translationY = -scrollY * 0.1f
-                }
-                .drawWithCache {
-                    val brush = Brush.verticalGradient(
-                        colors = listOf(color1, color2, color3, backgroundColor)
-                    )
-                    onDrawBehind {
-                        drawRect(brush)
-                    }
-                }
-        )
-
-        Column(
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Box(modifier = Modifier.fillMaxSize().nestedScroll(nestedScrollConnection)) {
-                // 5. NAVIGATION HOST (SharedTransitionLayout + AnimatedContent)
-                ExploreNavigationHost(
+    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Box(modifier = Modifier.fillMaxSize().nestedScroll(nestedScrollConnection)) {
+            // 5. NAVIGATION HOST (AnimatedContent)
+            ExploreNavigationHost(
                     currentScreen = currentScreen,
                     screenPriority = screenPriority,
                     exploreViewModel = viewModel,
@@ -404,7 +387,18 @@ fun ExploreScreen(
                     onStartRadioClick = { videoId -> viewModel.startRadio(videoId) },
                     onAlbumClick = { album -> viewModel.loadAlbum(album.browseId) },
                     onArtistClick = { artist -> viewModel.loadArtist(artist.browseId, artist.thumbnailUrl) },
-                    onPlaylistClick = { playlist -> viewModel.loadPlaylist(playlist.playlistId) },
+                    onPlaylistClick = { playlist ->
+                        if (playlist.playlistId.startsWith("GENRE::")) {
+                            val parts = playlist.playlistId.split("::")
+                            val browseId = parts.getOrNull(1).orEmpty()
+                            val params = parts.getOrNull(2)?.takeIf { it.isNotEmpty() }
+                            if (browseId.isNotEmpty()) {
+                                viewModel.loadMood(playlist.title, browseId, params)
+                            }
+                        } else {
+                            viewModel.loadPlaylist(playlist.playlistId)
+                        }
+                    },
                     onSubscribeClick = { channelId ->
                         if (viewModel.detailState.value.artistDetail?.artist?.isSubscribed == true) {
                             viewModel.unsubscribeFromArtist(channelId)
@@ -469,22 +463,25 @@ fun ExploreScreen(
                             else -> {}
                         }
                     },
-                    onSearchItemTouchDown = onSearchItemTouchDown
+                    onSearchItemTouchDown = onSearchItemTouchDown,
+                    onItemLongClick = onItemLongClick
                 )
-            }
         }
 
         // Error Snackbar
         error?.let { errorMsg ->
             Snackbar(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
-                action = { TextButton(onClick = { viewModel.clearError() }) { Text("OK") } }
+                action = { TextButton(onClick = { viewModel.clearError() }, shapes = ExpressiveButtonTokens.shapes()) { Text("OK") } }
             ) { Text(errorMsg) }
         }
 
         // 6. OVERLAYS HOST (Bottom Sheets & Dialogs)
         ExploreOverlayHost(
             selectedSongForMenu = selectedSongForMenu,
+            selectedAlbumForMenu = selectedAlbumForMenu,
+            selectedPlaylistForMenu = selectedPlaylistForMenu,
+            selectedArtistForMenu = selectedArtistForMenu,
             showCreditsForSong = showCreditsForSong,
             showAddToPlaylistDialog = showAddToPlaylistDialog,
             showCreatePlaylistDialog = showCreatePlaylistDialog,
@@ -494,6 +491,9 @@ fun ExploreScreen(
             playerSharedViewModel = playerSharedViewModel,
             exploreViewModel = viewModel,
             onDismissSongMenu = { selectedSongForMenu = null },
+            onDismissAlbumMenu = { selectedAlbumForMenu = null },
+            onDismissPlaylistMenu = { selectedPlaylistForMenu = null },
+            onDismissArtistMenu = { selectedArtistForMenu = null },
             onDismissCredits = { showCreditsForSong = null },
             onShowAddToPlaylistDialogChange = { showAddToPlaylistDialog = it },
             onShowCreatePlaylistDialogChange = { showCreatePlaylistDialog = it },
@@ -507,6 +507,5 @@ fun ExploreScreen(
             onNavigateToSpotifySignIn = { mainActivity?.navigateToSpotifySignIn() }
         )
     }
-}
 }
 

@@ -16,20 +16,22 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.WbSunny
@@ -39,6 +41,8 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Opacity
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,11 +53,13 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +69,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.edit
+import com.codetrio.spatialflow.ui.SettingsViewModel
+import com.codetrio.spatialflow.ui.animation.AnimationSpeeds
+import com.codetrio.spatialflow.ui.animation.AppMotion
+import com.codetrio.spatialflow.ui.animation.animationSpeedLabel
+import com.codetrio.spatialflow.ui.theme.FontManager
 import com.codetrio.spatialflow.ui.theme.observeKey
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -70,18 +82,807 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.ui.account.AppIconPickerBottomSheet
 import androidx.compose.material.icons.rounded.GraphicEq
 import com.codetrio.spatialflow.ui.player.NavStyleBottomSheet
 import com.codetrio.spatialflow.ui.player.PlayerThemeBottomSheet
+import com.codetrio.spatialflow.ui.player.ArtworkDisplayStyleBottomSheet
 import com.codetrio.spatialflow.ui.player.SeekBarStyleBottomSheet
 import com.codetrio.spatialflow.util.AppIconManager
 import com.codetrio.spatialflow.util.rememberSupportedHighestFps
 import kotlin.math.roundToInt
 import sh.calvin.reorderable.ReorderableColumn
 import sh.calvin.reorderable.ReorderableItem
+
+@Composable
+fun AppearanceScreen(
+    navController: NavController,
+    viewModel: SettingsViewModel
+) {
+    SettingsScaffold(
+        title = "Appearance",
+        onBack = { navController.popBackStack() }
+    ) { paddingValues ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 120.dp)
+        ) {
+            item(key = "theme_colors", contentType = "theme_colors") {
+                ScopedThemeColorsSection(viewModel = viewModel)
+            }
+            item(key = "glass_effects", contentType = "glass_effects") {
+                ScopedGlassEffectsSection(navController = navController, viewModel = viewModel)
+            }
+            item(key = "now_playing", contentType = "now_playing") {
+                ScopedNowPlayingSection(viewModel = viewModel)
+            }
+            item(key = "navigation_bar", contentType = "navigation_bar") {
+                ScopedNavigationBarSection(viewModel = viewModel)
+            }
+            item(key = "display_performance", contentType = "display_performance") {
+                ScopedDisplayPerformanceSection(viewModel = viewModel)
+            }
+            item(key = "motion", contentType = "motion") {
+                ScopedMotionSection()
+            }
+            item(key = "library_layout", contentType = "library_layout") {
+                LibraryLayoutSection()
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScopedThemeColorsSection(viewModel: SettingsViewModel) {
+    val darkMode by viewModel.darkMode.collectAsStateWithLifecycle()
+    val amoledBlack by viewModel.amoledBlack.collectAsStateWithLifecycle()
+    val dynamicAlbumTheme by viewModel.dynamicAlbumTheme.collectAsStateWithLifecycle()
+
+    ThemeColorsSectionContent(
+        darkMode = darkMode,
+        onDarkModeChange = { viewModel.setDarkMode(it) },
+        amoledBlack = amoledBlack,
+        onAmoledBlackChange = { viewModel.setAmoledBlack(it) },
+        dynamicAlbumTheme = dynamicAlbumTheme,
+        onDynamicAlbumThemeChange = { viewModel.setDynamicAlbumTheme(it) }
+    )
+}
+
+@Composable
+private fun ThemeColorsSectionContent(
+    darkMode: Boolean,
+    onDarkModeChange: (Boolean) -> Unit,
+    amoledBlack: Boolean,
+    onAmoledBlackChange: (Boolean) -> Unit,
+    dynamicAlbumTheme: Boolean,
+    onDynamicAlbumThemeChange: (Boolean) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsHeader("Theme & Colors")
+        SettingsGroupCard(buildList {
+            add { ThemeRow(darkMode, onDarkModeChange) }
+            if (darkMode) {
+                add { AmoledBlackRow(amoledBlack, onAmoledBlackChange) }
+            }
+            add { DynamicAlbumThemeRow(dynamicAlbumTheme, onDynamicAlbumThemeChange) }
+            add { AppFontRow() }
+            add { AppIconRow() }
+            add { SplashAnimationShapeRow() }
+        })
+    }
+}
+
+@Composable
+private fun ScopedGlassEffectsSection(
+    navController: NavController,
+    viewModel: SettingsViewModel
+) {
+    val allInOneLiquidGlass by viewModel.allInOneLiquidGlass.collectAsStateWithLifecycle()
+    val navigationBlur by viewModel.navigationBlur.collectAsStateWithLifecycle()
+    val tabSwitchBlur by viewModel.tabSwitchBlur.collectAsStateWithLifecycle()
+
+    GlassEffectsSectionContent(
+        navController = navController,
+        allInOneLiquidGlass = allInOneLiquidGlass,
+        navigationBlur = navigationBlur,
+        tabSwitchBlur = tabSwitchBlur,
+        onLiquidGlassSelect = { viewModel.setLiquidGlassState() },
+        onFrostedGlassSelect = { viewModel.setFrostedGlassState() },
+        onSolidStateSelect = { viewModel.setSolidState() },
+        onTabSwitchBlurChange = { viewModel.setTabSwitchBlur(it) }
+    )
+}
+
+@Composable
+private fun GlassEffectsSectionContent(
+    navController: NavController,
+    allInOneLiquidGlass: Boolean,
+    navigationBlur: Boolean,
+    tabSwitchBlur: Boolean,
+    onLiquidGlassSelect: () -> Unit,
+    onFrostedGlassSelect: () -> Unit,
+    onSolidStateSelect: () -> Unit,
+    onTabSwitchBlurChange: (Boolean) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsHeader("Glass & Visual Effects")
+        SettingsGroupCard(buildList {
+            add {
+                AllInOneLiquidGlassRow(
+                    selected = allInOneLiquidGlass,
+                    onSelect = onLiquidGlassSelect
+                )
+            }
+            add {
+                val lgSettings = com.codetrio.spatialflow.ui.components.rememberLiquidGlassSettings()
+                val scalePct = (lgSettings.backdropScale * 100).toInt()
+                ListItem(
+                    modifier = Modifier.clickable {
+                        navController.navigate(com.codetrio.spatialflow.ui.SettingsRoute.LiquidGlassSettings.route)
+                    },
+                    headlineContent = {
+                        Text(
+                            text = "Customize Liquid Glass",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    },
+                    supportingContent = {
+                        Text(
+                            text = "${lgSettings.shaderStyle.label} • $scalePct% scale • Live studio",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    },
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                )
+            }
+            add {
+                FrostedGlassBlurRow(
+                    selected = navigationBlur && !allInOneLiquidGlass,
+                    onSelect = onFrostedGlassSelect
+                )
+            }
+            add {
+                SolidStateRow(
+                    selected = !allInOneLiquidGlass && !navigationBlur,
+                    onSelect = onSolidStateSelect
+                )
+            }
+            if (navigationBlur && !allInOneLiquidGlass) {
+                add {
+                    TabSwitchBlurRow(
+                        checked = tabSwitchBlur,
+                        onToggle = onTabSwitchBlurChange
+                    )
+                }
+            }
+        })
+    }
+}
+
+@Composable
+private fun ScopedNowPlayingSection(viewModel: SettingsViewModel) {
+    val playerTheme by viewModel.playerTheme.collectAsStateWithLifecycle()
+    val seekBarStyle by viewModel.seekBarStyle.collectAsStateWithLifecycle()
+    val artworkDisplayStyle by viewModel.artworkDisplayStyle.collectAsStateWithLifecycle()
+    val canvasProviderOrder by viewModel.canvasProviderOrder.collectAsStateWithLifecycle()
+
+    NowPlayingSectionContent(
+        playerTheme = playerTheme,
+        onPlayerThemeChange = { viewModel.setPlayerTheme(it) },
+        seekBarStyle = seekBarStyle,
+        onSeekBarStyleChange = { viewModel.setSeekBarStyle(it) },
+        artworkDisplayStyle = artworkDisplayStyle,
+        onArtworkDisplayStyleChange = { viewModel.setArtworkDisplayStyle(it) },
+        canvasProviderOrder = canvasProviderOrder,
+        onCanvasProviderOrderChange = { viewModel.setCanvasProviderOrder(it) }
+    )
+}
+
+@Composable
+private fun NowPlayingSectionContent(
+    playerTheme: String,
+    onPlayerThemeChange: (String) -> Unit,
+    seekBarStyle: String,
+    onSeekBarStyleChange: (String) -> Unit,
+    artworkDisplayStyle: String,
+    onArtworkDisplayStyleChange: (String) -> Unit,
+    canvasProviderOrder: List<String>,
+    onCanvasProviderOrderChange: (List<String>) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsHeader("Now Playing Screen")
+        SettingsGroupCard(buildList {
+            add {
+                var showThemeSheet by remember { mutableStateOf(false) }
+                val themeText = when (playerTheme) {
+                    "fluid" -> "Fluid Animation (Apple Fluid)"
+                    "static" -> "Static Album Colors"
+                    else -> "Fluid Animation (Apple Fluid)"
+                }
+                ListItem(
+                    onClick = { showThemeSheet = true },
+                    content = {
+                        Column {
+                            Text(
+                                text = "Player Theme",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = themeText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = Icons.Rounded.Palette,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    },
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                )
+                if (showThemeSheet) {
+                    PlayerThemeBottomSheet(
+                        onDismissRequest = { showThemeSheet = false },
+                        currentTheme = playerTheme,
+                        onThemeSelect = { selectedTheme ->
+                            onPlayerThemeChange(selectedTheme)
+                        }
+                    )
+                }
+            }
+            add {
+                var showSeekBarStyleSheet by remember { mutableStateOf(false) }
+                val seekBarStyleText = when (seekBarStyle) {
+                    "apple", "apple_music" -> "Apple Music (Expand on Scrub)"
+                    "wavy" -> "Wavy (Expressive Wave)"
+                    "classic", "line" -> "Classic Line"
+                    "liquid", "spatialwave" -> "Expressive Waves (Fluid Fill)"
+                    else -> "Apple Music (Expand on Scrub)"
+                }
+                ListItem(
+                    onClick = { showSeekBarStyleSheet = true },
+                    content = {
+                        Column {
+                            Text(
+                                text = "Seek Bar Style",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = seekBarStyleText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    },
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                )
+                if (showSeekBarStyleSheet) {
+                    SeekBarStyleBottomSheet(
+                        onDismissRequest = { showSeekBarStyleSheet = false },
+                        currentStyle = seekBarStyle,
+                        onStyleSelect = { selectedStyle ->
+                            onSeekBarStyleChange(selectedStyle)
+                        }
+                    )
+                }
+            }
+            add {
+                var showArtworkStyleSheet by remember { mutableStateOf(false) }
+                val artworkStyleText = when (artworkDisplayStyle) {
+                    "card" -> "Classic Card"
+                    "always_immersive" -> "Always Immersive (Animated & Normal)"
+                    else -> "Animated Canvas Only"
+                }
+                val artworkStyleIcon = when (artworkDisplayStyle) {
+                    "card" -> Icons.Rounded.Layers
+                    "always_immersive" -> Icons.Rounded.Palette
+                    else -> Icons.Rounded.PlayCircle
+                }
+                ListItem(
+                    onClick = { showArtworkStyleSheet = true },
+                    content = {
+                        Column {
+                            Text(
+                                text = "Artwork Display Style",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = artworkStyleText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = artworkStyleIcon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    },
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                )
+                if (showArtworkStyleSheet) {
+                    ArtworkDisplayStyleBottomSheet(
+                        onDismissRequest = { showArtworkStyleSheet = false },
+                        currentStyle = artworkDisplayStyle,
+                        onStyleSelect = { selectedStyle ->
+                            onArtworkDisplayStyleChange(selectedStyle)
+                        }
+                    )
+                }
+            }
+            if (artworkDisplayStyle != "card") {
+                add {
+                    CanvasPriorityReorderList(
+                        order = canvasProviderOrder,
+                        onOrderChange = onCanvasProviderOrderChange
+                    )
+                }
+            }
+            add {
+                val context = LocalContext.current
+                val prefs = remember(context) { context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE) }
+                val communityCanvasEnabled by prefs.observeKey("community_playlist_canvas", true)
+                val haptic = LocalHapticFeedback.current
+                ListItem(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        prefs.edit().putBoolean("community_playlist_canvas", !communityCanvasEnabled).apply()
+                    },
+                    content = {
+                        Column {
+                            Text(
+                                text = "Community Playlist Canvas",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = "Show live animated Canvas loops on Community cards",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = communityCanvasEnabled,
+                            onCheckedChange = { enabled ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                prefs.edit().putBoolean("community_playlist_canvas", enabled).apply()
+                            }
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                )
+            }
+            add {
+                var showTransitionDialog by remember { mutableStateOf(false) }
+                val context = LocalContext.current
+                val prefs = remember(context) { context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE) }
+                val transitionState = prefs.observeKey("artwork_transition", "shuffle")
+                val transition = transitionState.value
+                val subtitle = when (transition) {
+                    "flip" -> "Flip (3D Card Flip)"
+                    "push" -> "Push (Parallax Slide)"
+                    "crossfade" -> "Crossfade (Scale Settle)"
+                    "slide" -> "Slide (Horizontal Pager)"
+                    else -> "Shuffle (3D Card)"
+                }
+
+                ListItem(
+                    onClick = { showTransitionDialog = true },
+                    content = {
+                        Column {
+                            Text(
+                                text = "Album Art Transition",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = Icons.Rounded.Layers,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    },
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                )
+
+                if (showTransitionDialog) {
+                    val options = remember {
+                        listOf(
+                            "Shuffle (3D Card Deal)" to "shuffle",
+                            "Flip (3D Card Flip)" to "flip",
+                            "Push (Parallax Slide)" to "push",
+                            "Crossfade (Scale Settle)" to "crossfade",
+                            "Slide (Horizontal Pager)" to "slide"
+                        )
+                    }
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { showTransitionDialog = false },
+                        title = { Text("Album Art Transition") },
+                        text = {
+                            Column {
+                                options.forEach { (label, value) ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                prefs.edit().putString("artwork_transition", value).apply()
+                                                showTransitionDialog = false
+                                            }
+                                            .padding(vertical = 12.dp, horizontal = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        RadioButton(
+                                            selected = (transition == value || (transition.isBlank() && value == "shuffle")),
+                                            onClick = {
+                                                prefs.edit().putString("artwork_transition", value).apply()
+                                                showTransitionDialog = false
+                                            }
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(text = label, style = MaterialTheme.typography.bodyLarge)
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(onClick = { showTransitionDialog = false }) {
+                                Text("Close")
+                            }
+                        }
+                    )
+                }
+            }
+            add {
+                val context = LocalContext.current
+                val prefs = remember(context) { context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE) }
+                val filmGrainEnabled by prefs.observeKey("lyrics_film_grain_enabled", true)
+
+                ListItem(
+                    headlineContent = { Text("Lyrics Background Film Grain", style = MaterialTheme.typography.bodyLarge) },
+                    supportingContent = { Text("Apple Music-style analog texture that eliminates gradient banding", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                    leadingContent = {
+                        Icon(
+                            imageVector = Icons.Rounded.Opacity,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = filmGrainEnabled,
+                            onCheckedChange = { prefs.edit().putBoolean("lyrics_film_grain_enabled", it).apply() }
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable { prefs.edit().putBoolean("lyrics_film_grain_enabled", !filmGrainEnabled).apply() }
+                )
+            }
+        })
+    }
+}
+
+@Composable
+private fun ScopedNavigationBarSection(viewModel: SettingsViewModel) {
+    val navStyle by viewModel.navStyle.collectAsStateWithLifecycle()
+    val slideNavOnScroll by viewModel.slideNavOnScroll.collectAsStateWithLifecycle()
+    val dynamicNavStyle by viewModel.dynamicNavStyle.collectAsStateWithLifecycle()
+    val hideNavLabels by viewModel.hideNavLabels.collectAsStateWithLifecycle()
+
+    NavigationBarSectionContent(
+        navStyle = navStyle,
+        onNavStyleChange = { viewModel.setNavStyle(it) },
+        slideNavOnScroll = slideNavOnScroll,
+        onSlideNavOnScrollChange = { viewModel.setSlideNavOnScroll(it) },
+        dynamicNavStyle = dynamicNavStyle,
+        onDynamicNavStyleChange = { viewModel.setDynamicNavStyle(it) },
+        hideNavLabels = hideNavLabels,
+        onHideNavLabelsChange = { viewModel.setHideNavLabels(it) }
+    )
+}
+
+@Composable
+private fun NavigationBarSectionContent(
+    navStyle: String,
+    onNavStyleChange: (String) -> Unit,
+    slideNavOnScroll: Boolean,
+    onSlideNavOnScrollChange: (Boolean) -> Unit,
+    dynamicNavStyle: Boolean,
+    onDynamicNavStyleChange: (Boolean) -> Unit,
+    hideNavLabels: Boolean,
+    onHideNavLabelsChange: (Boolean) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsHeader("Navigation Bar")
+        SettingsGroupCard(buildList {
+            add {
+                var showNavStyleSheet by remember { mutableStateOf(false) }
+                val navStyleText = when (navStyle) {
+                    "floating" -> "Floating Expressive Bar"
+                    "docked" -> "Docked Navigation Bar"
+                    else -> "Docked Navigation Bar"
+                }
+                ListItem(
+                    onClick = { showNavStyleSheet = true },
+                    content = {
+                        Column {
+                            Text(
+                                text = "Navigation Bar Style",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = navStyleText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = Icons.Rounded.Palette,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    },
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                )
+                if (showNavStyleSheet) {
+                    NavStyleBottomSheet(
+                        onDismissRequest = { showNavStyleSheet = false },
+                        currentStyle = navStyle,
+                        onStyleSelect = { selectedStyle ->
+                            onNavStyleChange(selectedStyle)
+                        }
+                    )
+                }
+            }
+            add { SlideNavOnScrollRow(checked = slideNavOnScroll, onToggle = onSlideNavOnScrollChange) }
+            add {
+                ExpressiveDockedNavBarRow(
+                    checked = if (navStyle == "floating") false else dynamicNavStyle,
+                    enabled = navStyle != "floating",
+                    onToggle = onDynamicNavStyleChange
+                )
+            }
+            add {
+                HideNavLabelsRow(
+                    checked = if (navStyle == "floating") false else hideNavLabels,
+                    enabled = navStyle != "floating",
+                    onToggle = onHideNavLabelsChange
+                )
+            }
+        })
+    }
+}
+
+@Composable
+private fun ScopedDisplayPerformanceSection(viewModel: SettingsViewModel) {
+    val forceHighRefreshRate by viewModel.forceHighRefreshRate.collectAsStateWithLifecycle()
+    DisplayPerformanceSectionContent(
+        forceHighRefreshRate = forceHighRefreshRate,
+        onForceHighRefreshRateChange = { viewModel.setForceHighRefreshRate(it) }
+    )
+}
+
+@Composable
+private fun DisplayPerformanceSectionContent(
+    forceHighRefreshRate: Boolean,
+    onForceHighRefreshRateChange: (Boolean) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsHeader("Display & Performance")
+        SettingsGroupCard(listOf(
+            { HighRefreshRateRow(forceHighRefreshRate, onForceHighRefreshRateChange) }
+        ))
+    }
+}
+
+@Composable
+private fun ScopedMotionSection() {
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE)
+    }
+    val animationsEnabled by prefs.observeKey(AppMotion.KEY_ANIMATIONS_ENABLED, true)
+    val animationSpeed by prefs.observeKey(AppMotion.KEY_ANIMATION_SPEED, 1f)
+    val haptic = LocalHapticFeedback.current
+
+    val currentIndex = remember(animationSpeed) {
+        AnimationSpeeds.indexOfFirst { kotlin.math.abs(it - animationSpeed) < 0.01f }
+            .takeIf { it >= 0 } ?: 2 // default 1.0x
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsHeader("Motion")
+        SettingsGroupCard(listOf(
+            {
+                ListItem(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val next = !animationsEnabled
+                        prefs.edit { putBoolean(AppMotion.KEY_ANIMATIONS_ENABLED, next) }
+                        AppMotion.enabled = next
+                    },
+                    content = {
+                        Column {
+                            Text(
+                                text = "Animations",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = if (animationsEnabled) "Smooth transitions across the app" else "Disabled (instant switches)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = animationsEnabled,
+                            onCheckedChange = { next ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                prefs.edit { putBoolean(AppMotion.KEY_ANIMATIONS_ENABLED, next) }
+                                AppMotion.enabled = next
+                            }
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                )
+            },
+            {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Animation speed",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (animationsEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                            )
+                            Text(
+                                text = "Lower values feel slower and smoother",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (animationsEnabled) 1f else 0.5f)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = animationSpeedLabel(AnimationSpeeds[currentIndex]),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (animationsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Slider(
+                        value = currentIndex.toFloat(),
+                        onValueChange = { raw ->
+                            val idx = raw.roundToInt().coerceIn(0, AnimationSpeeds.lastIndex)
+                            val selected = AnimationSpeeds[idx]
+                            if (selected != animationSpeed) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                prefs.edit { putFloat(AppMotion.KEY_ANIMATION_SPEED, selected) }
+                                AppMotion.speed = selected
+                            }
+                        },
+                        valueRange = 0f..AnimationSpeeds.lastIndex.toFloat(),
+                        steps = (AnimationSpeeds.size - 2).coerceAtLeast(0),
+                        enabled = animationsEnabled,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        ))
+    }
+}
+
+@Composable
+private fun LibraryLayoutSection() {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsHeader("Library & Layout")
+        SettingsGroupCard(listOf(
+            { DefaultLibraryTabRow() },
+            { ExploreSectionPriorityRow() },
+            { ContentRegionRow() }
+        ))
+    }
+}
 
 @Composable
 fun AppearanceScreen(
@@ -116,9 +917,13 @@ fun AppearanceScreen(
     onSeekBarStyleChange: (String) -> Unit = {},
     allInOneLiquidGlass: Boolean = false,
     onAllInOneLiquidGlassChange: (Boolean) -> Unit = {},
+    onLiquidGlassSelect: () -> Unit = {},
+    onFrostedGlassSelect: () -> Unit = {},
     onSolidStateSelect: () -> Unit = {},
     showAnimatedArt: Boolean,
     onShowAnimatedArtChange: (Boolean) -> Unit,
+    artworkDisplayStyle: String = "canvas_only",
+    onArtworkDisplayStyleChange: (String) -> Unit = {},
     canvasProviderOrder: List<String> = listOf("spotify", "apple_music"),
     onCanvasProviderOrderChange: (List<String>) -> Unit = {}
 ) {
@@ -126,391 +931,67 @@ fun AppearanceScreen(
         title = "Appearance",
         onBack = { navController.popBackStack() }
     ) { paddingValues ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 120.dp)
+                .padding(paddingValues),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 120.dp)
         ) {
-            // ── Section 1: Theme & Colors ──
-            SettingsHeader("Theme & Colors")
-            SettingsGroupCard(buildList {
-                add { ThemeRow(darkMode, onDarkModeChange) }
-                if (darkMode) {
-                    add { AmoledBlackRow(amoledBlack, onAmoledBlackChange) }
-                }
-                add { DynamicAlbumThemeRow(dynamicAlbumTheme, onDynamicAlbumThemeChange) }
-                add { AppIconRow() }
-            })
-
-            // ── Section 2: Glass & Visual Effects ──
-            SettingsHeader("Glass & Visual Effects")
-            SettingsGroupCard(buildList {
-                add {
-                    AllInOneLiquidGlassRow(
-                        checked = allInOneLiquidGlass,
-                        onToggle = onAllInOneLiquidGlassChange
-                    )
-                }
-                add {
-                    FrostedGlassBlurRow(
-                        checked = navigationBlur,
-                        onToggle = onNavigationBlurChange
-                    )
-                }
-                add {
-                    SolidStateRow(
-                        active = !allInOneLiquidGlass && !navigationBlur,
-                        onClick = onSolidStateSelect
-                    )
-                }
-                if (navigationBlur) {
-                    add {
-                        TabSwitchBlurRow(
-                            checked = tabSwitchBlur,
-                            onToggle = onTabSwitchBlurChange
-                        )
-                    }
-                }
-            })
-
-            // ── Section 3: Now Playing Screen ──
-            SettingsHeader("Now Playing Screen")
-            SettingsGroupCard(buildList {
-                add {
-                    var showThemeSheet by remember { mutableStateOf(false) }
-                    val themeText = when (playerTheme) {
-                        "fluid" -> "Fluid Animation (Apple Fluid)"
-                        "static" -> "Static Album Colors"
-                        else -> "Fluid Animation (Apple Fluid)"
-                    }
-                    ListItem(
-                        onClick = { showThemeSheet = true },
-                        content = {
-                            Column {
-                                Text(
-                                    text = "Player Theme",
-                                    style = MaterialTheme.typography.bodyLarge
-                                )
-                                Text(
-                                    text = themeText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        },
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.Rounded.Palette,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        },
-                        trailingContent = {
-                            Icon(
-                                imageVector = Icons.Default.ChevronRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                    )
-                    if (showThemeSheet) {
-                        PlayerThemeBottomSheet(
-                            onDismissRequest = { showThemeSheet = false },
-                            currentTheme = playerTheme,
-                            onThemeSelect = { selectedTheme ->
-                                onPlayerThemeChange(selectedTheme)
-                            }
-                        )
-                    }
-                }
-                add {
-                    var showSeekBarStyleSheet by remember { mutableStateOf(false) }
-                    val seekBarStyleText = when (seekBarStyle) {
-                        "apple", "apple_music" -> "Apple Music (Expand on Scrub)"
-                        "wavy" -> "Wavy (Expressive Wave)"
-                        "classic", "line" -> "Classic Line"
-                        "liquid", "spatialwave" -> "Expressive Waves (Fluid Fill)"
-                        else -> "Apple Music (Expand on Scrub)"
-                    }
-                    ListItem(
-                        onClick = { showSeekBarStyleSheet = true },
-                        content = {
-                            Column {
-                                Text(
-                                    text = "Seek Bar Style",
-                                    style = MaterialTheme.typography.bodyLarge
-                                )
-                                Text(
-                                    text = seekBarStyleText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        },
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        },
-                        trailingContent = {
-                            Icon(
-                                imageVector = Icons.Default.ChevronRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                    )
-                    if (showSeekBarStyleSheet) {
-                        SeekBarStyleBottomSheet(
-                            onDismissRequest = { showSeekBarStyleSheet = false },
-                            currentStyle = seekBarStyle,
-                            onStyleSelect = { selectedStyle ->
-                                onSeekBarStyleChange(selectedStyle)
-                            }
-                        )
-                    }
-                }
-                add {
-                    ListItem(
-                        headlineContent = { Text("Animated Album Art", style = MaterialTheme.typography.bodyLarge) },
-                        supportingContent = { Text("Show looping video canvas on player screen if available", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                        trailingContent = { Switch(checked = showAnimatedArt, onCheckedChange = onShowAnimatedArtChange) },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable { onShowAnimatedArtChange(!showAnimatedArt) }
-                    )
-                }
-                if (showAnimatedArt) {
-                    add {
-                        CanvasPriorityReorderList(
-                            order = canvasProviderOrder,
-                            onOrderChange = onCanvasProviderOrderChange
-                        )
-                    }
-                }
-                add {
-                    var showTransitionDialog by remember { mutableStateOf(false) }
-                    val context = LocalContext.current
-                    val prefs = remember(context) { context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE) }
-                    val transitionState = prefs.observeKey("artwork_transition", "shuffle")
-                    val transition = transitionState.value
-                    val subtitle = when (transition) {
-                        "flip" -> "Flip (3D Card Flip)"
-                        "push" -> "Push (Parallax Slide)"
-                        "crossfade" -> "Crossfade (Scale Settle)"
-                        "slide" -> "Slide (Horizontal Pager)"
-                        else -> "Shuffle (3D Card)"
-                    }
-
-                    ListItem(
-                        onClick = { showTransitionDialog = true },
-                        content = {
-                            Column {
-                                Text(
-                                    text = "Album Art Transition",
-                                    style = MaterialTheme.typography.bodyLarge
-                                )
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        },
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.Rounded.Layers,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        },
-                        trailingContent = {
-                            Icon(
-                                imageVector = Icons.Default.ChevronRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                    )
-
-                    if (showTransitionDialog) {
-                        val options = listOf(
-                            "Shuffle (3D Card Deal)" to "shuffle",
-                            "Flip (3D Card Flip)" to "flip",
-                            "Push (Parallax Slide)" to "push",
-                            "Crossfade (Scale Settle)" to "crossfade",
-                            "Slide (Horizontal Pager)" to "slide"
-                        )
-                        androidx.compose.material3.AlertDialog(
-                            onDismissRequest = { showTransitionDialog = false },
-                            title = { Text("Album Art Transition") },
-                            text = {
-                                Column {
-                                    options.forEach { (label, value) ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    prefs.edit().putString("artwork_transition", value).apply()
-                                                    showTransitionDialog = false
-                                                }
-                                                .padding(vertical = 12.dp, horizontal = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            RadioButton(
-                                                selected = (transition == value || (transition.isBlank() && value == "shuffle")),
-                                                onClick = {
-                                                    prefs.edit().putString("artwork_transition", value).apply()
-                                                    showTransitionDialog = false
-                                                }
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(text = label, style = MaterialTheme.typography.bodyLarge)
-                                        }
-                                    }
-                                }
-                            },
-                            confirmButton = {
-                                androidx.compose.material3.TextButton(onClick = { showTransitionDialog = false }) {
-                                    Text("Close")
-                                }
-                            }
-                        )
-                    }
-                }
-                add {
-                    val context = LocalContext.current
-                    val prefs = remember(context) { context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE) }
-                    val filmGrainEnabled by prefs.observeKey("lyrics_film_grain_enabled", true)
-
-                    ListItem(
-                        headlineContent = { Text("Lyrics Background Film Grain", style = MaterialTheme.typography.bodyLarge) },
-                        supportingContent = { Text("Apple Music-style analog texture that eliminates gradient banding", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.Rounded.Opacity,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        },
-                        trailingContent = {
-                            Switch(
-                                checked = filmGrainEnabled,
-                                onCheckedChange = { prefs.edit().putBoolean("lyrics_film_grain_enabled", it).apply() }
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable { prefs.edit().putBoolean("lyrics_film_grain_enabled", !filmGrainEnabled).apply() }
-                    )
-                }
-            })
-
-            // ── Section 4: Navigation Bar ──
-            SettingsHeader("Navigation Bar")
-            SettingsGroupCard(buildList {
-                add {
-                    var showNavStyleSheet by remember { mutableStateOf(false) }
-                    val navStyleText = when (navStyle) {
-                        "floating" -> "Floating Expressive Bar"
-                        "docked" -> "Docked Navigation Bar"
-                        else -> "Docked Navigation Bar"
-                    }
-                    ListItem(
-                        onClick = { showNavStyleSheet = true },
-                        content = {
-                            Column {
-                                Text(
-                                    text = "Navigation Bar Style",
-                                    style = MaterialTheme.typography.bodyLarge
-                                )
-                                Text(
-                                    text = navStyleText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        },
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.Rounded.Palette,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        },
-                        trailingContent = {
-                            Icon(
-                                imageVector = Icons.Default.ChevronRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                    )
-                    if (showNavStyleSheet) {
-                        NavStyleBottomSheet(
-                            onDismissRequest = { showNavStyleSheet = false },
-                            currentStyle = navStyle,
-                            onStyleSelect = { selectedStyle ->
-                                onNavStyleChange(selectedStyle)
-                            }
-                        )
-                    }
-                }
-                add { SlideNavOnScrollRow(checked = slideNavOnScroll, onToggle = onSlideNavOnScrollChange) }
-                if (navStyle == "docked") {
-                    add {
-                        ListItem(
-                            onClick = { onDynamicNavStyleChange(!dynamicNavStyle) },
-                            content = {
-                                Column {
-                                    Text(
-                                        text = "Expressive Docked Nav Bar",
-                                        style = MaterialTheme.typography.bodyLarge
-                                    )
-                                    Text(
-                                        text = "Compact height with bold, elevated icons",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            },
-                            trailingContent = {
-                                Switch(
-                                    checked = dynamicNavStyle,
-                                    onCheckedChange = onDynamicNavStyleChange
-                                )
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                        )
-                    }
-                }
-                add { HideNavLabelsRow(checked = if (navStyle == "floating") false else hideNavLabels, enabled = navStyle != "floating", onToggle = onHideNavLabelsChange) }
-            })
-
-            // ── Section 5: Display & Performance ──
-            SettingsHeader("Display & Performance")
-            SettingsGroupCard(buildList {
-                add { HighRefreshRateRow(forceHighRefreshRate, onForceHighRefreshRateChange) }
-            })
-
-            // ── Section 6: Library & Layout ──
-            SettingsHeader("Library & Layout")
-            SettingsGroupCard(buildList {
-                add { DefaultLibraryTabRow() }
-                add { ExploreSectionPriorityRow() }
-            })
+            item(key = "theme_colors", contentType = "theme_colors") {
+                ThemeColorsSectionContent(
+                    darkMode = darkMode,
+                    onDarkModeChange = onDarkModeChange,
+                    amoledBlack = amoledBlack,
+                    onAmoledBlackChange = onAmoledBlackChange,
+                    dynamicAlbumTheme = dynamicAlbumTheme,
+                    onDynamicAlbumThemeChange = onDynamicAlbumThemeChange
+                )
+            }
+            item(key = "glass_effects", contentType = "glass_effects") {
+                GlassEffectsSectionContent(
+                    navController = navController,
+                    allInOneLiquidGlass = allInOneLiquidGlass,
+                    navigationBlur = navigationBlur,
+                    tabSwitchBlur = tabSwitchBlur,
+                    onLiquidGlassSelect = onLiquidGlassSelect,
+                    onFrostedGlassSelect = onFrostedGlassSelect,
+                    onSolidStateSelect = onSolidStateSelect,
+                    onTabSwitchBlurChange = onTabSwitchBlurChange
+                )
+            }
+            item(key = "now_playing", contentType = "now_playing") {
+                NowPlayingSectionContent(
+                    playerTheme = playerTheme,
+                    onPlayerThemeChange = onPlayerThemeChange,
+                    seekBarStyle = seekBarStyle,
+                    onSeekBarStyleChange = onSeekBarStyleChange,
+                    artworkDisplayStyle = artworkDisplayStyle,
+                    onArtworkDisplayStyleChange = onArtworkDisplayStyleChange,
+                    canvasProviderOrder = canvasProviderOrder,
+                    onCanvasProviderOrderChange = onCanvasProviderOrderChange
+                )
+            }
+            item(key = "navigation_bar", contentType = "navigation_bar") {
+                NavigationBarSectionContent(
+                    navStyle = navStyle,
+                    onNavStyleChange = onNavStyleChange,
+                    slideNavOnScroll = slideNavOnScroll,
+                    onSlideNavOnScrollChange = onSlideNavOnScrollChange,
+                    dynamicNavStyle = dynamicNavStyle,
+                    onDynamicNavStyleChange = onDynamicNavStyleChange,
+                    hideNavLabels = hideNavLabels,
+                    onHideNavLabelsChange = onHideNavLabelsChange
+                )
+            }
+            item(key = "display_performance", contentType = "display_performance") {
+                DisplayPerformanceSectionContent(
+                    forceHighRefreshRate = forceHighRefreshRate,
+                    onForceHighRefreshRateChange = onForceHighRefreshRateChange
+                )
+            }
+            item(key = "library_layout", contentType = "library_layout") {
+                LibraryLayoutSection()
+            }
         }
     }
 }
@@ -522,8 +1003,9 @@ fun CanvasPriorityReorderList(
 ) {
     val haptic = LocalHapticFeedback.current
     var list by remember(order) {
-        val filtered = order.filter { it in listOf("spotify", "apple_music") }
-        val completeList = (filtered + listOf("spotify", "apple_music")).distinct()
+        val allCanvasProviders = listOf("spotify", "apple_music")
+        val filtered = order.filter { it in allCanvasProviders }
+        val completeList = (filtered + allCanvasProviders).distinct()
         mutableStateOf(completeList)
     }
 
@@ -687,6 +1169,55 @@ fun ThemeSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?) {
     )
 }
 
+/**
+ * Toggles compact 64dp Material 3 Expressive proportions for the docked bottom navigation bar.
+ */
+@Composable
+fun ExpressiveDockedNavBarRow(checked: Boolean, enabled: Boolean = true, onToggle: (Boolean) -> Unit) {
+    val haptic = LocalHapticFeedback.current
+    ListItem(
+        onClick = {
+            if (enabled) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onToggle(!checked)
+            }
+        },
+        leadingContent = {
+            Icon(
+                imageVector = Icons.Rounded.Tune,
+                contentDescription = null,
+                tint = if (enabled && checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.38f),
+                modifier = Modifier.size(24.dp)
+            )
+        },
+        content = {
+            Column {
+                Text(
+                    text = "Expressive Docked Nav Bar",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                )
+                Text(
+                    text = if (!enabled) "Only applies in Docked Navigation Bar mode" else "Compact 64dp docked bar with enlarged icons and sharper corners",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                )
+            }
+        },
+        trailingContent = {
+            Switch(
+                checked = checked,
+                onCheckedChange = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggle(it)
+                },
+                enabled = enabled
+            )
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+    )
+}
+
 @Composable
 fun HideNavLabelsRow(checked: Boolean, enabled: Boolean = true, onToggle: (Boolean) -> Unit) {
     ListItem(
@@ -829,10 +1360,80 @@ fun HighRefreshRateRow(checked: Boolean, onToggle: (Boolean) -> Unit) {
 }
 
 @Composable
+fun AppFontRow() {
+    var showFontSheet by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE)
+    }
+    val currentFontKey by prefs.observeKey(FontManager.KEY_APP_FONT, "google_sans_flex")
+    val customFontName by prefs.observeKey(FontManager.KEY_CUSTOM_FONT_NAME, "custom_font.ttf")
+    var customFonts by remember { mutableStateOf<List<FontManager.CustomFontItem>>(emptyList()) }
+
+    LaunchedEffect(currentFontKey) {
+        if (currentFontKey.startsWith("custom_")) {
+            customFonts = FontManager.getCustomFontsAsync(context)
+        }
+    }
+
+    val currentOption = remember(currentFontKey, customFontName, customFonts) {
+        if (currentFontKey.startsWith("custom_")) {
+            val id = currentFontKey.removePrefix("custom_")
+            val custom = customFonts.firstOrNull { it.id == id }
+            custom?.displayName ?: "Custom Font"
+        } else if (currentFontKey == "custom") {
+            "Custom ($customFontName)"
+        } else {
+            FontManager.FONT_OPTIONS.firstOrNull { it.key == currentFontKey }?.title ?: "Google Sans Flex"
+        }
+    }
+
+    ListItem(
+        onClick = { showFontSheet = true },
+        content = {
+            Column {
+                Text(
+                    text = "App Font",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Text(
+                    text = currentOption,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        leadingContent = {
+            Icon(
+                imageVector = Icons.Rounded.Palette,
+                contentDescription = "App Font",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(24.dp)
+            )
+        },
+        trailingContent = {
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+    )
+
+    if (showFontSheet) {
+        FontPickerBottomSheet(onDismissRequest = { showFontSheet = false })
+    }
+}
+
+@Composable
 fun AppIconRow() {
     var showAppIconSheet by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val currentAlias = remember(showAppIconSheet) { AppIconManager.getCurrentIconAlias(context) }
+    var currentAlias by remember { mutableStateOf(AppIconManager.availableIcons.first().aliasName) }
+    LaunchedEffect(showAppIconSheet) {
+        currentAlias = AppIconManager.getCurrentIconAliasAsync(context)
+    }
     val currentIconOption = remember(currentAlias) {
         AppIconManager.availableIcons.firstOrNull { it.aliasName == currentAlias } ?: AppIconManager.availableIcons.first()
     }
@@ -880,9 +1481,61 @@ fun AppIconRow() {
 }
 
 @Composable
+fun SplashAnimationShapeRow() {
+    var showShapeBottomSheet by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE) }
+    val shapeState = prefs.observeKey("splash_animation_shape", com.codetrio.spatialflow.ui.components.SplashShape.SUNNY.id)
+    val currentShapeId = shapeState.value
+    val currentShape = com.codetrio.spatialflow.ui.components.SplashShape.fromId(currentShapeId)
+
+    ListItem(
+        onClick = { showShapeBottomSheet = true },
+        content = {
+            Column {
+                Text(
+                    text = "Splash Animation Shape",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Text(
+                    text = currentShape.displayName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        leadingContent = {
+            com.codetrio.spatialflow.ui.components.SplashShapePreview(
+                shape = currentShape,
+                modifier = Modifier.size(28.dp),
+                color = MaterialTheme.colorScheme.primary
+            )
+        },
+        trailingContent = {
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+    )
+
+    if (showShapeBottomSheet) {
+        com.codetrio.spatialflow.ui.components.SplashShapeBottomSheet(
+            onDismissRequest = { showShapeBottomSheet = false },
+            currentShapeId = currentShapeId,
+            onShapeSelect = { shape ->
+                prefs.edit().putString("splash_animation_shape", shape.id).apply()
+            }
+        )
+    }
+}
+
+@Composable
 fun AllInOneLiquidGlassRow(
-    checked: Boolean,
-    onToggle: (Boolean) -> Unit
+    selected: Boolean,
+    onSelect: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
     val isBlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -890,7 +1543,7 @@ fun AllInOneLiquidGlassRow(
         onClick = {
             if (isBlurSupported) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onToggle(!checked)
+                onSelect()
             }
         },
         content = {
@@ -907,7 +1560,7 @@ fun AllInOneLiquidGlassRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (checked && isBlurSupported) {
+                    if (selected && isBlurSupported) {
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primaryContainer,
@@ -955,17 +1608,17 @@ fun AllInOneLiquidGlassRow(
             Icon(
                 imageVector = Icons.Rounded.WaterDrop,
                 contentDescription = null,
-                tint = if (checked && isBlurSupported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (isBlurSupported) 1f else 0.5f),
+                tint = if (selected && isBlurSupported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (isBlurSupported) 1f else 0.5f),
                 modifier = Modifier.size(24.dp)
             )
         },
         trailingContent = {
-            Switch(
-                checked = checked && isBlurSupported,
+            RadioButton(
+                selected = selected && isBlurSupported,
                 enabled = isBlurSupported,
-                onCheckedChange = {
+                onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggle(it)
+                    onSelect()
                 }
             )
         },
@@ -975,8 +1628,8 @@ fun AllInOneLiquidGlassRow(
 
 @Composable
 fun FrostedGlassBlurRow(
-    checked: Boolean,
-    onToggle: (Boolean) -> Unit
+    selected: Boolean,
+    onSelect: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
     val isBlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -984,7 +1637,7 @@ fun FrostedGlassBlurRow(
         onClick = {
             if (isBlurSupported) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onToggle(!checked)
+                onSelect()
             }
         },
         content = {
@@ -1001,7 +1654,7 @@ fun FrostedGlassBlurRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (checked && isBlurSupported) {
+                    if (selected && isBlurSupported) {
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primaryContainer,
@@ -1049,17 +1702,17 @@ fun FrostedGlassBlurRow(
             Icon(
                 imageVector = Icons.Rounded.Opacity,
                 contentDescription = null,
-                tint = if (checked && isBlurSupported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (isBlurSupported) 1f else 0.5f),
+                tint = if (selected && isBlurSupported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (isBlurSupported) 1f else 0.5f),
                 modifier = Modifier.size(24.dp)
             )
         },
         trailingContent = {
-            Switch(
-                checked = checked && isBlurSupported,
+            RadioButton(
+                selected = selected && isBlurSupported,
                 enabled = isBlurSupported,
-                onCheckedChange = {
+                onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggle(it)
+                    onSelect()
                 }
             )
         },
@@ -1069,14 +1722,14 @@ fun FrostedGlassBlurRow(
 
 @Composable
 fun SolidStateRow(
-    active: Boolean,
-    onClick: () -> Unit
+    selected: Boolean,
+    onSelect: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
     ListItem(
         onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onClick()
+            onSelect()
         },
         content = {
             Column {
@@ -1092,7 +1745,7 @@ fun SolidStateRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (active) {
+                    if (selected) {
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primaryContainer,
@@ -1121,8 +1774,17 @@ fun SolidStateRow(
             Icon(
                 imageVector = Icons.Rounded.Layers,
                 contentDescription = null,
-                tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(24.dp)
+            )
+        },
+        trailingContent = {
+            RadioButton(
+                selected = selected,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSelect()
+                }
             )
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent)

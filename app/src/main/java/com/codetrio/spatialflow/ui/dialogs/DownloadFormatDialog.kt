@@ -1,5 +1,10 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.dialogs
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -162,13 +167,14 @@ fun DownloadFormatDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onFormatSelected(selectedFormat) }
+                onClick = { onFormatSelected(selectedFormat) },
+                shapes = ExpressiveButtonTokens.shapes()
             ) {
                 Text("Download", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, shapes = ExpressiveButtonTokens.shapes()) {
                 Text("Cancel")
             }
         }

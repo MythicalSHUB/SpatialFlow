@@ -24,7 +24,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -32,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -86,7 +86,7 @@ private fun populateFluidWave(
     transitionLengthPx: Float,
     waveSampleStepPx: Float
 ) {
-    filled.reset()
+    filled.rewind()
     // 1. Start at bottom of left round cap
     filled.moveTo(trackStart, bottomY)
     // 2. True semicircle arc for the left rounded cap: 90° (bottom) to 270° (top)
@@ -170,7 +170,8 @@ fun SpatialWaveMusicSlider(
     inactiveColor: Color,
     modifier: Modifier = Modifier,
     semanticsLabel: String = "Playback progress",
-    transitionWindow: com.codetrio.spatialflow.service.automix.AutoMixTransitionWindow? = null
+    transitionWindow: com.codetrio.spatialflow.service.automix.AutoMixTransitionWindow? = null,
+    animateFlow: Boolean = true
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val dragging by interactionSource.collectIsDraggedAsState()
@@ -226,10 +227,17 @@ fun SpatialWaveMusicSlider(
         label = "WaveAmplitudeFactor"
     )
 
-    // ── Monotonic continuous phase clock (NO resets, NO jumps) ───────────────
+    // ── Monotonic continuous phase clock (NO resets, NO jumps; gated on resume) ──
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val isResumedState = remember(lifecycleOwner) { androidx.compose.runtime.mutableStateOf(true) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit, lifecycleOwner = lifecycleOwner) {
+        isResumedState.value = true
+        onPauseOrDispose { isResumedState.value = false }
+    }
+
     var phaseOffset by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
+    LaunchedEffect(isPlaying, animateFlow, isResumedState.value) {
+        if (!isPlaying || !animateFlow || !isResumedState.value) return@LaunchedEffect
         var lastNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->
@@ -294,16 +302,16 @@ fun SpatialWaveMusicSlider(
     }
 
     // ── Thumb spring expansion (M3 Expressive feel) ─────────────────────────
-    val thumbRadiusNormal = 7.5.dp
-    val thumbRadiusDrag   = 9.5.dp
-    val thumbRadius by animateDpAsState(
-        targetValue = if (dragging) thumbRadiusDrag else thumbRadiusNormal,
+    val density = LocalDensity.current
+    val thumbRadiusNormalPx = remember(density) { with(density) { 7.5.dp.toPx() } }
+    val thumbRadiusDragPx   = remember(density) { with(density) { 9.5.dp.toPx() } }
+    val thumbRadiusPx by animateFloatAsState(
+        targetValue = if (dragging) thumbRadiusDragPx else thumbRadiusNormalPx,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "ThumbRadiusSpring",
     )
 
     // ── Material Expressive geometry constants ──────────────────────────────
-    val density = LocalDensity.current
     val baseAmp1Px           = with(density) { 13.0.dp.toPx() }
     val baseAmp2Px           = with(density) { 10.0.dp.toPx() }
     val baseAmp3Px           = with(density) {  7.5.dp.toPx() }
@@ -346,7 +354,7 @@ fun SpatialWaveMusicSlider(
             val thumbX     = trackStart + trackWidth * renderProgress.coerceIn(0f, 1f)
             val thumbCenter = Offset(thumbX, centerY)
 
-            val currentThumbRadiusPx = with(density) { thumbRadius.toPx() }
+            val currentThumbRadiusPx = thumbRadiusPx
 
             // ── 1. Inactive Material Expressive rounded capsule track ───────
             drawLine(
@@ -570,7 +578,7 @@ fun SpatialWaveMusicSlider(
             interactionSource = interactionSource,
             modifier = Modifier
                 .matchParentSize()
-                .alpha(0f)
+                .graphicsLayer { alpha = 0f }
                 .clearAndSetSemantics {
                     contentDescription = semanticsLabel
                     progressBarRangeInfo = ProgressBarRangeInfo(

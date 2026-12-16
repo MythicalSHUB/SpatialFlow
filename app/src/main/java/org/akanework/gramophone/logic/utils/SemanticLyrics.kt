@@ -1,9 +1,11 @@
 package org.akanework.gramophone.logic.utils
 
 import android.util.Xml
+import androidx.annotation.OptIn
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.Log
 import androidx.media3.common.util.ParsableByteArray
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.extractor.text.subrip.SubripParser
@@ -842,6 +844,7 @@ fun parseLrc(lyricText: String, trimEnabled: Boolean, multiLineEnabled: Boolean)
 
 // Class heavily based on MIT-licensed https://github.com/yoheimuta/ExoPlayerMusic/blob/77cfb989b59f6906b1170c9b2d565f9b8447db41/app/src/main/java/com/github/yoheimuta/amplayer/playback/UsltFrameDecoder.kt
 // See http://id3.org/id3v2.4.0-frames
+@OptIn(UnstableApi::class)
 object UsltFrameDecoder {
     sealed class Result {
         data class Uslt(val language: String, val description: String, val text: String) : Result()
@@ -1782,6 +1785,7 @@ fun parseTtml(audioMimeType: String?, lyricText: String): SemanticLyrics? {
     }).also { splitBidirectionalWords(it) }
 }
 
+@OptIn(UnstableApi::class)
 fun parseSrt(lyricText: String, trimEnabled: Boolean): SemanticLyrics? {
     if (!lyricText.startsWith("1\n") && !lyricText.startsWith("1\r")) return null // invalid SubRip
     val cues = mutableListOf<CuesWithTiming>()

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Splash Screen Theme (Dynamic Color for API 31+ Dark Mode) -->
+    <!-- Splash Screen Theme (API 31+) -->
     <style name="Theme.SpatialFlow.Splash" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@android:color/system_neutral1_900</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/splash_logo_static_dark</item>

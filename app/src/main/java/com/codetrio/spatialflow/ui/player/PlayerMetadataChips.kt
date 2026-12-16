@@ -9,10 +9,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Explicit
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,6 +74,10 @@ fun PlayerMetadataChips(
     onAlbumClick: (String?, String) -> Unit,
     onArtistClick: (String?, String) -> Unit,
     modifier: Modifier = Modifier,
+    controlContainerColor: Color? = null,
+    controlBorderColor: Color? = null,
+    activeChipContainerColor: Color? = null,
+    activeChipContentColor: Color? = null,
 ) {
     Column(modifier = modifier) {
         PlayerSongInfo(
@@ -104,7 +111,11 @@ fun PlayerMetadataChips(
             onFetchLyrics = onFetchLyrics,
             onSaveClick = onSaveClick,
             onDownloadClick = onDownloadClick,
-            chipSpacing = metrics.chipSpacing
+            chipSpacing = metrics.chipSpacing,
+            controlContainerColor = controlContainerColor,
+            controlBorderColor = controlBorderColor,
+            activeChipContainerColor = activeChipContainerColor,
+            activeChipContentColor = activeChipContentColor
         )
     }
 }
@@ -168,8 +179,13 @@ fun PlayerSongInfo(
                     modifier = Modifier.basicMarqueeWithFadedEdges()
                 ) {
                     if (currentSong?.isExplicit == true) {
-                        com.codetrio.spatialflow.ui.components.ExplicitBadge(
-                            modifier = Modifier.padding(end = 6.dp)
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Rounded.Explicit,
+                            contentDescription = "Explicit",
+                            tint = contentColor.copy(alpha = 0.85f),
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .size(20.dp)
                         )
                     }
                     ClickableArtists(
@@ -214,6 +230,10 @@ fun PlayerPillGroup(
     onDownloadClick: () -> Unit,
     modifier: Modifier = Modifier,
     chipSpacing: Dp = 8.dp,
+    controlContainerColor: Color? = null,
+    controlBorderColor: Color? = null,
+    activeChipContainerColor: Color? = null,
+    activeChipContentColor: Color? = null,
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -251,7 +271,11 @@ fun PlayerPillGroup(
                 onDislikeClick = onDislikeClick,
                 contentColor = contentColor,
                 accentColor = dynamicAccentColor,
-                isDark = isDark
+                isDark = isDark,
+                containerColorOverride = controlContainerColor,
+                borderColorOverride = controlBorderColor,
+                activeContainerColorOverride = activeChipContainerColor,
+                activeContentColorOverride = activeChipContentColor
             )
 
             // Music Haptics chip
@@ -265,7 +289,11 @@ fun PlayerPillGroup(
                 },
                 contentColor = contentColor,
                 accentColor = dynamicAccentColor,
-                isDark = isDark
+                isDark = isDark,
+                containerColorOverride = controlContainerColor,
+                borderColorOverride = controlBorderColor,
+                activeContainerColorOverride = activeChipContainerColor,
+                activeContentColorOverride = activeChipContentColor
             )
 
             // Lyrics chip
@@ -281,7 +309,11 @@ fun PlayerPillGroup(
                 },
                 contentColor = contentColor,
                 accentColor = dynamicAccentColor,
-                isDark = isDark
+                isDark = isDark,
+                containerColorOverride = controlContainerColor,
+                borderColorOverride = controlBorderColor,
+                activeContainerColorOverride = activeChipContainerColor,
+                activeContentColorOverride = activeChipContentColor
             )
 
             // Save to playlist chip
@@ -291,7 +323,11 @@ fun PlayerPillGroup(
                 onClick = onSaveClick,
                 contentColor = contentColor,
                 accentColor = dynamicAccentColor,
-                isDark = isDark
+                isDark = isDark,
+                containerColorOverride = controlContainerColor,
+                borderColorOverride = controlBorderColor,
+                activeContainerColorOverride = activeChipContainerColor,
+                activeContentColorOverride = activeChipContentColor
             )
 
             // Share chip
@@ -301,7 +337,11 @@ fun PlayerPillGroup(
                 onClick = onShareClick,
                 contentColor = contentColor,
                 accentColor = dynamicAccentColor,
-                isDark = isDark
+                isDark = isDark,
+                containerColorOverride = controlContainerColor,
+                borderColorOverride = controlBorderColor,
+                activeContainerColorOverride = activeChipContainerColor,
+                activeContentColorOverride = activeChipContentColor
             )
 
             // Download chip
@@ -328,7 +368,11 @@ fun PlayerPillGroup(
                 },
                 contentColor = contentColor,
                 accentColor = dynamicAccentColor,
-                isDark = isDark
+                isDark = isDark,
+                containerColorOverride = controlContainerColor,
+                borderColorOverride = controlBorderColor,
+                activeContainerColorOverride = activeChipContainerColor,
+                activeContentColorOverride = activeChipContentColor
             )
 
             Spacer(modifier = Modifier.width(chipSpacing))

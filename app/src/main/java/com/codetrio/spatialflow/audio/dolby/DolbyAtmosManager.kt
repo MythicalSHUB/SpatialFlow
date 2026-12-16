@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.codetrio.spatialflow.model.SongItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +55,12 @@ object DolbyAtmosManager {
     private val _isAtmosActive = MutableStateFlow(false)
     val isAtmosActive: StateFlow<Boolean> = _isAtmosActive.asStateFlow()
 
+    private val _isOsDolbyActive = MutableStateFlow(false)
+    val isOsDolbyActive: StateFlow<Boolean> = _isOsDolbyActive.asStateFlow()
+
+    private val _headroomMultiplier = MutableStateFlow(1.0f)
+    val headroomMultiplier: StateFlow<Float> = _headroomMultiplier.asStateFlow()
+
     private val _isAtmosEnabledByUser = MutableStateFlow(true)
     val isAtmosEnabledByUser: StateFlow<Boolean> = _isAtmosEnabledByUser.asStateFlow()
 
@@ -79,6 +86,12 @@ object DolbyAtmosManager {
 
         registerListeners(app)
         refreshCapabilities()
+
+        scope.launch {
+            com.codetrio.spatialflow.service.dac.UsbDacManager.isDacConnected.collect {
+                _headroomMultiplier.value = computeHeadroom()
+            }
+        }
     }
 
     private fun registerListeners(context: Context) {
@@ -134,8 +147,27 @@ object DolbyAtmosManager {
             }
         }
         val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
-        context.registerReceiver(receiver, filter)
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         noisyReceiver = receiver
+    }
+
+    /**
+     * Calculates digital headroom scalar (0.0f - 1.0f).
+     *
+     * In Bit-Perfect USB DAC mode: Returns 1.0f (0 dBFS, bit-perfect bypass).
+     * When OS Dolby Atmos or spatialization is active: Returns 0.78f (-2.16 dBFS)
+     * of clean digital headroom to prevent the OS Dolby DRC limiter and EQ boost
+     * from driving 16-bit integer PCM above 32767 into hard clipping distortion.
+     */
+    fun computeHeadroom(): Float {
+        val isDac = com.codetrio.spatialflow.service.dac.UsbDacManager.isDacConnected.value
+        if (isDac) return 1.0f
+
+        // Headroom attenuation (0.78f / -2.16 dBFS) is strictly reserved for genuine multichannel
+        // Dolby Atmos streams where spatial upmixers & bass boost expand dynamic range.
+        // Standard stereo music always receives full 1.0f (0 dBFS) unity gain!
+        val isAtmosActive = _isAtmosActive.value
+        return if (isAtmosActive) 0.78f else 1.0f
     }
 
     /**
@@ -152,10 +184,17 @@ object DolbyAtmosManager {
                 channelCount = currentSongChannelCount
             )
             _liveDiagnostics.value = updatedDiag
+            _isOsDolbyActive.value = updatedDiag.isOsDolbyActive
 
-            val canSpatialize = updatedDiag.capability == DolbyAtmosCapability.FULLY_SUPPORTED
-            val active = isPreferred
+            val canSpatialize = updatedDiag.capability == DolbyAtmosCapability.FULLY_SUPPORTED || updatedDiag.canCurrentRouteSpatialize
+            val isMultichannelOrAtmos = currentSongHasAtmos || currentSongChannelCount > 2 ||
+                    DolbyAtmosExtensions.isDolbyAtmosMime(currentSongMimeType)
+
+            // Spatialization is strictly activated ONLY when track is genuine spatial/multichannel content.
+            // Standard stereo tracks remain C.SPATIALIZATION_BEHAVIOR_NEVER to prevent comb-filtering and distortion.
+            val active = isPreferred && canSpatialize && isMultichannelOrAtmos
             _isAtmosActive.value = active
+            _headroomMultiplier.value = computeHeadroom()
         }
     }
 
@@ -178,18 +217,26 @@ object DolbyAtmosManager {
 
         val currentDiag = _liveDiagnostics.value
         val isPreferred = _isAtmosEnabledByUser.value
-        val active = isPreferred
+        val canSpatialize = currentDiag.capability == DolbyAtmosCapability.FULLY_SUPPORTED || currentDiag.canCurrentRouteSpatialize
+        val isMultichannelOrAtmos = hasAtmosStream || channelCount > 2 ||
+                DolbyAtmosExtensions.isDolbyAtmosMime(mimeType)
+
+        val active = isPreferred && canSpatialize && isMultichannelOrAtmos
 
         _isAtmosActive.value = active
+        _headroomMultiplier.value = computeHeadroom()
+
+        val mode = when {
+            !isPreferred -> AtmosPlaybackMode.DISABLED
+            active -> AtmosPlaybackMode.ACTIVE_ATMOS
+            hasAtmosStream && !canSpatialize -> AtmosPlaybackMode.STEREO_FALLBACK
+            else -> AtmosPlaybackMode.NOT_ATMOS
+        }
+
         _liveDiagnostics.value = currentDiag.copy(
             activeMimeType = mimeType,
             channelCount = channelCount,
-            currentMode = when {
-                !isPreferred -> AtmosPlaybackMode.DISABLED
-                hasAtmosStream -> AtmosPlaybackMode.ACTIVE_ATMOS
-                active -> AtmosPlaybackMode.ACTIVE_ATMOS
-                else -> AtmosPlaybackMode.NOT_ATMOS
-            }
+            currentMode = mode
         )
     }
 

@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import com.codetrio.spatialflow.data.lyrics.LyricLine
 import com.codetrio.spatialflow.data.lyrics.LyricsResult
 import com.codetrio.spatialflow.model.SongItem
+import com.codetrio.spatialflow.ui.player.share.ShareFlightSource
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexLyricsPlain
 
 /**
@@ -60,6 +61,7 @@ fun PlayerLyricsView(
     onFetchLyrics: () -> Unit,
     onLineLongClick: (LyricLine) -> Unit,
     modifier: Modifier = Modifier,
+    onShareLine: ((LyricLine, ShareFlightSource?) -> Unit)? = null,
 ) {
     when {
         !syncedLyrics.isNullOrEmpty() -> {
@@ -75,6 +77,7 @@ fun PlayerLyricsView(
                 isPlayingProvider = { isPlaying },
                 playbackSpeedProvider = { 1f },
                 onLineLongClick = onLineLongClick,
+                onShareLine = onShareLine,
                 modifier = modifier.fillMaxSize()
             )
         }

@@ -200,14 +200,12 @@ class PlayerLyricsStateController(private val logTag: String) {
 
     fun selectProvider(providerName: String, context: Context? = null, song: SongItem? = null) {
         context?.let { applicationContext = it.applicationContext }
+        _selectedProvider.value = providerName
         val result = _providerResults.value[providerName]
         if (result != null && result.hasLyrics()) {
-            _selectedProvider.value = providerName
             applyLyricsResult(result)
             _lyricsState.value = LyricsState.SUCCESS
             _error.value = null
-        } else if (context != null && song != null) {
-            retryLyrics(context, song)
         }
     }
 
@@ -251,7 +249,7 @@ class PlayerLyricsStateController(private val logTag: String) {
             override fun onLyricsFound(result: LyricsResult) {
                 if (!isActiveLyricsRequest(requestTrackKey)) return
 
-                if (_selectedProvider.value == null) {
+                if (_selectedProvider.value == null || _selectedProvider.value == result.providerName) {
                     applyLyricsResult(result)
                     _lyricsState.value = LyricsState.SUCCESS
                     _isLoading.value = false
@@ -317,7 +315,13 @@ class PlayerLyricsStateController(private val logTag: String) {
                 }
                 _providerResults.value = currentMap
 
-                if (_selectedProvider.value == null) {
+                if (_selectedProvider.value == providerName) {
+                    if (result != null && result.hasLyrics()) {
+                        applyLyricsResult(result)
+                        _lyricsState.value = LyricsState.SUCCESS
+                        _error.value = null
+                    }
+                } else if (_selectedProvider.value == null) {
                     val best = determineBestResult(currentMap)
                     if (best != null && best.hasLyrics()) {
                         applyLyricsResult(best)

@@ -35,9 +35,8 @@ fun CategoryCard(
 ) {
     Surface(
         onClick = onClick,
-        modifier = modifier
-            .height(84.dp)
-            .clip(RoundedCornerShape(16.dp)),
+        modifier = modifier.height(84.dp),
+        shape = RoundedCornerShape(16.dp),
         color = containerColor,
         tonalElevation = 2.dp,
         shadowElevation = 0.dp

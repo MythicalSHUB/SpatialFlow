@@ -1,6 +1,6 @@
 package com.codetrio.spatialflow.model
 
-import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import android.net.Uri
 import android.os.Build
 import androidx.annotation.RequiresApi
@@ -8,7 +8,7 @@ import java.io.File
 import java.io.Serializable
 import androidx.core.net.toUri
 
-@Immutable
+@Stable
 data class SongItem(
     @JvmField val id: Long,
     @JvmField val title: String,
@@ -30,6 +30,30 @@ data class SongItem(
     @JvmField var hasDolbyAtmos: Boolean = false
     @JvmField var atmosMimeType: String? = null
     @JvmField var atmosStreamUri: String? = null
+    @JvmField var musicVideoType: String? = null
+    @JvmField var isVideo: Boolean = false
+    @JvmField var thumbnailRatio: Float? = null
+
+    val isRealMusicVideo: Boolean
+        get() {
+            if (videoId.isNullOrBlank()) return false
+            if (musicVideoType == "MUSIC_VIDEO_TYPE_OMV" || musicVideoType == "MUSIC_VIDEO_TYPE_UGC") return true
+            return isVideo
+        }
+
+    val hasRealVideo: Boolean
+        get() {
+            val vid = videoId
+            if (vid.isNullOrBlank()) return false
+            val currentPath = path
+            // Exclude purely offline local storage files that don't have an online video ID or stream
+            if (currentPath != null && !currentPath.startsWith("http") && !currentPath.startsWith("content://")) {
+                if (id > 0 && (currentPath.startsWith("/storage") || currentPath.startsWith("/data"))) {
+                    return false
+                }
+            }
+            return true
+        }
 
     private var uriString: String? = null
 
@@ -51,6 +75,9 @@ data class SongItem(
             it.hasDolbyAtmos = this.hasDolbyAtmos
             it.atmosMimeType = this.atmosMimeType
             it.atmosStreamUri = this.atmosStreamUri
+            it.musicVideoType = this.musicVideoType
+            it.isVideo = this.isVideo
+            it.thumbnailRatio = this.thumbnailRatio
         }
     }
 
@@ -79,21 +106,23 @@ data class SongItem(
         this(id, title, artist, albumId, path, 0, dateAdded)
 
     fun getAlbumArtUri(): Uri? {
-        if (thumbnailUrl != null && (thumbnailUrl!!.startsWith("http://") || thumbnailUrl!!.startsWith("https://"))) {
+        if (!thumbnailUrl.isNullOrEmpty() && (thumbnailUrl!!.startsWith("http://") || thumbnailUrl!!.startsWith("https://"))) {
             return enhanceThumbnailUrl(thumbnailUrl!!).toUri()
         }
-        // For local tracks, return the track's unique MediaStore audio content URI
-        // so Coil extracts each individual song's embedded artwork without albumId collision
-        if (id > 0) {
+        if (!videoId.isNullOrEmpty()) {
+            return "https://img.youtube.com/vi/$videoId/hqdefault.jpg".toUri()
+        }
+        val isLocalFile = path != null && !path.startsWith("http")
+        if (isLocalFile && id > 0) {
             return contentUri
         }
-        if (path != null) {
+        if (path != null && !path.startsWith("http")) {
             return Uri.fromFile(File(path))
         }
-        if (thumbnailUrl != null) {
+        if (!thumbnailUrl.isNullOrEmpty()) {
             return thumbnailUrl!!.toUri()
         }
-        return contentUri
+        return if (uriString != null || (id > 0 && isLocalFile)) contentUri else null
     }
 
     fun getEmbeddedPicture(context: android.content.Context): ByteArray? {
@@ -178,7 +207,20 @@ data class SongItem(
 
         @JvmStatic
         @JvmOverloads
-        fun createOnlineSong(videoId: String?, title: String?, artist: String?, streamUrl: String?, durationMs: Long, thumbnailUrl: String?, artistId: String? = null, animatedThumbnailUrl: String? = null, isExplicit: Boolean = false): SongItem {
+        fun createOnlineSong(
+            videoId: String?,
+            title: String?,
+            artist: String?,
+            streamUrl: String?,
+            durationMs: Long,
+            thumbnailUrl: String?,
+            artistId: String? = null,
+            animatedThumbnailUrl: String? = null,
+            isExplicit: Boolean = false,
+            musicVideoType: String? = null,
+            isVideo: Boolean = false,
+            thumbnailRatio: Float? = null
+        ): SongItem {
             val id = videoId?.hashCode()?.toLong() ?: (streamUrl?.hashCode()?.toLong() ?: System.currentTimeMillis())
             val song = SongItem(id, title ?: "Unknown Title", artist ?: "Unknown Artist", -1, streamUrl, durationMs, System.currentTimeMillis())
             song.contentUri = (streamUrl ?: "").toUri()
@@ -187,6 +229,9 @@ data class SongItem(
             song.videoId = videoId
             song.artistId = artistId
             song.isExplicit = isExplicit
+            song.musicVideoType = musicVideoType
+            song.isVideo = isVideo
+            song.thumbnailRatio = thumbnailRatio
             return song
         }
 

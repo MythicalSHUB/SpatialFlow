@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,7 +28,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.drawable.toBitmap
-import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.imageLoader
 import coil.request.ImageRequest
@@ -40,8 +39,6 @@ import com.flaviofaria.kenburnsview.RandomTransitionGenerator
 import com.google.android.renderscript.Toolkit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -200,13 +197,15 @@ fun SpatialFloatingLight(
             mutableStateOf(Option.Init)
         }
         val lifecycleOwner = LocalLifecycleOwner.current
-        val isResumed by remember(lifecycleOwner) {
-            lifecycleOwner.lifecycle.currentStateFlow
-                .map { it.isAtLeast(Lifecycle.State.RESUMED) }
-                .distinctUntilChanged()
-        }.collectAsState(initial = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        var isResumed by remember(lifecycleOwner) { mutableStateOf(false) }
+        LifecycleResumeEffect(Unit, lifecycleOwner = lifecycleOwner) {
+            isResumed = true
+            onPauseOrDispose {
+                isResumed = false
+            }
+        }
 
-        val shouldAnimate by remember(isResumed) {
+        val shouldAnimate by remember {
             derivedStateOf {
                 isResumed && !showMiniPlayer() && isPlaying()
             }

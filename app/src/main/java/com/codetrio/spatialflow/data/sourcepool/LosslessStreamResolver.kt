@@ -1,17 +1,21 @@
 package com.codetrio.spatialflow.data.sourcepool
 
 import android.util.Log
+import android.util.LruCache
 import androidx.compose.runtime.Immutable
+import com.codetrio.spatialflow.BuildConfig
+import com.codetrio.spatialflow.data.sourcepool.extensions.SpatialAddonEngine
+import com.codetrio.spatialflow.data.sourcepool.extensions.SpatialAddonRepository
 import com.codetrio.spatialflow.util.ConsoleLogger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -34,7 +38,8 @@ data class LosslessStreamResult(
     val trackId: String,
     val bitDepth: Int = 16,
     val sampleRateHz: Int = 44100,
-    val providerName: String = "Lossless"
+    val providerName: String = "Lossless",
+    val isCommunityPool: Boolean = false
 )
 
 /**
@@ -50,20 +55,28 @@ object LosslessStreamResolver {
     private const val RESOLVER_TIMEOUT_MS = 3500L
     private const val CACHE_TTL_MS = 6 * 60 * 60 * 1000L // 6 hours
 
-    private const val DEFAULT_QOBUZ_ENDPOINT = "https://qobuz-dll.vercel.app"
     private val communityGatewayBase: String
         get() = com.codetrio.spatialflow.BuildConfig.COMMUNITY_GATEWAY_URL.trim().trimEnd('/')
 
-    private fun getQobuzBaseUrl(): String {
-        return if (communityGatewayBase.isNotBlank()) communityGatewayBase else DEFAULT_QOBUZ_ENDPOINT
+    private fun isGatewayActive(): Boolean {
+        return communityGatewayBase.isNotBlank() && SourcePoolClient.isGatewayAvailable()
+    }
+
+    private fun sanitizeUrl(url: String): String {
+        return try {
+            val uri = java.net.URI(url)
+            val host = uri.host ?: "cdn"
+            "https://$host/[REDACTED]"
+        } catch (_: Exception) {
+            "[PROTECTED_STREAM]"
+        }
     }
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(3, TimeUnit.SECONDS)
-            .callTimeout(5, TimeUnit.SECONDS)
+        com.codetrio.spatialflow.data.network.NetworkHub.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(6, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }
@@ -73,14 +86,68 @@ object LosslessStreamResolver {
         val expiresAt: Long
     )
 
-    private val cache = ConcurrentHashMap<String, CachedEntry>()
+    private val cache = LruCache<String, CachedEntry>(128)
     private val failedUrls = ConcurrentHashMap.newKeySet<String>()
+    private val tidalTokenCooldowns = ConcurrentHashMap<String, Long>()
+
+    fun markTidalToken429(token: String) {
+        if (token.isNotBlank()) {
+            val cooldownUntil = System.currentTimeMillis() + 15 * 60 * 1000L // 15-minute cooldown
+            tidalTokenCooldowns[token] = cooldownUntil
+            Log.w(TAG, "Tidal token placed in 429 cooldown until $cooldownUntil: ${token.take(12)}...")
+            ConsoleLogger.stream("⚠️ Tidal Pool account rate-limited (HTTP 429), cooling down for 15 min")
+        }
+    }
+
+    fun isTidalTokenInCooldown(token: String): Boolean {
+        val cooldownUntil = tidalTokenCooldowns[token] ?: return false
+        return if (System.currentTimeMillis() < cooldownUntil) {
+            true
+        } else {
+            tidalTokenCooldowns.remove(token)
+            false
+        }
+    }
+
+    /**
+     * Rapid health check indicating whether any lossless pool resources are currently operable.
+     * Prevents delaying standard YouTube/InnerTube playback by 3.5s when all pool accounts are 429'd or offline.
+     */
+    fun isLosslessPoolHealthy(context: android.content.Context?): Boolean {
+        // Muzo Data API operates under user-provided developer keys independent of leased accounts
+        if (com.codetrio.spatialflow.data.muzo.MuzoAccountManager.hasKey()) return true
+
+        // Muzo / MLS Lossless is a standalone direct YouTube ID resolver independent of leased accounts
+        if (MlsLosslessProvider.isConfigured()) return true
+
+        // Monochrome is a direct lossless resolver independent of leased accounts
+        if (MonochromeStreamProvider.isConfigured(context)) return true
+
+        val hasDeezerPersonal = context?.let { com.codetrio.spatialflow.util.QualityModeSelector.getDeezerArl(it)?.isNotBlank() } ?: false
+        val hasTidalPersonal = context?.let { com.codetrio.spatialflow.util.QualityModeSelector.getTidalAccessToken(it)?.isNotBlank() } ?: false
+        if (hasDeezerPersonal || hasTidalPersonal) return true
+
+        if (SourcePoolAccountManager.isInFailureBackoff() && !SourcePoolAccountManager.hasAccounts()) {
+            return false
+        }
+
+        val tidalAccounts = SourcePoolAccountManager.getTidalAccounts()
+        val allTidalInCooldown = tidalAccounts.isNotEmpty() && tidalAccounts.all { isTidalTokenInCooldown(it.token) }
+        val qobuzTokens = SourcePoolAccountManager.getQobuzTokens()
+        val deezerArls = SourcePoolAccountManager.getDeezerArls()
+
+        if ((tidalAccounts.isNotEmpty() && !allTidalInCooldown) || qobuzTokens.isNotEmpty() || deezerArls.isNotEmpty()) {
+            return true
+        }
+        return SourcePoolAccountManager.canAttemptRefresh() && !SourcePoolAccountManager.isInFailureBackoff()
+    }
 
     fun markUrlFailed(url: String) {
         if (url.isNotBlank()) {
+            if (failedUrls.size > 256) failedUrls.clear()
             failedUrls.add(url)
-            cache.entries.removeIf { it.value.result.url == url }
-            Log.w(TAG, "Blacklisted failing stream URL: $url")
+            cache.snapshot().forEach { (k, v) -> if (v.result.url == url) cache.remove(k) }
+            Log.w(TAG, "Blacklisted failing stream URL: ${sanitizeUrl(url)}")
         }
     }
 
@@ -88,12 +155,14 @@ object LosslessStreamResolver {
 
     fun invalidate(videoId: String) {
         if (videoId.isNotBlank()) {
-            cache.entries.removeIf { it.key.contains(videoId) || it.value.result.trackId == videoId }
+            cache.snapshot().forEach { (k, v) ->
+                if (k.contains(videoId) || v.result.trackId == videoId) cache.remove(k)
+            }
         }
     }
 
     fun invalidateAll() {
-        cache.clear()
+        cache.evictAll()
         failedUrls.clear()
     }
 
@@ -131,48 +200,64 @@ object LosslessStreamResolver {
         }
     }
 
+    private enum class ProbeResult { LIVE, DEAD, TIMEOUT }
+
     /**
-     * Fast range probe (bytes=0-0) verifying the audio URL is alive and does not return HTTP 404, 403, 5xx or HTML error pages.
+     * Fast range probe (bytes=0-100) verifying the audio URL is alive and does not return HTTP 404, 403, 5xx or HTML error pages.
+     * Distinguishes definitive DEAD responses from transient TIMEOUTs so valid slow Hi-Res CDNs are never blacklisted.
      */
-    private fun verifyStreamUrlLive(url: String): Boolean {
-        if (failedUrls.contains(url)) return false
+    private fun probeStreamUrlLive(url: String): ProbeResult {
+        if (failedUrls.contains(url)) return ProbeResult.DEAD
         if (url.contains("range=")) {
-            Log.w(TAG, "Liveness probe rejected preview range stream URL: $url")
-            return false
+            Log.w(TAG, "Liveness probe rejected preview range stream URL: ${sanitizeUrl(url)}")
+            return ProbeResult.DEAD
         }
-        // deezer:// and tidal-dash:// are custom internal schemes handled by ExoPlayer DataSources
-        if (url.startsWith("deezer://") || url.startsWith("tidal-dash://")) return true
+        // Fast-path: Custom pseudo-schemes handled by internal data sources
+        if (url.startsWith("deezer://") || url.startsWith("tidal-dash://")) {
+            return ProbeResult.LIVE
+        }
         return try {
             val probeClient = httpClient.newBuilder()
-                .connectTimeout(1200, TimeUnit.MILLISECONDS)
-                .readTimeout(1200, TimeUnit.MILLISECONDS)
-                .callTimeout(1500, TimeUnit.MILLISECONDS)
+                .dns(com.codetrio.spatialflow.data.network.FastFallbackDns)
+                .connectTimeout(2000, TimeUnit.MILLISECONDS)
+                .readTimeout(2000, TimeUnit.MILLISECONDS)
+                .callTimeout(2500, TimeUnit.MILLISECONDS)
                 .build()
-            val request = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url(url)
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
-                .header("Range", "bytes=0-0")
+                .header("Range", "bytes=0-100")
                 .get()
-                .build()
+
+            val isMuzoHost = com.codetrio.spatialflow.data.muzo.MuzoAccountManager.isMuzoMediaUrl(url)
+            if (isMuzoHost) {
+                val muzoKey = com.codetrio.spatialflow.data.muzo.MuzoAccountManager.getApiKey()
+                if (muzoKey.isNotBlank()) {
+                    reqBuilder.header("Authorization", "Bearer $muzoKey")
+                    reqBuilder.header("X-API-Key", muzoKey)
+                }
+            }
+            val request = reqBuilder.build()
 
             probeClient.newCall(request).execute().use { response ->
-                if (response.code == 404 || response.code == 410 || response.code == 403 || response.code >= 400) {
-                    Log.w(TAG, "Liveness probe failed with HTTP ${response.code} for $url")
-                    return@use false
+                if (response.code in 200..299 || response.code in 300..399) {
+                    val contentType = response.header("Content-Type")?.lowercase(Locale.ROOT).orEmpty()
+                    if (contentType.contains("text/html") || contentType.contains("application/json") || contentType.contains("text/plain")) {
+                        Log.w(TAG, "Liveness probe rejected non-audio Content-Type ($contentType) for ${sanitizeUrl(url)}")
+                        return@use ProbeResult.DEAD
+                    }
+                    return@use ProbeResult.LIVE
                 }
-                val contentType = response.header("Content-Type")?.lowercase(Locale.ROOT).orEmpty()
-                if (contentType.contains("text/html") || contentType.contains("application/json") || contentType.contains("text/plain")) {
-                    Log.w(TAG, "Liveness probe rejected non-audio Content-Type ($contentType) for $url")
-                    return@use false
-                }
-                response.isSuccessful || response.code == 206 || response.code in 300..399
+                Log.w(TAG, "Liveness probe failed with HTTP ${response.code} for ${sanitizeUrl(url)}")
+                ProbeResult.DEAD
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Liveness probe exception for $url: ${e.message}")
-            // Reject on network timeout / failure so dead URLs are never passed to ExoPlayer
-            false
+            Log.w(TAG, "Liveness probe timeout/error for ${sanitizeUrl(url)}: ${e.message}")
+            ProbeResult.TIMEOUT
         }
     }
+
+    private fun verifyStreamUrlLive(url: String): Boolean = probeStreamUrlLive(url) == ProbeResult.LIVE
 
     /**
      * Resolves a direct audio stream for the specified track across configured providers in priority order.
@@ -186,7 +271,8 @@ object LosslessStreamResolver {
         preferHiRes: Boolean = false,
         pipeline: List<LosslessProvider>? = null,
         provider: LosslessProvider? = null,
-        context: android.content.Context? = null
+        context: android.content.Context? = null,
+        skipCommunityPool: Boolean = false
     ): LosslessStreamResult? = withContext(Dispatchers.IO) {
         val rawTitle = title?.trim().orEmpty()
         val rawArtist = artist?.trim().orEmpty()
@@ -194,37 +280,67 @@ object LosslessStreamResolver {
 
         if (cleanVideoId.isBlank() && rawTitle.isBlank()) return@withContext null
 
+        val hasDeezerPersonal = context?.let { com.codetrio.spatialflow.util.QualityModeSelector.getDeezerArl(it)?.isNotBlank() } ?: false
+        val hasTidalPersonal = context?.let { com.codetrio.spatialflow.util.QualityModeSelector.getTidalAccessToken(it)?.isNotBlank() } ?: false
+        val activeAddons = SpatialAddonRepository.getActiveAddons()
+        val hasAddons = activeAddons.isNotEmpty()
+
+        if (skipCommunityPool && !hasDeezerPersonal && !hasTidalPersonal && !hasAddons) {
+            ConsoleLogger.stream("Daily lossless quota reached; personal accounts not configured. Seamlessly playing high quality.")
+            Log.i(TAG, "Daily lossless quota reached for \"$rawTitle\", falling back to standard stream")
+            return@withContext null
+        }
+
         val basePipeline = pipeline
             ?: (if (provider != null) listOf(provider) else LosslessProvider.DEFAULT_PRIORITY_ORDER)
 
-        val effectivePipeline = if (preferHiRes) {
-            // Prioritize Hi-Res capable services (Qobuz 24-bit, Tidal Master) ahead of 16-bit CD-only services
-            basePipeline.sortedByDescending { it == LosslessProvider.QOBUZ || it == LosslessProvider.TIDAL }
+        val orderedPipeline = if (preferHiRes) {
+            // Prioritize Hi-Res capable services (Qobuz 24-bit, Tidal Master, Monochrome 24-bit) ahead of 16-bit CD-only services
+            basePipeline.sortedByDescending { it == LosslessProvider.QOBUZ || it == LosslessProvider.TIDAL || it == LosslessProvider.MONOCHROME }
         } else {
             basePipeline
         }
 
-        val pipelineKey = effectivePipeline.joinToString("-") { it.id }
+        val effectivePipeline = if (skipCommunityPool) {
+            orderedPipeline.filter { p ->
+                (p == LosslessProvider.DEEZER && hasDeezerPersonal) ||
+                (p == LosslessProvider.TIDAL && hasTidalPersonal) ||
+                p == LosslessProvider.MONOCHROME ||
+                p == LosslessProvider.MUZO ||
+                p == LosslessProvider.KOUZU
+            }
+        } else {
+            orderedPipeline
+        }
+
+        if (effectivePipeline.isEmpty() && !hasAddons) {
+            return@withContext null
+        }
+
+        val addonKey = if (hasAddons) "addons:" + activeAddons.joinToString(",") { it.id } else ""
+        val pipelineKey = (effectivePipeline.map { it.id } + listOf(addonKey)).filter { it.isNotBlank() }.joinToString("-")
         val cacheKey = buildCacheKey(cleanVideoId, rawTitle, rawArtist, preferHiRes, pipelineKey)
-        val cached = cache[cacheKey]
-        if (cached != null && cached.expiresAt > System.currentTimeMillis()) {
+        val cached = cache.get(cacheKey)
+        if (cached != null && cached.expiresAt > System.currentTimeMillis() && (!skipCommunityPool || !cached.result.isCommunityPool)) {
             ConsoleLogger.stream("⚡ Lossless cache hit [${cached.result.providerName}]: \"$rawTitle\" [${cached.result.formatTag}]")
             Log.d(TAG, "Lossless stream cache hit: $cacheKey")
             return@withContext cached.result
         }
 
-        ConsoleLogger.stream("Searching Lossless streams concurrently across [${effectivePipeline.joinToString(" ➔ ") { it.displayName }}] for: \"$rawTitle\"${if (rawArtist.isNotBlank()) " by \"$rawArtist\"" else ""}")
+        val targetSources = (activeAddons.map { "Addon: ${it.name}" } + effectivePipeline.map { it.displayName }).joinToString(" ➔ ")
+        ConsoleLogger.stream("Searching Lossless streams concurrently across [$targetSources] for: \"$rawTitle\"${if (rawArtist.isNotBlank()) " by \"$rawArtist\"" else ""}")
 
         // Refresh leased credentials from SourcePool (Tidal, Qobuz, Deezer) non-blockingly if not yet populated
-        if (SourcePoolAccountManager.getQobuzTokens().isEmpty()) {
-            try {
-                SourcePoolAccountManager.refreshIfNeeded(context)
-            } catch (e: Exception) {
-                Log.w(TAG, "SourcePool refresh on resolve error: ${e.message}")
-            }
+        if (!skipCommunityPool && !SourcePoolAccountManager.hasAccounts() && SourcePoolAccountManager.canAttemptRefresh()) {
+            SourcePoolAccountManager.refreshAsync(context)
         }
 
-        val resolverTimeout = if (preferHiRes) 5000L else RESOLVER_TIMEOUT_MS
+        val isManual = provider != null || (effectivePipeline.size == 1 && !hasAddons)
+        val resolverTimeout = when {
+            isManual -> 5000L
+            preferHiRes -> 4500L
+            else -> RESOLVER_TIMEOUT_MS
+        }
         withTimeoutOrNull(resolverTimeout) {
             try {
                 coroutineScope {
@@ -234,31 +350,42 @@ object LosslessStreamResolver {
                         launch(Dispatchers.IO) {
                             try {
                                 val candidate = when (targetProvider) {
+                                    LosslessProvider.MUZO -> {
+                                        if (cleanVideoId.isNotBlank()) {
+                                            resolveMuzoDataStream(cleanVideoId)
+                                        } else null
+                                    }
                                     LosslessProvider.KOUZU -> {
                                         if (cleanVideoId.isNotBlank()) {
                                             MlsLosslessProvider.resolveStream(cleanVideoId)
                                         } else null
                                     }
+                                    LosslessProvider.MONOCHROME -> {
+                                        if (rawTitle.isNotBlank() && MonochromeStreamProvider.isConfigured(context)) {
+                                            MonochromeStreamProvider.resolveStream(rawTitle, rawArtist, durationSeconds, preferHiRes, context)
+                                        } else null
+                                    }
                                     LosslessProvider.QOBUZ -> {
-                                        if (rawTitle.isNotBlank()) {
-                                            resolveQobuzStream(rawTitle, rawArtist, durationSeconds, preferHiRes)
+                                        if (rawTitle.isNotBlank() && !skipCommunityPool) {
+                                            resolveQobuzStream(rawTitle, rawArtist, durationSeconds, preferHiRes, skipCommunityPool)
                                         } else null
                                     }
                                     LosslessProvider.DEEZER -> {
                                         if (rawTitle.isNotBlank()) {
-                                            resolveDeezerStream(rawTitle, rawArtist, durationSeconds, context)
+                                            resolveDeezerStream(rawTitle, rawArtist, durationSeconds, context, skipCommunityPool)
                                         } else null
                                     }
                                     LosslessProvider.TIDAL -> {
                                         if (rawTitle.isNotBlank()) {
-                                            resolveTidalStream(rawTitle, rawArtist, durationSeconds, preferHiRes, context)
+                                            resolveTidalStream(rawTitle, rawArtist, durationSeconds, preferHiRes, context, skipCommunityPool)
                                         } else null
                                     }
                                     LosslessProvider.SAAVN -> {
-                                        if (rawTitle.isNotBlank()) {
+                                        if (rawTitle.isNotBlank() && !skipCommunityPool && JioSaavnStreamProvider.isConfigured()) {
                                             JioSaavnStreamProvider.resolveStream(rawTitle, rawArtist, durationSeconds)
                                         } else null
                                     }
+                                    LosslessProvider.YOUTUBE -> null
                                 }
 
                                 if (candidate != null) {
@@ -266,17 +393,30 @@ object LosslessStreamResolver {
                                         candidate.providerName.contains("FLAC", ignoreCase = true) ||
                                         candidate.bitDepth > 16 || candidate.sampleRateHz > 44100
 
-                                    if (verifyStreamUrlLive(candidate.url)) {
-                                        if (isFlac) {
-                                            winner.complete(candidate)
-                                        } else {
-                                            // Retain high-fidelity 320 kbps stream as fallback if no pure FLAC is matched
+                                    when (probeStreamUrlLive(candidate.url)) {
+                                        ProbeResult.LIVE -> {
+                                            if (isFlac || effectivePipeline.size == 1 || provider != null) {
+                                                winner.complete(candidate)
+                                            } else {
+                                                if (bestFallbackCandidate.compareAndSet(null, candidate)) {
+                                                    launch {
+                                                        delay(750L)
+                                                        if (!winner.isCompleted) {
+                                                            winner.complete(candidate)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        ProbeResult.TIMEOUT -> {
+                                            // Retain timed-out candidate as fallback without blacklisting
                                             bestFallbackCandidate.compareAndSet(null, candidate)
                                         }
-                                    } else {
-                                        Log.w(TAG, "Lossless candidate URL from ${candidate.providerName} failed liveness check (404/dead): ${candidate.url}")
-                                        markUrlFailed(candidate.url)
-                                        ConsoleLogger.stream("⚠️ Lossless link from ${candidate.providerName} dead/404 for: \"$rawTitle\"")
+                                        ProbeResult.DEAD -> {
+                                            Log.w(TAG, "Lossless candidate URL from ${candidate.providerName} failed liveness check (404/dead): ${sanitizeUrl(candidate.url)}")
+                                            markUrlFailed(candidate.url)
+                                            ConsoleLogger.stream("⚠️ Lossless link from ${candidate.providerName} dead/404 for: \"$rawTitle\"")
+                                        }
                                     }
                                 }
                             } catch (e: Exception) {
@@ -285,9 +425,57 @@ object LosslessStreamResolver {
                         }
                     }
 
+                    val addonJobs = if (rawTitle.isNotBlank()) {
+                        activeAddons.map { addon ->
+                            launch(Dispatchers.IO) {
+                                try {
+                                    val addonStream = SpatialAddonEngine.resolveTrack(
+                                        addon = addon,
+                                        title = rawTitle,
+                                        artist = rawArtist,
+                                        targetDurationSeconds = durationSeconds
+                                    )
+                                    if (addonStream != null) {
+                                        val candidate = LosslessStreamResult(
+                                            url = addonStream.streamUrl,
+                                            formatTag = addonStream.formatTag,
+                                            trackId = "${addon.id}_match",
+                                            bitDepth = addonStream.bitDepth,
+                                            sampleRateHz = addonStream.sampleRateHz,
+                                            providerName = addon.name,
+                                            isCommunityPool = false
+                                        )
+                                        if (verifyStreamUrlLive(candidate.url)) {
+                                            val isFlac = candidate.formatTag.contains("FLAC", ignoreCase = true) ||
+                                                candidate.bitDepth > 16 || candidate.sampleRateHz > 44100
+                                            if (isFlac || effectivePipeline.isEmpty() || provider != null) {
+                                                winner.complete(candidate)
+                                            } else {
+                                                if (bestFallbackCandidate.compareAndSet(null, candidate)) {
+                                                    launch {
+                                                        delay(750L)
+                                                        if (!winner.isCompleted) {
+                                                            winner.complete(candidate)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            Log.w(TAG, "Lossless candidate URL from ${candidate.providerName} failed liveness check: ${sanitizeUrl(candidate.url)}")
+                                        }
+                                    }
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "Addon ${addon.name} resolution failed: ${e.message}")
+                                }
+                            }
+                        }
+                    } else emptyList()
+
+                    val allJobs = jobs + addonJobs
+
                     // Complete with winner or best high-fidelity fallback if no FLAC candidate resolved
                     launch {
-                        jobs.joinAll()
+                        allJobs.joinAll()
                         val fallback = bestFallbackCandidate.get()
                         if (fallback != null) {
                             winner.complete(fallback)
@@ -303,10 +491,10 @@ object LosslessStreamResolver {
                     }
 
                     // Cancel pending slower jobs immediately once winner found or all failed
-                    jobs.forEach { it.cancel() }
+                    allJobs.forEach { it.cancel() }
 
                     if (result != null) {
-                        cache[cacheKey] = CachedEntry(result, System.currentTimeMillis() + CACHE_TTL_MS)
+                        cache.put(cacheKey, CachedEntry(result, System.currentTimeMillis() + CACHE_TTL_MS))
                         ConsoleLogger.stream("🎵 Stream acquired [${result.providerName}]: \"$rawTitle\" [${result.formatTag}]")
                         Log.i(TAG, "Successfully resolved stream via ${result.providerName} for \"$rawTitle\" [${result.formatTag}]")
                         result
@@ -323,12 +511,74 @@ object LosslessStreamResolver {
         }
     }
 
+    /**
+     * Resolves an authenticated 24-bit Lossless FLAC stream from the official Muzo Data API (https://data.kouzu.in).
+     * Bypasses community pool limits as Muzo streams operate under separate server quotas and are 100% unmetered on CDN.
+     */
+    private suspend fun resolveMuzoDataStream(videoId: String): LosslessStreamResult? {
+        val apiKey = com.codetrio.spatialflow.data.muzo.MuzoAccountManager.getApiKey()
+        if (apiKey.isBlank()) {
+            return null
+        }
+
+        val pref = com.codetrio.spatialflow.data.muzo.MuzoAccountManager.streamPref.value
+        val streamResponse = when (pref) {
+            com.codetrio.spatialflow.data.muzo.MuzoStreamPref.M4A_320K -> {
+                com.codetrio.spatialflow.data.muzo.MuzoApiClient.resolveAacStream(videoId, apiKey)
+            }
+            com.codetrio.spatialflow.data.muzo.MuzoStreamPref.LOSSLESS_FLAC -> {
+                com.codetrio.spatialflow.data.muzo.MuzoApiClient.resolveLosslessStream(videoId, apiKey)
+            }
+            com.codetrio.spatialflow.data.muzo.MuzoStreamPref.AUTO -> {
+                // Single combined call returns losslessUrl + m4aUrl + canvasUrl for 1 quota unit
+                com.codetrio.spatialflow.data.muzo.MuzoApiClient.resolveCombinedStream(videoId, apiKey)
+            }
+        }
+
+        if (streamResponse != null) {
+            val wantM4aFirst = pref == com.codetrio.spatialflow.data.muzo.MuzoStreamPref.M4A_320K ||
+                (streamResponse.losslessUrl.isBlank() && streamResponse.losslessUrls.isEmpty())
+            val prioritizedCandidates = if (wantM4aFirst) {
+                (streamResponse.m4aUrls + listOfNotNull(streamResponse.m4aUrl.takeIf { it.isNotBlank() }))
+            } else {
+                (streamResponse.losslessUrls + listOfNotNull(streamResponse.losslessUrl.takeIf { it.isNotBlank() }))
+            }.distinct().filter { it.isNotBlank() && !isUrlBlacklisted(it) }
+
+            val fallbackCandidates = if (pref == com.codetrio.spatialflow.data.muzo.MuzoStreamPref.AUTO && !wantM4aFirst) {
+                (streamResponse.m4aUrls + listOfNotNull(streamResponse.m4aUrl.takeIf { it.isNotBlank() }))
+                    .distinct().filter { it.isNotBlank() && !isUrlBlacklisted(it) }
+            } else emptyList()
+
+            val orderedAttempts = prioritizedCandidates.map { it to !wantM4aFirst } + fallbackCandidates.map { it to false }
+            for ((url, isFlac) in orderedAttempts) {
+                if (verifyStreamUrlLive(url)) {
+                    val tag = if (isFlac) "FLAC • Lossless" else "AAC • 320 kbps (Direct)"
+                    ConsoleLogger.stream("⚡ Muzo Data API stream acquired for $videoId via CDN [$tag]")
+                    return LosslessStreamResult(
+                        url = url,
+                        formatTag = tag,
+                        trackId = videoId,
+                        bitDepth = 16,
+                        sampleRateHz = 44100,
+                        providerName = "Muzo Data",
+                        isCommunityPool = false
+                    )
+                } else {
+                    markUrlFailed(url)
+                }
+            }
+        }
+        return null
+    }
+
     private suspend fun resolveQobuzStream(
         rawTitle: String,
         rawArtist: String,
         durationSeconds: Long?,
-        preferHiRes: Boolean
+        preferHiRes: Boolean,
+        skipCommunityPool: Boolean = false
     ): LosslessStreamResult? {
+        if (skipCommunityPool) return null
         val cleanTitle = cleanTrackTitle(rawTitle)
         val cleanArtist = cleanArtistName(rawArtist)
         val searchQuery = if (cleanArtist.isNotBlank()) "$cleanTitle $cleanArtist" else cleanTitle
@@ -386,8 +636,10 @@ object LosslessStreamResolver {
         val tokens = SourcePoolAccountManager.getQobuzTokens()
         if (tokens.isEmpty()) return null
         val encodedQuery = URLEncoder.encode(query, StandardCharsets.UTF_8.toString())
+        val qobuzBase = BuildConfig.QOBUZ_API_URL.trim().trimEnd('/')
+        if (qobuzBase.isBlank()) return null
         for (token in tokens) {
-            val url = "https://www.qobuz.com/api.json/0.2/catalog/search?query=$encodedQuery&limit=10&app_id=${token.appId}"
+            val url = "$qobuzBase/catalog/search?query=$encodedQuery&limit=10&app_id=${token.appId}"
             try {
                 val request = Request.Builder()
                     .url(url)
@@ -399,7 +651,10 @@ object LosslessStreamResolver {
                     .build()
 
                 httpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use
+                    if (!response.isSuccessful) {
+                        handleQobuzAuthFailure(token, response.code)
+                        return@use
+                    }
                     val body = response.body.string()
                     if (body.isBlank()) return@use
 
@@ -482,11 +737,13 @@ object LosslessStreamResolver {
             return directCand
         }
 
-        // 2. Second Priority: Fallback via configured community gateway
+        // 2. Second Priority: Fallback via configured community gateway first, then direct source pool APIs
         val encodedQuery = URLEncoder.encode(query, StandardCharsets.UTF_8.toString())
-        val candidateBases = listOf(
-            if (communityGatewayBase.isNotBlank()) communityGatewayBase else null
-        ).filterNotNull()
+        val candidateBases = mutableListOf<String>()
+        if (isGatewayActive()) {
+            candidateBases.add(communityGatewayBase)
+        }
+        candidateBases.addAll(SourcePoolAccountManager.getQobuzApiBaseUrls())
 
         for (base in candidateBases.distinct()) {
             val url = "$base/api/get-music?q=$encodedQuery&offset=0"
@@ -500,7 +757,12 @@ object LosslessStreamResolver {
                     .build()
 
                 httpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use
+                    if (!response.isSuccessful) {
+                        if (base == communityGatewayBase) {
+                            SourcePoolClient.notifyGatewayFailure()
+                        }
+                        return@use
+                    }
                     val body = response.body.string()
                     if (body.isBlank()) return@use
 
@@ -511,6 +773,9 @@ object LosslessStreamResolver {
                     }
                 }
             } catch (e: Exception) {
+                if (base == communityGatewayBase) {
+                    SourcePoolClient.notifyGatewayFailure()
+                }
                 Log.w(TAG, "Search query error against $base: ${e.message}")
             }
         }
@@ -537,56 +802,68 @@ object LosslessStreamResolver {
     }
 
     private fun fetchDownloadStream(trackId: String, quality: Int): LosslessStreamResult? {
-        val base = getQobuzBaseUrl()
-        val url = "$base/api/download-music?track_id=$trackId&quality=$quality"
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
-            .header("Token-Country", "JP")
-            .header("Accept", "application/json")
-            .get()
-            .build()
-
-        return try {
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val body = response.body.string()
-                if (body.isBlank()) return null
-
-                val json = JSONObject(body)
-                val isSample = json.optBoolean("sample", false) || json.optBoolean("preview", false)
-
-                val streamUrl = json.optString("url").takeIf { it.isNotBlank() }
-                    ?: json.optJSONObject("data")?.optString("url")
-                    ?: return null
-
-                if (!streamUrl.startsWith("http://") && !streamUrl.startsWith("https://")) {
-                    return null
-                }
-
-                // Reject preview snippets (e.g. 10s range=20-30 preview clip from Qobuz)
-                if (isSample || streamUrl.contains("range=") || streamUrl.contains("preview")) {
-                    Log.d(TAG, "Track $trackId is sample/preview clip ($streamUrl), discarding")
-                    return null
-                }
-
-                val bitDepth = if (quality >= 7) 24 else 16
-                val sampleRate = if (quality == 27) 192000 else if (quality == 7) 96000 else 44100
-                val tag = if (quality >= 7) "FLAC • 24-bit ${sampleRate / 1000}kHz" else "FLAC • Lossless"
-
-                LosslessStreamResult(
-                    url = streamUrl,
-                    formatTag = tag,
-                    trackId = trackId,
-                    bitDepth = bitDepth,
-                    sampleRateHz = sampleRate,
-                    providerName = "Qobuz Studio"
-                )
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Download stream fetch error for $trackId: ${e.message}")
-            null
+        val candidateBases = mutableListOf<String>()
+        if (isGatewayActive()) {
+            candidateBases.add(communityGatewayBase)
         }
+        candidateBases.addAll(SourcePoolAccountManager.getQobuzApiBaseUrls())
+
+        for (base in candidateBases.distinct()) {
+            val url = "$base/api/download-music?track_id=$trackId&quality=$quality"
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+                .header("Token-Country", "JP")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+
+            try {
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        if (base == communityGatewayBase) {
+                            SourcePoolClient.notifyGatewayFailure()
+                        }
+                        return@use
+                    }
+                    val body = response.body.string()
+                    if (body.isBlank()) return@use
+
+                    val json = JSONObject(body)
+                    val isSample = json.optBoolean("sample", false) || json.optBoolean("preview", false)
+
+                    val streamUrl = json.optString("url").takeIf { it.isNotBlank() }
+                        ?: json.optJSONObject("data")?.optString("url")
+                        ?: return@use
+
+                    if (!streamUrl.startsWith("http://") && !streamUrl.startsWith("https://")) {
+                        return@use
+                    }
+
+                    // Reject preview snippets (e.g. 10s range=20-30 preview clip from Qobuz)
+                    if (isSample || streamUrl.contains("range=") || streamUrl.contains("preview")) {
+                        Log.d(TAG, "Track $trackId is sample/preview clip, discarding")
+                        return@use
+                    }
+
+                    val bitDepth = if (quality >= 7) 24 else 16
+                    val sampleRate = if (quality == 27) 192000 else if (quality == 7) 96000 else 44100
+                    val tag = if (quality >= 7) "FLAC • 24-bit / ${sampleRate / 1000} kHz" else "FLAC • 16-bit / 44.1 kHz"
+
+                    return LosslessStreamResult(
+                        url = streamUrl,
+                        formatTag = tag,
+                        trackId = trackId,
+                        bitDepth = bitDepth,
+                        sampleRateHz = sampleRate,
+                        providerName = "Qobuz Studio"
+                    )
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Download stream fetch error for $trackId against $base: ${e.message}")
+            }
+        }
+        return null
     }
 
     private fun fetchDownloadDirect(
@@ -596,7 +873,9 @@ object LosslessStreamResolver {
     ): LosslessStreamResult? {
         val ts = System.currentTimeMillis() / 1000L
         val sig = md5("trackgetFileUrlformat_id${formatId}intentstreamtrack_id$trackId$ts${token.appSecret}")
-        val url = "https://www.qobuz.com/api.json/0.2/track/getFileUrl" +
+        val qobuzBase = BuildConfig.QOBUZ_API_URL.trim().trimEnd('/')
+        if (qobuzBase.isBlank()) return null
+        val url = "$qobuzBase/track/getFileUrl" +
                 "?request_ts=$ts&request_sig=$sig&track_id=$trackId&format_id=$formatId&intent=stream&app_id=${token.appId}"
 
         val request = Request.Builder()
@@ -610,7 +889,10 @@ object LosslessStreamResolver {
 
         return try {
             httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
+                if (!response.isSuccessful) {
+                    handleQobuzAuthFailure(token, response.code)
+                    return null
+                }
                 val body = response.body.string()
                 if (body.isBlank()) return null
                 val root = JSONObject(body)
@@ -621,7 +903,7 @@ object LosslessStreamResolver {
                 val bitDepth = root.optInt("bit_depth", if (formatId >= 7) 24 else 16)
                 val sampleRateDouble = root.optDouble("sampling_rate", 0.0)
                 val sampleRate = if (sampleRateDouble > 0) (sampleRateDouble * 1000).toInt() else if (formatId == 27) 192000 else if (formatId == 7) 96000 else 44100
-                val tag = if (bitDepth > 16 || sampleRate > 44100) "FLAC • ${bitDepth}-bit ${sampleRate / 1000}kHz" else "FLAC • Lossless"
+                val tag = if (bitDepth > 16 || sampleRate > 44100) "FLAC • ${bitDepth}-bit / ${sampleRate / 1000} kHz" else "FLAC • 16-bit / 44.1 kHz"
 
                 LosslessStreamResult(
                     url = streamUrl,
@@ -635,6 +917,15 @@ object LosslessStreamResolver {
         } catch (e: Exception) {
             Log.w(TAG, "Direct Qobuz download error for $trackId: ${e.message}")
             null
+        }
+    }
+
+    private fun handleQobuzAuthFailure(token: QobuzToken, statusCode: Int) {
+        if (statusCode == 401 || statusCode == 403) {
+            token.poolId?.let {
+                SourcePoolAccountManager.noteAccountFailure("qobuz", it)
+                SourcePoolAccountManager.reportAccount("qobuz", it, "http_$statusCode")
+            }
         }
     }
 
@@ -706,7 +997,8 @@ object LosslessStreamResolver {
         rawTitle: String,
         rawArtist: String,
         durationSeconds: Long?,
-        context: android.content.Context?
+        context: android.content.Context?,
+        skipCommunityPool: Boolean = false
     ): LosslessStreamResult? {
         val cleanTitle = cleanTrackTitle(rawTitle)
         val cleanArtist = cleanArtistName(rawArtist)
@@ -716,7 +1008,9 @@ object LosslessStreamResolver {
         if (!customArl.isNullOrBlank()) {
             candidateArls.add(customArl)
         }
-        candidateArls.addAll(SourcePoolAccountManager.getDeezerArls())
+        if (!skipCommunityPool) {
+            candidateArls.addAll(SourcePoolAccountManager.getDeezerArls())
+        }
         Log.d(TAG, "Resolving Deezer for \"$cleanTitle\" (candidate ARLs: ${candidateArls.size})")
 
         for (arl in candidateArls) {
@@ -727,13 +1021,16 @@ object LosslessStreamResolver {
                 customArl = arl
             )
             if (res != null) {
+                val isPersonal = (arl == customArl)
+                val tag = if (res.mimeType.contains("flac", ignoreCase = true)) "FLAC • 16-bit / 44.1 kHz" else "MP3 • 320 kbps"
                 return LosslessStreamResult(
                     url = res.uri,
-                    formatTag = res.label,
+                    formatTag = tag,
                     trackId = "deezer",
                     bitDepth = res.bitDepth ?: 16,
                     sampleRateHz = res.sampleRate ?: 44100,
-                    providerName = if (arl == customArl) "Deezer FLAC (User)" else "Deezer FLAC (Pool)"
+                    providerName = if (isPersonal) "Deezer FLAC (User)" else "Deezer FLAC (Pool)",
+                    isCommunityPool = !isPersonal
                 )
             }
         }
@@ -746,7 +1043,8 @@ object LosslessStreamResolver {
         rawArtist: String,
         durationSeconds: Long?,
         preferHiRes: Boolean,
-        context: android.content.Context?
+        context: android.content.Context?,
+        skipCommunityPool: Boolean = false
     ): LosslessStreamResult? {
         val cleanTitle = cleanTrackTitle(rawTitle)
         val cleanArtist = cleanArtistName(rawArtist)
@@ -784,10 +1082,10 @@ object LosslessStreamResolver {
                     val realBitDepth = direct.bitDepth ?: 16
                     val isHiRes = realBitDepth > 16 || realSampleRate > 44100
                     val tag = when {
-                        !isFlac -> "Tidal • 320 kbps AAC"
-                        realSampleRate >= 176400 -> "Tidal • Hi-Res ${realBitDepth}-bit/${realSampleRate / 1000}kHz"
-                        isHiRes -> "Tidal • Hi-Res FLAC"
-                        else -> "Tidal • FLAC Lossless"
+                        !isFlac -> "AAC • 320 kbps"
+                        realSampleRate >= 176400 -> "FLAC • ${realBitDepth}-bit / ${realSampleRate / 1000} kHz"
+                        isHiRes -> "FLAC • ${realBitDepth}-bit / ${realSampleRate / 1000} kHz"
+                        else -> "FLAC • 16-bit / 44.1 kHz"
                     }
                     return LosslessStreamResult(
                         url = direct.uri,
@@ -795,16 +1093,31 @@ object LosslessStreamResolver {
                         trackId = "tidal_direct",
                         bitDepth = if (isFlac) realBitDepth else 16,
                         sampleRateHz = realSampleRate,
-                        providerName = if (isFlac) "Tidal Direct" else "Tidal Direct (Lossy AAC)"
+                        providerName = if (isFlac) "Tidal Direct" else "Tidal Direct (Lossy AAC)",
+                        isCommunityPool = false
                     )
                 }
             }
+        }
+
+        // If daily quota reached, leased community pool accounts are completely skipped
+        if (skipCommunityPool) {
+            return null
         }
 
         // 2. Priority B: Leased Tidal credentials from SourcePool
         val poolAccounts = SourcePoolAccountManager.getTidalAccounts()
         Log.d(TAG, "Resolving Tidal for \"$cleanTitle\" (candidate pool accounts: ${poolAccounts.size})")
         for (account in poolAccounts) {
+            if (isTidalTokenInCooldown(account.token) || SourcePoolAccountManager.isAccountInCooldown("tidal", account.id)) {
+                Log.d(TAG, "Skipping Tidal pool account (${account.token.take(8)}...) due to active cooldown")
+                continue
+            }
+            if (com.codetrio.spatialflow.data.tidal.TidalAccountManager.isAccessTokenExpired(account.token, marginSecs = 0L)) {
+                SourcePoolAccountManager.noteAccountFailure("tidal", account.id)
+                SourcePoolAccountManager.reportAccount("tidal", account.id, "expired")
+                continue
+            }
             for (quality in qualityChain) {
                 val direct = com.codetrio.spatialflow.data.tidal.TidalAccountManager.resolveDirectStream(
                     accessToken = account.token,
@@ -812,9 +1125,12 @@ object LosslessStreamResolver {
                     artists = artistsList,
                     durationMs = durationMs,
                     audioQuality = quality,
-                    countryCode = account.countryCode ?: "US"
+                    countryCode = account.countryCode ?: "NZ",
+                    cacheDir = context?.cacheDir,
+                    poolAccountId = account.id
                 )
                 if (direct != null) {
+                    SourcePoolAccountManager.noteAccountSuccess("tidal", account.id)
                     val isFlac = direct.mimeType.contains("flac", ignoreCase = true) ||
                         direct.codecs.contains("flac", ignoreCase = true)
 
@@ -827,10 +1143,10 @@ object LosslessStreamResolver {
                     val realBitDepth = direct.bitDepth ?: 16
                     val isHiRes = realBitDepth > 16 || realSampleRate > 44100
                     val tag = when {
-                        !isFlac -> "Tidal • 320 kbps AAC"
-                        realSampleRate >= 176400 -> "Tidal • Hi-Res ${realBitDepth}-bit/${realSampleRate / 1000}kHz"
-                        isHiRes -> "Tidal • Hi-Res FLAC"
-                        else -> "Tidal • FLAC Lossless"
+                        !isFlac -> "AAC • 320 kbps"
+                        realSampleRate >= 176400 -> "FLAC • ${realBitDepth}-bit / ${realSampleRate / 1000} kHz"
+                        isHiRes -> "FLAC • ${realBitDepth}-bit / ${realSampleRate / 1000} kHz"
+                        else -> "FLAC • 16-bit / 44.1 kHz"
                     }
                     return LosslessStreamResult(
                         url = direct.uri,
@@ -838,7 +1154,8 @@ object LosslessStreamResolver {
                         trackId = "tidal_pool",
                         bitDepth = if (isFlac) realBitDepth else 16,
                         sampleRateHz = realSampleRate,
-                        providerName = if (isFlac) "Tidal Community Pool" else "Tidal (Lossy AAC)"
+                        providerName = if (isFlac) "Tidal Community Pool" else "Tidal (Lossy AAC)",
+                        isCommunityPool = true
                     )
                 }
             }
@@ -863,10 +1180,11 @@ object LosslessStreamResolver {
      */
     fun queueMlsTracks(videoIds: List<String>) {
         MlsLosslessProvider.enqueueTracks(videoIds)
+        com.codetrio.spatialflow.data.muzo.MuzoApiClient.addTracksToCatalog(videoIds)
     }
 
     fun clearCache() {
-        cache.clear()
+        cache.evictAll()
         MlsLosslessProvider.clearCache()
     }
 }

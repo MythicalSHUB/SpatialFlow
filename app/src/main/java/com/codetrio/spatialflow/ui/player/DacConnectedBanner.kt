@@ -1,5 +1,9 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.player
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -8,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -27,10 +32,9 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -161,6 +165,7 @@ fun DacConnectedBannerHost(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun DacConnectedBannerContent(
     event: DacConnectionEvent,
@@ -172,9 +177,13 @@ private fun DacConnectedBannerContent(
     val isBitPerfect = event.isBitPerfect
     val primaryColor = MaterialTheme.colorScheme.primary
 
+    val rateStr = if (event.sampleRateHz > 0) {
+        "${(event.sampleRateHz / 1000.0).toString().replace(".0", "")} kHz"
+    } else "Direct Route"
+
     Surface(
         modifier = Modifier
-            .widthIn(max = 412.dp)
+            .widthIn(max = 420.dp)
             .fillMaxWidth()
             .graphicsLayer {
                 scaleX = scale
@@ -188,40 +197,47 @@ private fun DacConnectedBannerContent(
                     }
                 }
             }
-            .clip(RoundedCornerShape(20.dp))
+            .clip(CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(bounded = true, color = primaryColor.copy(alpha = 0.12f))
+                indication = ripple(bounded = true, color = primaryColor.copy(alpha = 0.12f)),
+                onClickLabel = "Inspect USB DAC capabilities"
             ) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             },
-        shape = RoundedCornerShape(20.dp),
+        shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shadowElevation = 6.dp,
-        tonalElevation = 3.dp
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isBitPerfect) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            }
+        ),
+        tonalElevation = 6.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // High-fidelity soundwave badge (replaces USB trident)
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
                     .background(
                         if (isBitPerfect) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surfaceContainerHighest
+                        else MaterialTheme.colorScheme.secondaryContainer
                     ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Memory,
-                    contentDescription = "Audio Processor",
-                    tint = if (isBitPerfect) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    imageVector = Icons.Rounded.Usb,
+                    contentDescription = null,
+                    tint = if (isBitPerfect) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -231,52 +247,68 @@ private fun DacConnectedBannerContent(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 4.dp),
+                    .padding(end = 6.dp),
                 verticalArrangement = Arrangement.Center
             ) {
-                Text(
-                    text = event.deviceName.ifBlank { "External Audio Device" },
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = event.deviceName.ifBlank { "External Audio Device" },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isBitPerfect) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        }
+                    ) {
+                        Text(
+                            text = if (isBitPerfect) "BIT-PERFECT" else "USB DAC",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isBitPerfect) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            maxLines = 1
+                        )
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(2.dp))
 
-                val rateStr = if (event.sampleRateHz > 0) {
-                    "${(event.sampleRateHz / 1000.0).toString().replace(".0", "")} kHz"
-                } else "Direct Route"
-
-                val modeLabel = if (isBitPerfect) "Hi-Res Direct" else "Direct USB"
-
                 Text(
-                    text = "$modeLabel • $rateStr",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Normal
-                    ),
+                    text = "$rateStr • Tap to inspect",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            // Accessible dismiss button conforming to DESIGN_SKILL.md (>= 48 dp touch target)
             IconButton(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onDismiss()
                 },
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier.size(48.dp),
+                shapes = ExpressiveButtonTokens.iconShapes()
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Dismiss",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                     modifier = Modifier.size(20.dp)
                 )
             }

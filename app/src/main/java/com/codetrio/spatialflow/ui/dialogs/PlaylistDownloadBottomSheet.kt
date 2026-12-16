@@ -1,5 +1,9 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.dialogs
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -36,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -128,9 +134,11 @@ fun PlaylistDownloadBottomSheet(
     }
 
     val allSelected = selectedKeys.size == songs.size && songs.isNotEmpty()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BottomSheetDefaults.DragHandle() },
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -183,7 +191,8 @@ fun PlaylistDownloadBottomSheet(
 
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(48.dp),
+                    shapes = ExpressiveButtonTokens.iconShapes()
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -199,7 +208,9 @@ fun PlaylistDownloadBottomSheet(
             )
 
             // ── 2. SCROLLABLE CONTENT (FORMATS + SONG LIST) ───────────────────────────
+            val listState = rememberLazyListState()
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
@@ -207,7 +218,7 @@ fun PlaylistDownloadBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Audio Format Selection using Native M3 Expressive Segmented Buttons
-                item(key = "format-section") {
+                item(key = "format-section", contentType = "format_section") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -257,7 +268,7 @@ fun PlaylistDownloadBottomSheet(
                     }
                 }
 
-                item(key = "divider-middle") {
+                item(key = "divider-middle", contentType = "divider") {
                     HorizontalDivider(
                         modifier = Modifier.padding(vertical = 4.dp),
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
@@ -265,7 +276,7 @@ fun PlaylistDownloadBottomSheet(
                 }
 
                 // Songs Multi-Selection Header Toolbar
-                item(key = "selection-toolbar") {
+                item(key = "selection-toolbar", contentType = "selection_toolbar") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -353,19 +364,18 @@ fun PlaylistDownloadBottomSheet(
                 // Songs List Items
                 itemsIndexed(
                     items = songs,
-                    key = { index, song -> "dl_song_${index}_${song.videoId ?: song.id}" }
+                    key = { index, song -> "dl_song_${index}_${song.videoId ?: song.id}" },
+                    contentType = { _, _ -> "download_song_row" }
                 ) { index, song ->
                     val key = song.videoId ?: song.id.toString()
-                    val isSelected = key in selectedKeys
-                    val isDownloaded = key in downloadedKeys
 
                     SongSelectionRow(
                         song = song,
                         index = index + 1,
-                        isSelected = isSelected,
-                        isDownloaded = isDownloaded,
+                        isSelectedProvider = { key in selectedKeys },
+                        isDownloadedProvider = { key in downloadedKeys },
                         onToggle = {
-                            selectedKeys = if (isSelected) {
+                            selectedKeys = if (key in selectedKeys) {
                                 selectedKeys - key
                             } else {
                                 selectedKeys + key
@@ -399,7 +409,7 @@ fun PlaylistDownloadBottomSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp),
-                        shape = RoundedCornerShape(25.dp),
+                        shapes = ExpressiveButtonTokens.shapes(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
@@ -436,10 +446,13 @@ fun PlaylistDownloadBottomSheet(
 private fun SongSelectionRow(
     song: SongItem,
     index: Int,
-    isSelected: Boolean,
-    isDownloaded: Boolean,
+    isSelectedProvider: () -> Boolean,
+    isDownloadedProvider: () -> Boolean,
     onToggle: () -> Unit
 ) {
+    val isSelected = isSelectedProvider()
+    val isDownloaded = isDownloadedProvider()
+
     Surface(
         onClick = onToggle,
         shape = RoundedCornerShape(12.dp),

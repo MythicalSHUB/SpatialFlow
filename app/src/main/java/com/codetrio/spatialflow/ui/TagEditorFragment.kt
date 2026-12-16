@@ -2,6 +2,7 @@
 
 package com.codetrio.spatialflow.ui
 
+import androidx.core.graphics.drawable.toBitmap
 import coil.imageLoader
 import com.codetrio.spatialflow.ui.explore.ImageSemanticSize
 import com.codetrio.spatialflow.ui.explore.SpatialImage
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,7 +79,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.bumptech.glide.Glide
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
@@ -104,8 +106,9 @@ fun TagEditorScreenEntryPoint(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingSaveData by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var selectedImageUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var pendingTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingArtist by rememberSaveable { mutableStateOf<String?>(null) }
 
     val pickImageLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -120,7 +123,9 @@ fun TagEditorScreenEntryPoint(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            pendingSaveData?.let { (title, artist) ->
+            val title = pendingTitle
+            val artist = pendingArtist
+            if (title != null && artist != null) {
                 saveTags(
                     context = context,
                     scope = scope,
@@ -130,8 +135,10 @@ fun TagEditorScreenEntryPoint(
                     selectedImageUri = selectedImageUri,
                     viewModel = viewModel,
                     onNavigateUp = onNavigateUp,
+                    onFinished = {},
                     onSecurityException = { _ ->
-                        pendingSaveData = Pair(title, artist)
+                        pendingTitle = title
+                        pendingArtist = artist
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             SnackbarController.showMessage("Please try saving again to grant permission")
                         }
@@ -141,11 +148,15 @@ fun TagEditorScreenEntryPoint(
         }
     }
 
+    var isSaving by rememberSaveable(song.id) { mutableStateOf(false) }
+
     TagEditorScreen(
         song = song,
         selectedImageUri = selectedImageUri,
+        isSaving = isSaving,
         onNavigateUp = onNavigateUp,
         onSave = { title, artist ->
+            isSaving = true
             saveTags(
                 context = context,
                 scope = scope,
@@ -155,8 +166,11 @@ fun TagEditorScreenEntryPoint(
                 selectedImageUri = selectedImageUri,
                 viewModel = viewModel,
                 onNavigateUp = onNavigateUp,
+                onFinished = { isSaving = false },
                 onSecurityException = { e ->
-                    pendingSaveData = Pair(title, artist)
+                    isSaving = false
+                    pendingTitle = title
+                    pendingArtist = artist
                     val songUri = Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, song.id.toString())
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         val pendingIntent = MediaStore.createWriteRequest(context.contentResolver, listOf(songUri))
@@ -186,6 +200,7 @@ private fun saveTags(
     selectedImageUri: Uri?,
     viewModel: PlayerSharedViewModel,
     onNavigateUp: () -> Unit,
+    onFinished: () -> Unit,
     onSecurityException: (SecurityException) -> Unit
 ) {
     scope.launch(Dispatchers.IO) {
@@ -219,6 +234,7 @@ private fun saveTags(
                 androidx.localbroadcastmanager.content.LocalBroadcastManager.getInstance(context)
                     .sendBroadcast(intent)
 
+                onFinished()
                 SnackbarController.showMessage("Tags updated successfully")
                 onNavigateUp()
             }
@@ -228,6 +244,7 @@ private fun saveTags(
             }
         } catch (e: Exception) {
             withContext(Dispatchers.Main) {
+                onFinished()
                 SnackbarController.showMessage("Failed to update: ${e.message}")
             }
         }
@@ -255,8 +272,7 @@ private fun updateMediaStore(context: Context, song: SongItem, title: String, ar
             // Embed selected cover art at 100% full original quality
             if (selectedImageUri != null) {
                 try {
-                    val inputStream = context.contentResolver.openInputStream(selectedImageUri)
-                    val bytes = inputStream?.readBytes()
+                    val bytes = context.contentResolver.openInputStream(selectedImageUri)?.use { it.readBytes() }
                     if (bytes != null) {
                         val artwork = org.jaudiotagger.tag.images.StandardArtwork()
                         artwork.binaryData = bytes
@@ -411,7 +427,7 @@ private fun CoverArtCard(
 
             SpatialImage(
                 model = bitmap ?: R.drawable.default_album_art,
-                contentDescription = null,
+                contentDescription = "Album cover art",
                 size = ImageSemanticSize.ThumbnailMedium,
                 shape = RoundedCornerShape(24.dp),
                 contentScale = ContentScale.Crop,
@@ -494,15 +510,15 @@ private fun ActionButtonsRow(
 private fun TagEditorScreen(
     song: SongItem,
     selectedImageUri: Uri?,
+    isSaving: Boolean,
     onNavigateUp: () -> Unit,
     onSave: (String, String) -> Unit,
     onChangeCoverArt: () -> Unit,
     onDownloadCoverArt: (android.graphics.Bitmap?) -> Unit
 ) {
-    var title by remember { mutableStateOf(song.title) }
-    var artist by remember { mutableStateOf(song.artist) }
-    var album by remember { mutableStateOf(song.title) }
-    var isSaving by remember { mutableStateOf(false) }
+    var title by rememberSaveable(song.id) { mutableStateOf(song.title) }
+    var artist by rememberSaveable(song.id) { mutableStateOf(song.artist) }
+    var album by rememberSaveable(song.id) { mutableStateOf(song.title) }
 
     val context = LocalContext.current
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
@@ -510,44 +526,41 @@ private fun TagEditorScreen(
     var albumArtBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
 
     LaunchedEffect(song, selectedImageUri) {
-        if (selectedImageUri != null) {
-            withContext(Dispatchers.IO) {
+        val loaded = withContext(Dispatchers.IO) {
+            if (selectedImageUri != null) {
                 try {
-                    val future = Glide.with(context)
-                        .asBitmap()
-                        .load(selectedImageUri)
-                        .submit()
-                    albumArtBitmap = future.get()
+                    val req = coil.request.ImageRequest.Builder(context)
+                        .data(selectedImageUri)
+                        .allowHardware(false)
+                        .build()
+                    val res = context.imageLoader.execute(req)
+                    res.drawable?.let { d ->
+                        (d as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                            ?: d.toBitmap()
+                    }
                 } catch (e: Exception) {
                     e.printStackTrace()
+                    null
                 }
-            }
-        } else {
-            withContext(Dispatchers.IO) {
+            } else {
                 val embedded = song.getEmbeddedPicture(context)
                 val model = embedded ?: song.getAlbumArtUri()
                 if (model != null) {
                     try {
                         val req = coil.request.ImageRequest.Builder(context)
                             .data(model)
+                            .allowHardware(false)
                             .build()
                         val res = context.imageLoader.execute(req)
-                        albumArtBitmap = (res.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
-                    } catch (_: Exception) {
-                        try {
-                            val future = Glide.with(context)
-                                .asBitmap()
-                                .load(model)
-                                .submit()
-                            val bitmap = future.get()
-                            albumArtBitmap = bitmap
-                        } catch (_: Exception) {
-                            // fallback
+                        res.drawable?.let { d ->
+                            (d as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                                ?: d.toBitmap()
                         }
-                    }
-                }
+                    } catch (_: Exception) { null }
+                } else null
             }
         }
+        albumArtBitmap = loaded
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -556,6 +569,7 @@ private fun TagEditorScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
+                    .navigationBarsPadding()
                     .padding(horizontal = 24.dp, vertical = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(24.dp)
             ) {
@@ -574,6 +588,7 @@ private fun TagEditorScreen(
                 Column(
                     modifier = Modifier
                         .weight(0.55f)
+                        .imePadding()
                         .verticalScroll(rememberScrollState())
                 ) {
                     Text(
@@ -595,7 +610,6 @@ private fun TagEditorScreen(
                         title = title,
                         onCancel = onNavigateUp,
                         onSave = {
-                            isSaving = true
                             onSave(title, artist)
                         }
                     )
@@ -607,6 +621,7 @@ private fun TagEditorScreen(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(horizontal = 24.dp)
                     .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -648,7 +663,6 @@ private fun TagEditorScreen(
                     title = title,
                     onCancel = onNavigateUp,
                     onSave = {
-                        isSaving = true
                         onSave(title, artist)
                     }
                 )

@@ -25,8 +25,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -56,6 +58,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -67,6 +70,18 @@ internal val GenreCardBorderColors = listOf(
 internal val GenreCardRadialColors = listOf(
     Color.White.copy(alpha = 0.10f),
     Color.Transparent
+)
+
+private val GenreCardRadialBrush = Brush.radialGradient(
+    colors = GenreCardRadialColors,
+    radius = 220f
+)
+
+private val GenreCardBorderBrush = Brush.verticalGradient(
+    listOf(
+        Color.White.copy(alpha = 0.25f),
+        Color.Transparent
+    )
 )
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
@@ -101,7 +116,9 @@ fun GenresScreen(
                 LoadingIndicator()
             }
         } else {
+            val listState = rememberLazyListState()
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .throttledLayerBackdrop(genresBackdrop),
@@ -115,7 +132,8 @@ fun GenresScreen(
             ) {
                 itemsIndexed(
                     items = chunkedItems,
-                    key = { index, row -> "${index}_${row.firstOrNull()?.id ?: row.hashCode()}" }
+                    key = { index, row -> "${index}_${row.firstOrNull()?.id ?: row.hashCode()}" },
+                    contentType = { _, _ -> "genre_row" }
                 ) { _, rowItems ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -138,7 +156,7 @@ fun GenresScreen(
                     }
                 }
 
-                item {
+                item(key = "genres-bottom-spacer", contentType = "spacer") {
                     Spacer(modifier = Modifier.height(100.dp))
                 }
             }
@@ -213,12 +231,7 @@ fun GenreCard(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = GenreCardRadialColors,
-                            radius = 220f
-                        )
-                    )
+                    .background(GenreCardRadialBrush)
             )
 
             Text(
@@ -237,7 +250,10 @@ fun GenreCard(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .offset(x = 10.dp, y = 10.dp)
+                    .offset {
+                        val px = 10.dp.roundToPx()
+                        IntOffset(px, px)
+                    }
                     .graphicsLayer {
                         rotationZ = -14f
                         shadowElevation = 12f
@@ -247,24 +263,30 @@ fun GenreCard(
                     .size(68.dp)
                     .border(
                         width = 1.dp,
-                        brush = Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.25f),
-                                Color.Transparent
-                            )
-                        ),
+                        brush = GenreCardBorderBrush,
                         shape = RoundedCornerShape(10.dp)
                     )
                     .background(Color.Black.copy(alpha = 0.3f))
             ) {
-                SpatialImage(
-                    model = imageUrl,
-                    contentDescription = null,
-                    size = ImageSemanticSize.GenreArtwork,
-                    shape = RoundedCornerShape(10.dp),
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (!imageUrl.isNullOrBlank()) {
+                    SpatialImage(
+                        model = imageUrl,
+                        contentDescription = null,
+                        size = ImageSemanticSize.GenreArtwork,
+                        shape = RoundedCornerShape(10.dp),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(28.dp)
+                    )
+                }
             }
         }
     }

@@ -2,6 +2,7 @@
 
 package com.codetrio.spatialflow.ui
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
@@ -18,6 +19,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,8 +28,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -61,6 +63,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.Player
 import com.codetrio.spatialflow.ui.explore.ImageSemanticSize
@@ -149,11 +152,16 @@ class ExternalPlayerActivity : ComponentActivity() {
 
         setContent {
             SpatialFlowTheme(darkTheme = true) { // Sleek immersive popup palette
+                val scrimInteractionSource = remember { MutableInteractionSource() }
+                val cardInteractionSource = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)) // Standard M3 Scrim token
-                        .clickable {
+                        .clickable(
+                            interactionSource = scrimInteractionSource,
+                            indication = null
+                        ) {
                             // Tapping backdrop exits popup (which calls onDestroy automatically)
                             finish()
                         },
@@ -169,7 +177,11 @@ class ExternalPlayerActivity : ComponentActivity() {
                         onOpenFullPlayer = {
                             openFullApp(currentUri)
                         },
-                        modifier = Modifier.clickable(enabled = false) {} // Absorb internal taps
+                        modifier = Modifier.clickable(
+                            interactionSource = cardInteractionSource,
+                            indication = null,
+                            onClick = {}
+                        ) // Absorb internal taps without ripple
                     )
                 }
             }
@@ -190,6 +202,8 @@ class ExternalPlayerActivity : ComponentActivity() {
                         }
                     }
                 }
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Permission denied querying metadata filename for external uri", e)
             } catch (e: Exception) {
                 Log.e(TAG, "Immediate metadata filename query failed", e)
             }
@@ -233,6 +247,12 @@ class ExternalPlayerActivity : ComponentActivity() {
                         thumbnailBitmap.value = bitmap
                     }
                 }
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Permission denied extracting ID3 metadata for external uri", e)
+                withContext(Dispatchers.Main) {
+                    songArtist.value = "External Source"
+                    songAlbum.value = "Unknown Album"
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed running deep ID3 metadata background extractor", e)
                 withContext(Dispatchers.Main) {
@@ -248,13 +268,15 @@ class ExternalPlayerActivity : ComponentActivity() {
     }
 
     private fun openFullApp(uri: Uri?) {
-        isTransitioningToFullPlayer = true // Safe exit condition: skip background kill routine
+        isTransitioningToFullPlayer = true // Safe exit condition: keep active service running
+        val isServiceActive = audioService.value != null
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            // CRITICAL FIX: Grant explicit temporary read permissions on forward
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            action = Intent.ACTION_VIEW
-            data = uri
+            if (!isServiceActive && uri != null) {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                action = Intent.ACTION_VIEW
+                data = uri
+            }
             putExtra(MainActivity.EXTRA_OPEN_PLAYER, true)
         }
         startActivity(intent)
@@ -265,19 +287,15 @@ class ExternalPlayerActivity : ComponentActivity() {
         super.onDestroy()
 
         if (!isTransitioningToFullPlayer) {
-            // Scenario: User closed the bottom sheet (tap backdrop/back button)
-            Log.d(TAG, "Terminating all app contexts following direct popup dismissal")
+            Log.d(TAG, "Closing ExternalPlayerActivity following popup dismissal")
 
-            // 1. Stop service, abandon audio focus, kill playback engine
             try {
                 audioService.value?.stop()
-                val serviceIntent = Intent(this, AudioPlaybackService::class.java)
-                stopService(serviceIntent)
+                stopService(Intent(this, AudioPlaybackService::class.java))
             } catch (e: Exception) {
                 Log.e(TAG, "Failed tearing down AudioPlaybackService during shutdown", e)
             }
 
-            // 2. Release standard binding
             if (isBound) {
                 try {
                     unbindService(connection)
@@ -285,11 +303,7 @@ class ExternalPlayerActivity : ComponentActivity() {
                 isBound = false
             }
 
-            // 3. Evict activity from recents history completely
             finishAndRemoveTask()
-
-            // 4. Force absolute process termination to satisfy complete containment
-            android.os.Process.killProcess(android.os.Process.myPid())
         } else {
             // Scenario: Tapping "Open full player" - keep service alive for main shell!
             if (isBound) {
@@ -313,52 +327,32 @@ fun PopupPlayerContent(
     onOpenFullPlayer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val player = remember(service) { service?.getPlayerInstance() }
+    val player = service?.activePlayerFlow?.collectAsStateWithLifecycle()?.value
+        ?: remember(service) { service?.getPlayerInstance() }
 
     var isPlaying by remember { mutableStateOf(false) }
-    var currentPos by remember { mutableLongStateOf(0L) }
-    var duration by remember { mutableLongStateOf(0L) }
-    var isScrubbing by remember { mutableStateOf(false) }
-    var sliderScrubPos by remember { mutableFloatStateOf(0f) }
 
-    // Attach core listeners to ExoPlayer to sync UI triggers
+    // Attach lightweight playing-state listener without recomposing PopupPlayerContent on position ticks
     DisposableEffect(player) {
         if (player == null) return@DisposableEffect onDispose {}
 
         isPlaying = player.isPlaying
-        currentPos = player.currentPosition
-        duration = if (player.duration > 0) player.duration else 0L
 
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
-            }
-            override fun onPlaybackStateChanged(state: Int) {
-                duration = if (player.duration > 0) player.duration else 0L
             }
         }
         player.addListener(listener)
         onDispose { player.removeListener(listener) }
     }
 
-    // Background tracking loop for live timeline scrubbing updates
-    LaunchedEffect(player, isPlaying, isScrubbing) {
-        if (player != null && isPlaying && !isScrubbing) {
-            while (true) {
-                currentPos = player.currentPosition
-                duration = if (player.duration > 0) player.duration else 0L
-                delay(250.milliseconds)
-            }
-        }
-    }
-
     // Raised Material Container matching visual specs
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(16.dp)
-            .navigationBarsPadding(),
+            .safeDrawingPadding()
+            .padding(16.dp),
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         tonalElevation = 8.dp
@@ -434,50 +428,12 @@ fun PopupPlayerContent(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Scrub timeline: Layered animated WavyProgress overlay with an invisible tactile Slider
-            val safeDur = if (duration > 0) duration else 1L
-            val displayPos = if (isScrubbing) (sliderScrubPos * safeDur).toLong() else currentPos
-            val progressRatio = (currentPos.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
-
-            WavyMusicSlider(
-                value = if (isScrubbing) sliderScrubPos else progressRatio,
-                onValueChange = {
-                    isScrubbing = true
-                    sliderScrubPos = it
-                },
-                onValueChangeFinished = {
-                    isScrubbing = false
-                    player?.seekTo((sliderScrubPos * safeDur).toLong())
-                },
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                thumbColor = MaterialTheme.colorScheme.onSurface,
+            // Isolated timeline scrubber so 250ms ticks do not recompose PopupPlayerContent
+            ExternalPlayerScrubber(
+                player = player,
                 isPlaying = isPlaying,
-                trackHeight = 4.dp,
-                thumbRadius = 6.dp,
-                waveAmplitudeWhenPlaying = 6.dp,
-                waveLength = 48.dp,
                 modifier = Modifier.fillMaxWidth()
             )
-
-            // Timestamps
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = formatDuration(displayPos),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = formatDuration(duration),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
 
             Spacer(modifier = Modifier.height(24.dp))
 
@@ -508,6 +464,95 @@ fun PopupPlayerContent(
 // Native Material 3 Expressive component adapters
 
 @Composable
+private fun ExternalPlayerScrubber(
+    player: Player?,
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier
+) {
+    var currentPos by remember { mutableLongStateOf(0L) }
+    var duration by remember { mutableLongStateOf(0L) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var sliderScrubPos by remember { mutableFloatStateOf(0f) }
+
+    DisposableEffect(player) {
+        if (player == null) return@DisposableEffect onDispose {}
+
+        currentPos = player.currentPosition
+        duration = if (player.duration > 0) player.duration else 0L
+
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                duration = if (player.duration > 0) player.duration else 0L
+            }
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                currentPos = newPosition.positionMs
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+
+    LaunchedEffect(player, isPlaying, isScrubbing) {
+        if (player != null && isPlaying && !isScrubbing) {
+            while (true) {
+                currentPos = player.currentPosition
+                duration = if (player.duration > 0) player.duration else 0L
+                delay(250.milliseconds)
+            }
+        }
+    }
+
+    val safeDur = if (duration > 0) duration else 1L
+    val displayPos = if (isScrubbing) (sliderScrubPos * safeDur).toLong() else currentPos
+    val progressRatio = (currentPos.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
+
+    Column(modifier = modifier) {
+        WavyMusicSlider(
+            value = if (isScrubbing) sliderScrubPos else progressRatio,
+            onValueChange = {
+                isScrubbing = true
+                sliderScrubPos = it
+            },
+            onValueChangeFinished = {
+                isScrubbing = false
+                player?.seekTo((sliderScrubPos * safeDur).toLong())
+            },
+            activeTrackColor = MaterialTheme.colorScheme.primary,
+            inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+            thumbColor = MaterialTheme.colorScheme.onSurface,
+            isPlaying = isPlaying,
+            trackHeight = 4.dp,
+            thumbRadius = 6.dp,
+            waveAmplitudeWhenPlaying = 6.dp,
+            waveLength = 48.dp,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = formatDuration(displayPos),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = formatDuration(duration),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
 fun ExpressivePlayPauseButton(
     isPlaying: Boolean,
     onClick: () -> Unit,
@@ -520,7 +565,7 @@ fun ExpressivePlayPauseButton(
         modifier = modifier
             .fillMaxWidth() // Upgraded to full width to cleanly align with popup content
             .height(72.dp), // Curated premium height
-        shape = MaterialTheme.shapes.extraLarge, // Official curated Squircle Token
+        shapes = ExpressiveButtonTokens.shapes(),
         colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.onSurface,
             contentColor = MaterialTheme.colorScheme.surface
@@ -528,7 +573,7 @@ fun ExpressivePlayPauseButton(
     ) {
         Icon(
             imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-            contentDescription = "Play/Pause",
+            contentDescription = if (isPlaying) "Pause" else "Play",
             modifier = Modifier.size(36.dp) // Prominent icon size
         )
     }

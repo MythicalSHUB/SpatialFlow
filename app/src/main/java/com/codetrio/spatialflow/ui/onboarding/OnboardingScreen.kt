@@ -8,7 +8,6 @@ import com.codetrio.spatialflow.ui.explore.ImageSemanticSize
 import androidx.compose.ui.graphics.RectangleShape
     
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -95,12 +94,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -172,7 +172,7 @@ import kotlinx.coroutines.launch
         var notifGranted by remember { mutableStateOf(notifPermission?.let { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED } ?: true) }
         var micGranted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, micPermission) == PackageManager.PERMISSION_GRANTED) }
         
-        val allPermissionsGranted = audioGranted && notifGranted && micGranted
+        val allPermissionsGranted = audioGranted && notifGranted
     
         val permissionLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -181,7 +181,13 @@ import kotlinx.coroutines.launch
             if (notifPermission != null) {
                 notifGranted = permissions[notifPermission] ?: notifGranted
             }
-            micGranted = permissions[micPermission] ?: micGranted
+            val newlyGrantedMic = permissions[micPermission]
+            if (newlyGrantedMic != null) {
+                micGranted = newlyGrantedMic
+                if (newlyGrantedMic) {
+                    com.codetrio.spatialflow.service.AudioPlaybackService.currentInstance?.syncVisualizerTap()
+                }
+            }
         }
     
         Scaffold(
@@ -333,7 +339,6 @@ import kotlinx.coroutines.launch
         }
     }
     
-    @SuppressLint("ConfigurationScreenWidthHeight")
     @Composable
     fun ImmersivePageLayout(
         pageOffsetProvider: () -> Float,
@@ -343,8 +348,9 @@ import kotlinx.coroutines.launch
         iconTint: Color = MaterialTheme.colorScheme.onSurface,
         content: @Composable () -> Unit
     ) {
-        val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-        val screenWidth = configuration.screenWidthDp.dp
+        val density = LocalDensity.current
+        val containerWidthPx = LocalWindowInfo.current.containerSize.width
+        val screenWidth = with(density) { containerWidthPx.toDp() }
         val horizontalPadding = if (screenWidth < 360.dp) 20.dp else if (screenWidth > 480.dp) 32.dp else 28.dp
         val verticalPadding = if (screenWidth < 360.dp) 16.dp else if (screenWidth > 480.dp) 24.dp else 20.dp
 
@@ -760,12 +766,14 @@ import kotlinx.coroutines.launch
                             }
                         } else {
                             var selectedIndex by remember { mutableIntStateOf(0) }
-                            val items = listOf(
-                                "Explore" to R.drawable.ic_explore,
-                                "Library" to R.drawable.ic_library_music,
-                                "Effects" to R.drawable.ic_equalizer,
-                                "Settings" to R.drawable.ic_settings
-                            )
+                            val items = remember {
+                                listOf(
+                                    "Explore" to R.drawable.ic_explore,
+                                    "Library" to R.drawable.ic_library_music,
+                                    "Effects" to R.drawable.ic_equalizer,
+                                    "Settings" to R.drawable.ic_settings
+                                )
+                            }
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(16.dp),
@@ -1035,11 +1043,11 @@ import kotlinx.coroutines.launch
                 )
                 Spacer(modifier = Modifier.height(12.dp))
             }
-    
-            // Microphone Permission Card
+
+            // Audio Engine (Visualizer) Permission Card
             PermissionCard(
                 title = "Audio Engine",
-                description = "Required for immersive effects and synced lyrics.",
+                description = "Captures active audio session for post-EQ haptics & visual sync.",
                 icon = Icons.Default.Mic,
                 isGranted = micGranted,
                 pageOffsetProvider = pageOffsetProvider,
@@ -1145,8 +1153,8 @@ import kotlinx.coroutines.launch
         onGuestClick: () -> Unit
     ) {
         val context = LocalContext.current
-        var showWebView by remember { mutableStateOf(false) }
-        var showSpotifyWebView by remember { mutableStateOf(false) }
+        var showWebView by rememberSaveable { mutableStateOf(false) }
+        var showSpotifyWebView by rememberSaveable { mutableStateOf(false) }
 
         val spotifyGreen = Color(0xFF1DB954)
         val youtubeRed = Color(0xFFFF0000)
@@ -1155,7 +1163,10 @@ import kotlinx.coroutines.launch
             val accountViewModel: com.codetrio.spatialflow.viewmodel.AccountViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
             androidx.compose.ui.window.Dialog(
                 onDismissRequest = { showWebView = false },
-                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+                properties = androidx.compose.ui.window.DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
             ) {
                 com.codetrio.spatialflow.ui.explore.GoogleSignInScreen(
                     accountViewModel = accountViewModel,
@@ -1173,7 +1184,10 @@ import kotlinx.coroutines.launch
             val spotifyViewModel: com.codetrio.spatialflow.viewmodel.SpotifyViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
             androidx.compose.ui.window.Dialog(
                 onDismissRequest = { showSpotifyWebView = false },
-                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+                properties = androidx.compose.ui.window.DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
             ) {
                 com.codetrio.spatialflow.ui.spotify.SpotifySignInScreen(
                     spotifyViewModel = spotifyViewModel,
@@ -1778,9 +1792,10 @@ import kotlinx.coroutines.launch
                     .navigationBarsPadding()
                     .padding(bottom = 14.dp)
             ) {
-                val pageProgress = ((pagerState.currentPage + pagerState.currentPageOffsetFraction + 1f) / pagerState.pageCount).coerceIn(0f, 1f)
                 androidx.compose.material3.LinearProgressIndicator(
-                    progress = { pageProgress },
+                    progress = {
+                        ((pagerState.currentPage + pagerState.currentPageOffsetFraction + 1f) / pagerState.pageCount).coerceIn(0f, 1f)
+                    },
                     modifier = Modifier.fillMaxWidth().height(3.dp),
                     color = MaterialTheme.colorScheme.primary,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant
@@ -1869,13 +1884,17 @@ import kotlinx.coroutines.launch
                                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier
-                                    .rotate(animatedRotation)
-                                    .graphicsLayer { alpha = fabAlpha }
+                                    .graphicsLayer {
+                                        alpha = fabAlpha
+                                        rotationZ = animatedRotation
+                                    }
                             ) {
                                 Icon(
                                     Icons.Default.ArrowForward,
                                     contentDescription = "Next",
-                                    modifier = Modifier.rotate(-animatedRotation)
+                                    modifier = Modifier.graphicsLayer {
+                                        rotationZ = -animatedRotation
+                                    }
                                 )
                             }
                         }

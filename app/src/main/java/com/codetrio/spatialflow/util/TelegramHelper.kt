@@ -3,7 +3,7 @@ package com.codetrio.spatialflow.util
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
+import com.codetrio.spatialflow.ui.SnackbarController
 
 object TelegramHelper {
     
@@ -41,7 +41,7 @@ object TelegramHelper {
                 }
                 context.startActivity(fallbackIntent)
             } catch (ex: Exception) {
-                Toast.makeText(context, "Could not open browser for Telegram link", Toast.LENGTH_SHORT).show()
+                SnackbarController.showMessage("Could not open browser for Telegram link")
             }
         }
     }

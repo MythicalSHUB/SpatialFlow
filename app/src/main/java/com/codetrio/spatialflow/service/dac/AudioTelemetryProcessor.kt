@@ -11,8 +11,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.abs
-import kotlin.math.exp
 
 /**
  * Audio processor that copies buffer to output, capturing live decoded PCM formats
@@ -46,17 +44,21 @@ class AudioTelemetryProcessor(
     private var currentEncoding: Int = C.ENCODING_PCM_16BIT
     private var currentEncodingName: String = "16-bit PCM"
 
-    // Dynamic Crossover Filter Coefficients (sample-rate adaptive)
-    private var alphaSubBass: Float = 0.06f
-    private var alphaBass: Float = 0.22f
-    private var alphaMid: Float = 0.95f
+    // Pre-allocated mono PCM staging buffer reused across audio buffers (grows only if needed)
+    private var monoScratch: FloatArray = FloatArray(2048)
 
-    // Running IIR filter states
-    private var subBassFilterState = 0f
-    private var bassFilterState = 0f
-    private var midFilterState = 0f
+    // Cached PowerManager & SharedPreferences state to avoid Binder IPC on every PCM audio buffer
+    @Volatile private var cachedPowerManager: android.os.PowerManager? = null
+    @Volatile private var lastPowerStateCheckMs: Long = 0L
+    @Volatile private var cachedIsInteractive: Boolean = true
+    @Volatile private var cachedIsPowerSaveMode: Boolean = false
 
-    private val step = 4 // Downsample step to process at ~11-48kHz effective rate, ensuring Nyquist stability
+    private fun downsampleStep(sampleRate: Int): Int = when {
+        sampleRate > 96000 -> 8
+        sampleRate > 48000 -> 4
+        sampleRate >= 32000 -> 2
+        else -> 1
+    }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         currentSampleRate = if (inputAudioFormat.sampleRate > 0) inputAudioFormat.sampleRate else 44100
@@ -77,18 +79,7 @@ class AudioTelemetryProcessor(
             else -> "PCM (Format ${inputAudioFormat.encoding})"
         }
 
-        // Dynamically compute crossover filter coefficients based on current sample rate:
-        val effectiveFs = (currentSampleRate.toFloat() / step).coerceAtLeast(1000f)
-        val twoPi = 2.0 * Math.PI
-        // Target cutoffs: Sub-bass: 60Hz, Bass: 220Hz, Mid: 2600Hz
-        alphaSubBass = (1.0 - exp(-twoPi * 60.0 / effectiveFs)).toFloat().coerceIn(0.001f, 0.999f)
-        alphaBass = (1.0 - exp(-twoPi * 220.0 / effectiveFs)).toFloat().coerceIn(0.001f, 0.999f)
-        alphaMid = (1.0 - exp(-twoPi * 2600.0 / effectiveFs)).toFloat().coerceIn(0.001f, 0.999f)
-
-        // Reset filter states on format reconfiguration
-        subBassFilterState = 0f
-        bassFilterState = 0f
-        midFilterState = 0f
+        // Pipeline audio stats updated; PlayerHapticManager handles MIR DSP & sample-rate tracking.
 
         updateState()
         UsbDacManager.onDecoderFormatChanged(
@@ -121,132 +112,119 @@ class AudioTelemetryProcessor(
 
         // Read-only PCM analysis for Apple Music-style music haptics (bypassed in bit-perfect or observe-only mode)
         if (!isDspBypassed && !observeOnly) {
-            buffer.order(ByteOrder.LITTLE_ENDIAN)
+            // Do NOT mutate buffer order; analyzePcmForHaptics reads in native order
             try {
-                analyzePcmForHaptics(buffer, remaining)
+                analyzePcmForHaptics(buffer, remaining, currentEncoding, currentChannels)
             } catch (_: Throwable) {
                 // Ignore in headless / test environments
             }
         }
     }
 
-    private fun analyzePcmForHaptics(buffer: ByteBuffer, length: Int) {
+    private fun analyzePcmForHaptics(buffer: ByteBuffer, length: Int, encoding: Int, channels: Int) {
         val service = com.codetrio.spatialflow.service.AudioPlaybackService.currentInstance
         val haptic = service?.hapticManager ?: service?.viewModel?.hapticManager
         if (haptic == null || !haptic.isHapticsEnabled) return
 
-        if (service?.hapticPauseInBackground == true) {
-            val pm = service.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
-            if (pm?.isInteractive == false) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastPowerStateCheckMs >= 1000L) {
+            lastPowerStateCheckMs = now
+            val pm = cachedPowerManager ?: (service?.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager)?.also {
+                cachedPowerManager = it
+            }
+            if (pm != null) {
+                cachedIsInteractive = pm.isInteractive
+                cachedIsPowerSaveMode = pm.isPowerSaveMode
+            }
         }
 
-        val prefs = service?.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE)
-        if (prefs?.getBoolean("haptic_battery_saver", true) == true) {
-            val pm = service.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
-            if (pm?.isPowerSaveMode == true) return
+        val pauseInBg = haptic.pauseInBackgroundEnabled || (service?.hapticPauseInBackground == true)
+        val blocked = com.codetrio.spatialflow.util.PlayerHapticManager.shouldBlockForPower(
+            pauseInBackground = pauseInBg,
+            batterySaver = haptic.batterySaverEnabled,
+            isInteractive = cachedIsInteractive,
+            isPowerSaveMode = cachedIsPowerSaveMode
+        )
+        if (blocked) {
+            haptic.stopAllHaptics()
+            return
         }
 
-        val inEncoding = currentEncoding
-        val channels = currentChannels.coerceAtLeast(1)
-        val isStereo = channels >= 2
-        val bytesPerSample = when (inEncoding) {
-            C.ENCODING_PCM_16BIT -> 2
+        val ch = channels.coerceAtLeast(1)
+        val isStereo = ch >= 2
+        val bytesPerSample = when (encoding) {
             C.ENCODING_PCM_24BIT -> 3
             C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 4
             else -> 2
         }
-        val bytesPerFrame = bytesPerSample * channels
+        val bytesPerFrame = bytesPerSample * ch
         val frameCount = length / bytesPerFrame
         if (frameCount <= 0) return
 
-        var sumSubBass = 0f
-        var sumBass = 0f
-        var sumMid = 0f
-        var sumHigh = 0f
+        val step = downsampleStep(currentSampleRate)
+        val effectiveFs = (currentSampleRate / step).coerceAtLeast(8000)
+        val needed = (frameCount + step - 1) / step
+        if (needed > monoScratch.size) {
+            monoScratch = FloatArray(needed)
+        }
+
         var count = 0
-
         val startPos = buffer.position()
-
-        for (i in 0 until frameCount step step) {
-            val bytePos = startPos + i * bytesPerFrame
-            if (bytePos + bytesPerFrame > buffer.limit()) break
-
-            val sampleVal: Float = when (inEncoding) {
-                C.ENCODING_PCM_16BIT -> {
-                    val left = buffer.getShort(bytePos).toFloat()
-                    val right = if (isStereo) buffer.getShort(bytePos + 2).toFloat() else left
-                    (left + right) * (0.5f / 32768f)
-                }
-                C.ENCODING_PCM_FLOAT -> {
-                    val left = buffer.getFloat(bytePos)
-                    val right = if (isStereo) buffer.getFloat(bytePos + 4) else left
-                    ((left + right) * 0.5f).coerceIn(-1.5f, 1.5f)
-                }
-                C.ENCODING_PCM_24BIT -> {
-                    val inv24 = 1.0f / 8388608.0f
-                    val b0 = buffer.get(bytePos).toInt() and 0xFF
-                    val b1 = buffer.get(bytePos + 1).toInt() and 0xFF
-                    val b2 = buffer.get(bytePos + 2).toInt() and 0xFF
-                    val raw24 = (b2 shl 16) or (b1 shl 8) or b0
-                    val signed24 = if ((raw24 and 0x800000) != 0) raw24 or -0x1000000 else raw24
-                    val left = signed24 * inv24
-                    val right = if (isStereo) {
-                        val r0 = buffer.get(bytePos + 3).toInt() and 0xFF
-                        val r1 = buffer.get(bytePos + 4).toInt() and 0xFF
-                        val r2 = buffer.get(bytePos + 5).toInt() and 0xFF
-                        val rawR = (r2 shl 16) or (r1 shl 8) or r0
-                        val signedR = if ((rawR and 0x800000) != 0) rawR or -0x1000000 else rawR
-                        signedR * inv24
-                    } else left
-                    (left + right) * 0.5f
-                }
-                C.ENCODING_PCM_32BIT -> {
-                    val inv32 = 1.0f / 2147483648.0f
-                    val left = buffer.getInt(bytePos) * inv32
-                    val right = if (isStereo) buffer.getInt(bytePos + 4) * inv32 else left
-                    (left + right) * 0.5f
-                }
-                else -> {
-                    val left = buffer.getShort(bytePos).toFloat()
-                    val right = if (isStereo) buffer.getShort(bytePos + 2).toFloat() else left
-                    (left + right) * (0.5f / 32768f)
-                }
+        val limit = buffer.limit()
+        var frameIdx = 0
+        while (frameIdx < frameCount) {
+            val bytePos = startPos + frameIdx * bytesPerFrame
+            if (bytePos + bytesPerFrame > limit) break
+            val sampleVal = decodeMonoSample(buffer, bytePos, encoding, isStereo, bytesPerSample)
+            if (!sampleVal.isNaN() && !sampleVal.isInfinite()) {
+                monoScratch[count++] = sampleVal
             }
-
-            if (sampleVal.isNaN() || sampleVal.isInfinite()) continue
-
-            // Dynamic Sample-Rate Adaptive Crossover Filters (1st order IIR)
-            subBassFilterState = alphaSubBass * sampleVal + (1f - alphaSubBass) * subBassFilterState
-            bassFilterState = alphaBass * sampleVal + (1f - alphaBass) * bassFilterState
-            midFilterState = alphaMid * sampleVal + (1f - alphaMid) * midFilterState
-
-            val subBassSample = subBassFilterState
-            val bassSample = bassFilterState - subBassFilterState
-            val midSample = midFilterState - bassFilterState
-            val highSample = sampleVal - midFilterState
-
-            sumSubBass += abs(subBassSample)
-            sumBass += abs(bassSample)
-            sumMid += abs(midSample)
-            sumHigh += abs(highSample)
-            count++
+            frameIdx += step
         }
 
-        if (count > 0) {
-            val boost = if (inEncoding == C.ENCODING_PCM_24BIT || inEncoding == C.ENCODING_PCM_FLOAT || inEncoding == C.ENCODING_PCM_32BIT) 6.0f else 4.5f
-            val subBassEnergy = (sumSubBass / count) * boost
-            val bassEnergy = (sumBass / count) * boost
-            val midEnergy = (sumMid / count) * boost
-            val highEnergy = (sumHigh / count) * boost
+        if (count > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            haptic.ingestPcmBlock(monoScratch, count, effectiveFs)
+        }
+    }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                haptic.processPcmHaptics(
-                    subBassEnergy.coerceIn(0f, 1f),
-                    bassEnergy.coerceIn(0f, 1f),
-                    midEnergy.coerceIn(0f, 1f),
-                    highEnergy.coerceIn(0f, 1f)
-                )
+    private fun decodeMonoSample(
+        buffer: ByteBuffer,
+        bytePos: Int,
+        encoding: Int,
+        isStereo: Boolean,
+        bytesPerSample: Int,
+    ): Float {
+        return when (encoding) {
+            C.ENCODING_PCM_FLOAT -> {
+                val left = buffer.getFloat(bytePos)
+                val right = if (isStereo) buffer.getFloat(bytePos + 4) else left
+                ((left + right) * 0.5f).coerceIn(-1.5f, 1.5f)
+            }
+            C.ENCODING_PCM_24BIT -> {
+                val inv24 = 1.0f / 8388608.0f
+                val left = decode24Bit(buffer, bytePos) * inv24
+                val right = if (isStereo) decode24Bit(buffer, bytePos + bytesPerSample) * inv24 else left
+                (left + right) * 0.5f
+            }
+            C.ENCODING_PCM_32BIT -> {
+                val inv32 = 1.0f / 2147483648.0f
+                val left = buffer.getInt(bytePos) * inv32
+                val right = if (isStereo) buffer.getInt(bytePos + 4) * inv32 else left
+                (left + right) * 0.5f
+            }
+            else -> {
+                val left = buffer.getShort(bytePos).toFloat()
+                val right = if (isStereo) buffer.getShort(bytePos + 2).toFloat() else left
+                (left + right) * (0.5f / 32768f)
             }
         }
+    }
+
+    private fun decode24Bit(buffer: ByteBuffer, pos: Int): Int {
+        val b0 = buffer.get(pos).toInt() and 0xFF
+        val b1 = buffer.get(pos + 1).toInt() and 0xFF
+        val b2 = buffer.get(pos + 2).toInt() and 0xFF
+        val raw = (b2 shl 16) or (b1 shl 8) or b0
+        return if ((raw and 0x800000) != 0) raw or -0x1000000 else raw
     }
 }

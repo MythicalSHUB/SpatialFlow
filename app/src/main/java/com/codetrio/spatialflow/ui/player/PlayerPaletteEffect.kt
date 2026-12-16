@@ -47,11 +47,13 @@ fun PlayerPaletteEffect(
     }
 
     LaunchedEffect(effectiveKey, currentSong?.id) {
+        PlayerPaletteState.canvasFrameBitmap.value = null
         if (effectiveKey == null && currentSong == null) {
-            PlayerPaletteState.vibrantColor.value = Color.Black
-            PlayerPaletteState.darkVibrantColor.value = Color.Black
-            PlayerPaletteState.darkMutedColor.value = Color.Black
-            PlayerPaletteState.canvasFrameBitmap.value = null
+            // Retain existing palette colors if already present so background never glitches through black
+            if (PlayerPaletteState.vibrantColor.value == Color.Black) {
+                PlayerPaletteState.darkVibrantColor.value = Color.Black
+                PlayerPaletteState.darkMutedColor.value = Color.Black
+            }
             return@LaunchedEffect
         }
 
@@ -65,6 +67,10 @@ fun PlayerPaletteEffect(
             PlayerPaletteState.vibrantColor.value = cachedColors.vibrant
             PlayerPaletteState.darkVibrantColor.value = cachedColors.darkVibrant
             PlayerPaletteState.darkMutedColor.value = cachedColors.darkMuted
+            PlayerPaletteState.topRegionLuminance.floatValue = cachedColors.topRegionLuminance
+            PlayerPaletteState.topLeftLuminance.floatValue = cachedColors.topLeftLuminance
+            PlayerPaletteState.lowerRegionLuminance.floatValue = cachedColors.lowerRegionLuminance
+            PlayerPaletteState.lowerRegionColor.value = cachedColors.lowerRegionColor
             return@LaunchedEffect
         }
 
@@ -161,6 +167,9 @@ fun PlayerPaletteEffect(
                     val vibrantColor = Color(vibrantInt)
                     val darkVibrantColor = Color(darkVibrantInt)
                     val darkMutedColor = Color(darkMutedInt)
+                    val topLum = PlayerColorExtractor.sampleRegionLuminance(extractedBitmap, 0f, 0f, 1f, 0.18f)
+                    val topLeftLum = PlayerColorExtractor.sampleRegionLuminance(extractedBitmap, 0f, 0f, 0.35f, 0.18f)
+                    val lowerStats = PlayerColorExtractor.sampleRegionStats(extractedBitmap, 0f, 0.58f, 1f, 1f)
 
                     val extracted = ExtractedPaletteColors(
                         dominant = Color(dominantInt),
@@ -168,7 +177,11 @@ fun PlayerPaletteEffect(
                         darkMuted = darkMutedColor,
                         lightVibrant = Color(palette.getLightVibrantColor(vibrantInt)),
                         accent = vibrantColor,
-                        darkVibrant = darkVibrantColor
+                        darkVibrant = darkVibrantColor,
+                        topRegionLuminance = topLum,
+                        topLeftLuminance = topLeftLum,
+                        lowerRegionLuminance = lowerStats.luminance,
+                        lowerRegionColor = lowerStats.averageColor
                     )
                     PlayerColorExtractor.putInCache(cacheKey, extracted)
 
@@ -176,6 +189,10 @@ fun PlayerPaletteEffect(
                         PlayerPaletteState.vibrantColor.value = vibrantColor
                         PlayerPaletteState.darkVibrantColor.value = darkVibrantColor
                         PlayerPaletteState.darkMutedColor.value = darkMutedColor
+                        PlayerPaletteState.topRegionLuminance.floatValue = topLum
+                        PlayerPaletteState.topLeftLuminance.floatValue = topLeftLum
+                        PlayerPaletteState.lowerRegionLuminance.floatValue = lowerStats.luminance
+                        PlayerPaletteState.lowerRegionColor.value = lowerStats.averageColor
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Palette generation failed: ${e.message}")

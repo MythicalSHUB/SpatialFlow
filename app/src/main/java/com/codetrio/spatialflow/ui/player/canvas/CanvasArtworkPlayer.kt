@@ -1,5 +1,4 @@
-@file:OptIn(androidx.media3.common.util.UnstableApi::class)
-@file:Suppress("OPT_IN_ARGUMENT_IS_NOT_MARKER")
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 
 package com.codetrio.spatialflow.ui.player.canvas
 
@@ -70,8 +69,10 @@ internal fun CanvasArtworkPlayer(
     maxVideoEdgePx: Int? = null,
     syncToPlayer: Player? = null,
     isSyncSlave: Boolean = false,
-    onPlayerCreated: ((ExoPlayer) -> Unit)? = null,
+    onPlayerCreated: ((ExoPlayer?) -> Unit)? = null,
     onVideoAspectRatioDetected: ((Float) -> Unit)? = null,
+    onPlaybackReadyChanged: ((Boolean) -> Unit)? = null,
+    onPlaybackError: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -82,6 +83,14 @@ internal fun CanvasArtworkPlayer(
     var currentUrl by remember(initial) { mutableStateOf(initial) }
     var isVideoReady by remember(initial) { mutableStateOf(false) }
     val shouldPlay by rememberUpdatedState(isPlaying && visible)
+    val currentSyncToPlayer by rememberUpdatedState(syncToPlayer)
+    val currentIsSyncSlave by rememberUpdatedState(isSyncSlave)
+    val currentOnPlaybackReadyChanged by rememberUpdatedState(onPlaybackReadyChanged)
+    val currentOnPlaybackError by rememberUpdatedState(onPlaybackError)
+
+    LaunchedEffect(isVideoReady, visible) {
+        currentOnPlaybackReadyChanged?.invoke(isVideoReady && visible)
+    }
 
     val dataSourceFactory = remember(context) {
         CanvasPlayerResources.getDataSourceFactory(context)
@@ -92,13 +101,14 @@ internal fun CanvasArtworkPlayer(
     }
 
     // Lightweight load control optimized for short, looping motion artwork (saves ~80% memory)
-    val canvasLoadControl = remember {
+    val canvasLoadControl = remember(maxVideoEdgePx) {
+        val isLowResBackdrop = maxVideoEdgePx != null
         DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 4_000,
-                /* maxBufferMs = */ 12_000,
-                /* bufferForPlaybackMs = */ 500,
-                /* bufferForPlaybackAfterRebufferMs = */ 1_000
+                /* minBufferMs = */ if (isLowResBackdrop) 2_000 else 4_000,
+                /* maxBufferMs = */ if (isLowResBackdrop) 6_000 else 12_000,
+                /* bufferForPlaybackMs = */ if (isLowResBackdrop) 250 else 500,
+                /* bufferForPlaybackAfterRebufferMs = */ if (isLowResBackdrop) 500 else 1_000
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .setBackBuffer(/* backBufferDurationMs = */ 0, /* retainBackBufferFromKeyframe = */ false)
@@ -116,10 +126,10 @@ internal fun CanvasArtworkPlayer(
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
                     .let { params ->
                         if (maxVideoEdgePx != null) {
-                            // Backdrop player: blurred at 72dp, capped resolution & conservative bitrate to relieve hardware decoders
+                            // Backdrop player: heavily blurred, capped resolution & conservative bitrate to relieve hardware decoders
                             params.setForceHighestSupportedBitrate(false)
                                 .setMaxVideoSize(maxVideoEdgePx, maxVideoEdgePx)
-                                .setMaxVideoBitrate(1_500_000)
+                                .setMaxVideoBitrate(500_000)
                         } else {
                             // Foreground sharp stage: force highest bitrate for pristine visual sharpness
                             params.setForceHighestSupportedBitrate(true)
@@ -132,25 +142,33 @@ internal fun CanvasArtworkPlayer(
             }
     }
 
+    val latestShouldPlay by rememberUpdatedState(isPlaying && visible)
+
     LaunchedEffect(isPlaying, visible) {
         exoPlayer.setCanvasPlayback(isPlaying && visible)
     }
 
-    // ── Stall monitor: switch from primary HLS to fallback MP4 after 5 s of no position advance ──
-    LaunchedEffect(currentUrl, isPlaying, primary, fallback, exoPlayer) {
-        if (!isPlaying || fallback.isNullOrBlank() || currentUrl != primary) return@LaunchedEffect
+    // ── Stall monitor: switch from primary HLS/MP4 to fallback after 5 s of no advance, or report error ──
+    LaunchedEffect(currentUrl, isPlaying, visible, primary, fallback, exoPlayer) {
+        if (!isPlaying || !visible) return@LaunchedEffect
         var lastPosition = exoPlayer.currentPosition
         var stalledForMs = 0L
 
-        while (isActive && isPlaying && currentUrl == primary) {
+        while (isActive && isPlaying && visible) {
             delay(STALL_CHECK_INTERVAL_MS)
             val currentPosition = exoPlayer.currentPosition
             val isActivelyRendering = exoPlayer.playbackState == Player.STATE_READY &&
                 exoPlayer.isPlaying && currentPosition != lastPosition
             stalledForMs = if (isActivelyRendering) 0L else stalledForMs + STALL_CHECK_INTERVAL_MS
             if (stalledForMs >= STALL_TIMEOUT_MS) {
-                currentUrl = fallback
-                isVideoReady = false
+                val next = if (currentUrl == primary) fallback?.takeIf { it != currentUrl } else null
+                if (!next.isNullOrBlank()) {
+                    currentUrl = next
+                    isVideoReady = false
+                } else if (!isVideoReady) {
+                    currentOnPlaybackReadyChanged?.invoke(false)
+                    currentOnPlaybackError?.invoke()
+                }
                 return@LaunchedEffect
             }
             lastPosition = currentPosition
@@ -189,11 +207,25 @@ internal fun CanvasArtworkPlayer(
                 if (!next.isNullOrBlank()) {
                     currentUrl = next
                     isVideoReady = false
+                } else {
+                    isVideoReady = false
+                    currentOnPlaybackReadyChanged?.invoke(false)
+                    currentOnPlaybackError?.invoke()
                 }
             }
 
             override fun onRenderedFirstFrame() {
                 isVideoReady = true
+                if (currentIsSyncSlave) {
+                    currentSyncToPlayer?.let { master ->
+                        if (master.playbackState == Player.STATE_READY) {
+                            val masterPos = master.currentPosition
+                            if (kotlin.math.abs(masterPos - exoPlayer.currentPosition) > 120L) {
+                                exoPlayer.seekTo(masterPos)
+                            }
+                        }
+                    }
+                }
                 if (shouldPlay) exoPlayer.setCanvasPlayback(isPlaying = true)
             }
 
@@ -207,6 +239,16 @@ internal fun CanvasArtworkPlayer(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     isVideoReady = true
+                    if (currentIsSyncSlave) {
+                        currentSyncToPlayer?.let { master ->
+                            if (master.playbackState == Player.STATE_READY) {
+                                val masterPos = master.currentPosition
+                                if (kotlin.math.abs(masterPos - exoPlayer.currentPosition) > 120L) {
+                                    exoPlayer.seekTo(masterPos)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -233,14 +275,25 @@ internal fun CanvasArtworkPlayer(
 
         exoPlayer.stop()
         exoPlayer.setMediaItem(mediaItem)
+        if (currentIsSyncSlave) {
+            currentSyncToPlayer?.let { master ->
+                if (master.playbackState == Player.STATE_READY && master.currentPosition > 0L) {
+                    exoPlayer.seekTo(master.currentPosition)
+                }
+            }
+        }
         exoPlayer.prepare()
-        exoPlayer.setCanvasPlayback(isPlaying)
+        exoPlayer.setCanvasPlayback(latestShouldPlay)
     }
 
     val currentOnPlayerCreated by rememberUpdatedState(onPlayerCreated)
     DisposableEffect(exoPlayer) {
         currentOnPlayerCreated?.invoke(exoPlayer)
-        onDispose { exoPlayer.release() }
+        onDispose {
+            currentOnPlaybackReadyChanged?.invoke(false)
+            currentOnPlayerCreated?.invoke(null)
+            exoPlayer.release()
+        }
     }
 
     // ── Synchronization for backdrop slave player ──
@@ -249,7 +302,22 @@ internal fun CanvasArtworkPlayer(
 
         val syncListener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying && syncToPlayer.playbackState == Player.STATE_READY) {
+                    val masterPos = syncToPlayer.currentPosition
+                    if (kotlin.math.abs(masterPos - exoPlayer.currentPosition) > 120L) {
+                        exoPlayer.seekTo(masterPos)
+                    }
+                }
                 exoPlayer.setCanvasPlayback(isPlaying && visible)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY && exoPlayer.playbackState == Player.STATE_READY) {
+                    val masterPos = syncToPlayer.currentPosition
+                    if (kotlin.math.abs(masterPos - exoPlayer.currentPosition) > 120L) {
+                        exoPlayer.seekTo(masterPos)
+                    }
+                }
             }
 
             override fun onPositionDiscontinuity(
@@ -283,13 +351,18 @@ internal fun CanvasArtworkPlayer(
     LaunchedEffect(exoPlayer, syncToPlayer, isSyncSlave) {
         if (!isSyncSlave || syncToPlayer == null) return@LaunchedEffect
         while (isActive) {
-            delay(2500L)
-            if (syncToPlayer.isPlaying && exoPlayer.isPlaying && !exoPlayer.isLoading) {
+            delay(2000L)
+            if (syncToPlayer.isPlaying &&
+                exoPlayer.isPlaying &&
+                !exoPlayer.isLoading &&
+                syncToPlayer.playbackState == Player.STATE_READY &&
+                exoPlayer.playbackState == Player.STATE_READY
+            ) {
                 val masterPos = syncToPlayer.currentPosition
                 val slavePos = exoPlayer.currentPosition
                 val drift = kotlin.math.abs(masterPos - slavePos)
-                // Only correct substantial drift (> 1000ms) to avoid clearing decoder buffers and causing frame drops
-                if (drift > 1000L) {
+                // Avoid frequent decoder flushes on minor keyframe variance; only re-seek on noticeable drift
+                if (drift > 450L) {
                     exoPlayer.seekTo(masterPos)
                 }
             }
@@ -340,11 +413,27 @@ private const val CANVAS_PLAYBACK_UA =
 
 internal object CanvasPlayerResources {
     private val okHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        com.codetrio.spatialflow.data.network.NetworkHub.newBuilder()
             .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val muzoHeaders = com.codetrio.spatialflow.data.muzo.MuzoAccountManager
+                    .resolveMediaRequestHeaders(request.url.toString())
+                if (muzoHeaders.isEmpty()) {
+                    chain.proceed(request)
+                } else {
+                    val reqBuilder = request.newBuilder()
+                    muzoHeaders.forEach { (k, v) ->
+                        if (request.header(k) == null) {
+                            reqBuilder.header(k, v)
+                        }
+                    }
+                    chain.proceed(reqBuilder.build())
+                }
+            }
             .build()
     }
 

@@ -23,8 +23,13 @@ object DeezerAudioProvider {
     private const val FAILURE_CACHE_MS = 10 * 60 * 1000L
     private const val SESSION_TTL_MS = 45 * 60 * 1000L
 
-    private const val GATEWAY = "https://www.deezer.com/ajax/gw-light.php"
-    private const val MEDIA_ENDPOINT = "https://media.deezer.com/v1/get_url"
+    private val GATEWAY: String
+        get() = com.codetrio.spatialflow.BuildConfig.DEEZER_GATEWAY_URL.trim()
+    private val MEDIA_ENDPOINT: String
+        get() = com.codetrio.spatialflow.BuildConfig.DEEZER_MEDIA_URL.trim()
+    private val API_BASE: String
+        get() = com.codetrio.spatialflow.BuildConfig.DEEZER_API_URL.trim().trimEnd('/')
+    fun isConfigured(): Boolean = GATEWAY.isNotBlank() && MEDIA_ENDPOINT.isNotBlank()
     private const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
@@ -38,7 +43,7 @@ object DeezerAudioProvider {
     private val FORMAT_TIERS = listOf(FORMAT_FLAC, FORMAT_MP3_320, FORMAT_MP3_128)
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaTypeOrNull()
 
-    private val client = OkHttpClient.Builder()
+    private val client = com.codetrio.spatialflow.data.network.NetworkHub.newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .callTimeout(15, TimeUnit.SECONDS)
@@ -139,6 +144,7 @@ object DeezerAudioProvider {
         durationSeconds: Long?,
         customArl: String? = null
     ): Resolved? {
+        if (!isConfigured()) return null
         if (!customArl.isNullOrBlank()) {
             setManualArl(customArl, premium = true)
         }
@@ -150,6 +156,46 @@ object DeezerAudioProvider {
             durationMs = durationSeconds?.times(1000L)
         )
         return resolve(query, FORMAT_FLAC)
+    }
+
+    /**
+     * Resolves a stream directly for a specific Deezer track ID.
+     */
+    fun resolveByTrackId(
+        trackId: String,
+        format: String = FORMAT_FLAC,
+        customArl: String? = null
+    ): Resolved? {
+        if (!customArl.isNullOrBlank()) {
+            setManualArl(customArl, premium = true)
+        }
+        val account = manualAccount ?: return null
+        val session = runCatching { session(account) }
+            .onFailure { Log.w(TAG, "Failed to establish session: ${it.message}") }
+            .getOrNull() ?: return null
+
+        val media = runCatching { requestUrl(session, trackId, format) }
+            .onFailure { Log.w(TAG, "requestUrl failed for track $trackId: ${it.message}") }
+            .getOrNull() ?: return null
+
+        return Resolved(
+            uri = DeezerCrypto.buildUri(media.url, trackId),
+            mimeType = if (media.flac) MIME_FLAC else MIME_MPEG,
+            codecs = if (media.flac) "flac" else "mp3",
+            contentLength = media.contentLength,
+            label = when (media.format.uppercase()) {
+                FORMAT_FLAC -> "Deezer FLAC"
+                FORMAT_MP3_320 -> "Deezer MP3 320"
+                FORMAT_MP3_128 -> "Deezer MP3 128"
+                else -> "Deezer"
+            },
+            matchedTitle = "Deezer Track",
+            matchedArtist = null,
+            matchedAlbum = null,
+            matchedDurationMs = null,
+            sampleRate = if (media.flac) 44100 else null,
+            bitDepth = if (media.flac) 16 else null
+        )
     }
 
     fun resolve(query: Query, format: String = FORMAT_FLAC): Resolved? {
@@ -223,7 +269,7 @@ object DeezerAudioProvider {
         val licenseToken = options.optString("license_token")
         require(licenseToken.isNotBlank()) { "no license_token in session" }
 
-        val apiToken = results?.optString("checkForm").orEmpty()
+        val apiToken = results.optString("checkForm").orEmpty()
         require(apiToken.isNotBlank()) { "no api token in session" }
 
         val lossless = options.optBoolean("web_lossless", false) ||
@@ -262,7 +308,7 @@ object DeezerAudioProvider {
             .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("gateway HTTP ${response.code}")
-            return JSONObject(response.body?.string().orEmpty())
+            return JSONObject(response.body.string())
         }
     }
 
@@ -317,12 +363,12 @@ object DeezerAudioProvider {
 
     private fun lookupByIsrc(isrc: String): TrackMatching.Candidate? {
         val req = Request.Builder()
-            .url("https://api.deezer.com/track/isrc:${URLEncoder.encode(isrc, "UTF-8")}")
+            .url("$API_BASE/track/isrc:${URLEncoder.encode(isrc, "UTF-8")}")
             .header("Accept", "application/json")
             .build()
         client.newCall(req).execute().use { res ->
             if (!res.isSuccessful) return null
-            val obj = JSONObject(res.body?.string() ?: return null)
+            val obj = JSONObject(res.body.string())
             if (obj.has("error")) return null
             val id = obj.optLong("id", 0L).takeIf { it > 0L }?.toString() ?: return null
             val title = obj.optString("title").takeIf { it.isNotBlank() } ?: return null
@@ -385,7 +431,7 @@ object DeezerAudioProvider {
 
         val json = client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("get_url HTTP ${response.code}")
-            JSONObject(response.body?.string().orEmpty())
+            JSONObject(response.body.string())
         }
 
         val first = json.optJSONArray("data")?.optJSONObject(0) ?: return null

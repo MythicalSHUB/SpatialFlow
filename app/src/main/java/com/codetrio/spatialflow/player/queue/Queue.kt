@@ -30,11 +30,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import com.codetrio.spatialflow.ui.theme.stableStatusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -44,13 +46,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import java.util.Locale
@@ -89,11 +96,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -101,12 +110,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.codetrio.spatialflow.R
-import com.codetrio.spatialflow.data.innertube.InnerTubeClient
-import com.codetrio.spatialflow.data.innertube.InnerTubeParser
+import com.codetrio.spatialflow.data.innertube.InnerTubeBase
+import com.codetrio.spatialflow.data.innertube.InnerTubePageMapper
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
+import com.google.gson.JsonParser
+import com.metrolist.innertubex.models.YouTubeClient
+import io.ktor.client.statement.bodyAsText
 import com.codetrio.spatialflow.data.innertube.path
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.ui.player.deriveArtworkSurfaceColor
+import com.codetrio.spatialflow.ui.theme.GoogleSansFlexBody
+import com.codetrio.spatialflow.ui.theme.GoogleSansFlexExpressive
+import com.codetrio.spatialflow.ui.theme.GoogleSansFlexLabel
+import com.codetrio.spatialflow.ui.theme.GoogleSansFlexTitle
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -114,6 +130,14 @@ import kotlinx.coroutines.withContext
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 import kotlin.math.abs
+import android.content.Context
+import androidx.compose.ui.platform.LocalContext
+import com.codetrio.spatialflow.ui.theme.LocalAppBackdrop
+import com.codetrio.spatialflow.ui.theme.LocalAppHazeState
+import com.codetrio.spatialflow.ui.theme.observeKey
+import com.codetrio.spatialflow.ui.theme.rememberSpatialHazeStyle
+import com.codetrio.spatialflow.ui.theme.spatialHazeEffect
+import com.shashwat.liquidass.Backdrop
 
 // --- 1. Strategies Section ---
 
@@ -224,11 +248,20 @@ open class YouTubeQueue(
     }
 
     private suspend fun fetchNext(isInitial: Boolean): Queue.Status = withContext(Dispatchers.IO) {
-        val response = if (isInitial) {
-            InnerTubeClient.next(videoId = videoId, playlistId = playlistId, params = initialParams)
+        val rawResp = if (isInitial) {
+            InnerTubeBase.innerTube.next(
+                client = YouTubeClient.WEB_REMIX,
+                videoId = videoId,
+                playlistId = playlistId,
+                params = initialParams,
+            )
         } else {
-            InnerTubeClient.next(videoId = null, continuation = continuationToken)
+            InnerTubeBase.innerTube.next(
+                client = YouTubeClient.WEB_REMIX,
+                continuation = continuationToken,
+            )
         }
+        val response = JsonParser.parseString(rawResp.bodyAsText()).asJsonObject
 
         val songs = mutableListOf<SongItem>()
         
@@ -252,7 +285,7 @@ open class YouTubeQueue(
             val shortByline = renderer.path("shortBylineText.runs")?.asJsonArray
                 ?.joinToString("") { it.asJsonObject.path("text")?.asString ?: "" } ?: ""
             val lengthText = renderer.path("lengthText.runs.0.text")?.asString
-            val thumb = InnerTubeParser.getHighResThumbnailUrl(
+            val thumb = InnerTubePageMapper.highResThumbnail(
                 renderer.path("thumbnail.thumbnails")
                     ?.asJsonArray?.lastOrNull()?.asJsonObject?.path("url")?.asString
             )
@@ -267,8 +300,7 @@ open class YouTubeQueue(
             ))
         }
 
-        continuationToken = YouTubeMusic.extractContinuationToken(playlistPanel, playlistContents)
-            ?: playlistPanel?.path("continuations.0.nextRadioContinuationData.continuation")?.asString
+        continuationToken = playlistPanel?.path("continuations.0.nextRadioContinuationData.continuation")?.asString
             ?: playlistPanel?.path("continuations.0.nextContinuationData.continuation")?.asString
 
         val automixRenderer = findJsonObjectRecursively(response, "automixPreviewVideoRenderer")
@@ -279,7 +311,12 @@ open class YouTubeQueue(
             if (!autoPlaylistId.isNullOrEmpty()) {
                 android.util.Log.d("YouTubeQueue", "Found automixPreviewVideoRenderer! Recursively resolving automix playlistId=$autoPlaylistId, params=$autoParams")
                 try {
-                    val autoResponse = InnerTubeClient.next(videoId = null, playlistId = autoPlaylistId, params = autoParams)
+                    val autoRawResp = InnerTubeBase.innerTube.next(
+                        client = YouTubeClient.WEB_REMIX,
+                        playlistId = autoPlaylistId,
+                        params = autoParams,
+                    )
+                    val autoResponse = JsonParser.parseString(autoRawResp.bodyAsText()).asJsonObject
                     val autoPlaylistPanel = findJsonObjectRecursively(autoResponse, "playlistPanelRenderer")
                     val autoPlaylistContents = autoPlaylistPanel?.path("contents")?.asJsonArray
                     
@@ -290,7 +327,7 @@ open class YouTubeQueue(
                         val shortByline = renderer.path("shortBylineText.runs")?.asJsonArray
                             ?.joinToString("") { it.asJsonObject.path("text")?.asString ?: "" } ?: ""
                         val lengthText = renderer.path("lengthText.runs.0.text")?.asString
-                        val thumb = InnerTubeParser.getHighResThumbnailUrl(
+                        val thumb = InnerTubePageMapper.highResThumbnail(
                             renderer.path("thumbnail.thumbnails")
                                 ?.asJsonArray?.lastOrNull()?.asJsonObject?.path("url")?.asString
                         )
@@ -307,8 +344,7 @@ open class YouTubeQueue(
                         }
                     }
                     
-                    val autoContinuation = YouTubeMusic.extractContinuationToken(autoPlaylistPanel, autoPlaylistContents)
-                        ?: autoPlaylistPanel?.path("continuations.0.nextRadioContinuationData.continuation")?.asString
+                    val autoContinuation = autoPlaylistPanel?.path("continuations.0.nextRadioContinuationData.continuation")?.asString
                         ?: autoPlaylistPanel?.path("continuations.0.nextContinuationData.continuation")?.asString
                     if (autoContinuation != null) {
                         continuationToken = autoContinuation
@@ -426,7 +462,11 @@ data class QueueItemWrapper(
 
 // --- 3. UI Presentation Section ---
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
+@OptIn(
+    ExperimentalMaterial3ExpressiveApi::class,
+    ExperimentalMaterial3Api::class,
+    ExperimentalFoundationApi::class
+)
 @Composable
 fun SlidingQueueDrawer(
     isQueueExpanded: Boolean,
@@ -455,12 +495,13 @@ fun SlidingQueueDrawer(
     peekOffsetPx: Float = 0f,
     peekOffsetPxProvider: (() -> Float)? = null,
     onQueueInteractingChanged: (Boolean) -> Unit = {},
+    backdrop: Backdrop? = null,
+    hazeState: dev.chrisbanes.haze.HazeState? = null,
     modifier: Modifier = Modifier
 ) {
-    val configuration = LocalConfiguration.current
-    val screenHeight = configuration.screenHeightDp.dp
+    val windowInfo = LocalWindowInfo.current
     val density = LocalDensity.current
-    val screenHeightPx = with(density) { screenHeight.toPx() }
+    val screenHeightPx = windowInfo.containerSize.height.toFloat().coerceAtLeast(1f)
     // 25% of screen height = dismiss threshold
     val dismissThresholdPx = screenHeightPx * 0.25f
     val coroutineScope = rememberCoroutineScope()
@@ -469,9 +510,6 @@ fun SlidingQueueDrawer(
     val lazyListState = rememberLazyListState()
 
     val slidingAnimatable = remember { Animatable(screenHeightPx + 100f) }
-
-    // Expose current value as a State for graphicsLayer / derivedStateOf reads.
-    val dragOffsetPx = slidingAnimatable.value
 
     // Reset drag when queue closes so it never leaks.
     LaunchedEffect(isQueueExpanded) {
@@ -500,6 +538,11 @@ fun SlidingQueueDrawer(
             )
         }
         onQueueInteractingChanged(false)
+    }
+
+    // Real-time peek offset tracking during drag (before expansion)
+    val currentPeekOffset by remember(peekOffsetPxProvider, peekOffsetPx) {
+        derivedStateOf { peekOffsetPxProvider?.invoke() ?: peekOffsetPx }
     }
 
     // ── NestedScrollConnection: intercepts downward overscroll from LazyColumn ──────
@@ -571,14 +614,18 @@ fun SlidingQueueDrawer(
     }
 
     // ── Sliding fraction: 0 = fully open, 1 = fully dismissed ────────────────────
-    val closeFraction by derivedStateOf {
-        (slidingAnimatable.value / screenHeightPx).coerceIn(0f, 1f)
+    val closeFraction by remember(screenHeightPx) {
+        derivedStateOf {
+            (slidingAnimatable.value / screenHeightPx).coerceIn(0f, 1f)
+        }
     }
     // Opening peek: how much the queue should rise from the bottom while the user
     // is swiping up before releasing (driven by FullPlayer's peekOffsetPx).
-    val openFraction by derivedStateOf {
-        val peek = peekOffsetPxProvider?.invoke() ?: peekOffsetPx
-        (peek / screenHeightPx).coerceIn(0f, 0.6f)
+    val openFraction by remember(screenHeightPx) {
+        derivedStateOf {
+            val peek = currentPeekOffset
+            (peek / screenHeightPx).coerceIn(0f, 0.6f)
+        }
     }
 
     val queueBgColor = remember(playerBackgroundColor, isDark) {
@@ -623,41 +670,124 @@ fun SlidingQueueDrawer(
     val queueTrayInactiveContentColor = if (isDark) Color.White.copy(alpha = 0.8f) else Color.Black.copy(alpha = 0.8f)
     val queueTrayActiveContentColor = if (isDark) Color.Black else Color.White
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .fillMaxHeight()
-            // ── Sliding fraction visual effect ────────────────────────────────────
-            // Scale during close-drag. Transform origin at top so the sheet
-            // appears to "fall" away from the top edge.
-            .graphicsLayer {
-                val scale = 1f - closeFraction * 0.04f
-                scaleX = scale
-                scaleY = scale
-                val peek = peekOffsetPxProvider?.invoke() ?: peekOffsetPx
-                alpha = if (!isQueueExpanded && peek == 0f) 0f else 1f
-                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
+    val context = LocalContext.current
+    val appBackdrop = LocalAppBackdrop.current
+    val effectiveBackdrop = backdrop ?: appBackdrop
+    val appHazeState = LocalAppHazeState.current
+    val effectiveHazeState = hazeState ?: appHazeState
+    val prefs = remember(context) { context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
+    val isBlurEnabled by prefs.observeKey("navigation_blur", true)
+    val miniPlayerTheme by prefs.observeKey("mini_player_theme", "blur")
+
+    // Realtime HAZE Blur for Queue Sheet:
+    // If blur is enabled and theme is not solid/static, apply real-time frosted blur (HAZE)
+    // with NO liquid glass distortion (no lens refraction, no chromatic aberration).
+    // If Solid mode is selected, use solid opaque background.
+    val isBlurActive = isBlurEnabled && miniPlayerTheme != "solid" && miniPlayerTheme != "static"
+
+    val queueCornerRadius by remember(isQueueExpanded) {
+        derivedStateOf {
+            if (!isQueueExpanded) {
+                28.dp
+            } else {
+                val dragDown = slidingAnimatable.value
+                if (dragDown <= 2f) 0.dp
+                else (28f * (dragDown / 220f).coerceIn(0f, 1f)).dp
             }
-            // Combined offset: animated position + live close drag
-            .offset {
-                val peek = peekOffsetPxProvider?.invoke() ?: peekOffsetPx
-                val isFullyClosed = !isQueueExpanded && peek == 0f && (slidingAnimatable.value >= screenHeightPx - 5f || !slidingAnimatable.isRunning)
-                val currentY = if (isFullyClosed) {
-                    100000f
-                } else if (isQueueExpanded) {
-                    slidingAnimatable.value
-                } else {
-                    screenHeightPx - peek
-                }
-                androidx.compose.ui.unit.IntOffset(
-                    x = 0,
-                    y = currentY.toInt().coerceAtLeast(0)
-                )
-            },
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = 0.dp, bottomEnd = 0.dp),
-        color = queueBgColor,
-        shadowElevation = 16.dp
+        }
+    }
+
+    val queueCornerShape = remember(queueCornerRadius) {
+        if (queueCornerRadius <= 0.5.dp) {
+            RectangleShape
+        } else {
+            RoundedCornerShape(topStart = queueCornerRadius, topEnd = queueCornerRadius, bottomStart = 0.dp, bottomEnd = 0.dp)
+        }
+    }
+
+    val blurRadiusPx = with(density) { 36.dp.toPx() }
+
+    val surfaceContainerColor = remember(isBlurActive, isDark, queueBgColor) {
+        if (isBlurActive) {
+            if (isDark) {
+                Color(0xFF100F14).copy(alpha = 0.78f)
+            } else {
+                Color(0xFFF7F7FA).copy(alpha = 0.85f)
+            }
+        } else {
+            queueBgColor
+        }
+    }
+
+    val hazeBlurModifier = if (isBlurActive && effectiveHazeState != null) {
+        val spatialHazeStyle = rememberSpatialHazeStyle(
+            backgroundColor = surfaceContainerColor,
+            blurRadius = 36.dp,
+            tint = surfaceContainerColor
+        )
+        Modifier
+            .clip(queueCornerShape)
+            .spatialHazeEffect(
+                state = effectiveHazeState,
+                style = spatialHazeStyle,
+                shape = queueCornerShape,
+                enabled = true
+            )
+    } else {
+        Modifier
+    }
+
+    val queueSurfaceModifier = modifier
+        .fillMaxWidth()
+        .fillMaxHeight()
+        // ── Sliding visual effect: clean vertical translation with NO horizontal shrinkage ──
+        .graphicsLayer {
+            val peek = currentPeekOffset
+            alpha = if (!isQueueExpanded && peek == 0f) 0f else 1f
+        }
+        // Combined offset: animated position + live close drag
+        .offset {
+            val peek = currentPeekOffset
+            val isFullyClosed = !isQueueExpanded && peek == 0f && (slidingAnimatable.value >= screenHeightPx - 5f || !slidingAnimatable.isRunning)
+            val currentY = if (isFullyClosed) {
+                100000f
+            } else if (isQueueExpanded) {
+                slidingAnimatable.value
+            } else {
+                screenHeightPx - peek
+            }
+            androidx.compose.ui.unit.IntOffset(
+                x = 0,
+                y = currentY.toInt().coerceAtLeast(0)
+            )
+        }
+        .then(hazeBlurModifier)
+
+    Box(
+        modifier = queueSurfaceModifier
+            .clip(queueCornerShape)
+            .background(
+                color = surfaceContainerColor,
+                shape = queueCornerShape
+            )
     ) {
+        // Frosted specular top highlight for Apple Music depth
+        if (isBlurActive) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(360.dp)
+                    .background(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                (if (isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.30f)),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -754,7 +884,8 @@ fun SlidingQueueDrawer(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
+                    .stableStatusBarsPadding()
+                    .imePadding()
             ) {
                 // ── Draggable header area: handle pill + title row + subtitle/controls ──────
                 // These are siblings of the LazyColumn, so NestedScrollConnection never
@@ -837,12 +968,14 @@ fun SlidingQueueDrawer(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "Playing from",
+                                    fontFamily = GoogleSansFlexLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = (if (isDark) Color.White else Color.Black).copy(alpha = 0.5f),
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
                                     text = queueTitle ?: songList.getOrNull(currentSongIndex)?.artist?.let { "$it Mix" } ?: "Playback Queue",
+                                    fontFamily = GoogleSansFlexExpressive,
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontWeight = FontWeight.Bold,
                                         letterSpacing = (-0.3).sp
@@ -854,6 +987,7 @@ fun SlidingQueueDrawer(
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = queueSummaryText,
+                                    fontFamily = GoogleSansFlexBody,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = (if (isDark) Color.White else Color.Black).copy(alpha = 0.55f),
                                     fontWeight = FontWeight.Medium
@@ -864,6 +998,53 @@ fun SlidingQueueDrawer(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                val searchInteractionSource = remember { MutableInteractionSource() }
+                                val searchIsPressed by searchInteractionSource.collectIsPressedAsState()
+                                val searchScale by animateFloatAsState(
+                                    targetValue = if (searchIsPressed) 0.90f else 1f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMedium
+                                    ),
+                                    label = "searchScale"
+                                )
+
+                                Surface(
+                                    onClick = {
+                                        isSearchExpanded = !isSearchExpanded
+                                        if (!isSearchExpanded) {
+                                            searchQuery = ""
+                                        }
+                                    },
+                                    interactionSource = searchInteractionSource,
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = if (isSearchExpanded || searchQuery.isNotEmpty()) {
+                                        dynamicAccentColor.copy(alpha = 0.15f)
+                                    } else {
+                                        (if (isDark) Color.White else Color.Black).copy(alpha = 0.1f)
+                                    },
+                                    modifier = Modifier.graphicsLayer {
+                                        scaleX = searchScale
+                                        scaleY = searchScale
+                                    }
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Search,
+                                            contentDescription = "Search Queue",
+                                            tint = if (isSearchExpanded || searchQuery.isNotEmpty()) {
+                                                dynamicAccentColor
+                                            } else {
+                                                if (isDark) Color.White else Color.Black
+                                            },
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+
                                 if (onSaveQueueClick != null) {
                                     val saveInteractionSource = remember { MutableInteractionSource() }
                                     val saveIsPressed by saveInteractionSource.collectIsPressedAsState()
@@ -891,7 +1072,7 @@ fun SlidingQueueDrawer(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.PlaylistAdd,
+                                                imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                                                 contentDescription = "Save Queue to Playlist",
                                                 tint = if (isDark) Color.White else Color.Black,
                                                 modifier = Modifier.size(20.dp)
@@ -899,6 +1080,7 @@ fun SlidingQueueDrawer(
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
                                                 text = "Save",
+                                                fontFamily = GoogleSansFlexLabel,
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.Bold,
                                                 color = if (isDark) Color.White else Color.Black
@@ -956,6 +1138,7 @@ fun SlidingQueueDrawer(
                                                     text = {
                                                         Text(
                                                             "Clear Up Next",
+                                                            fontFamily = GoogleSansFlexBody,
                                                             fontWeight = FontWeight.Medium,
                                                             color = if (isDark) Color.White else Color.Black
                                                         )
@@ -978,6 +1161,7 @@ fun SlidingQueueDrawer(
                                                     text = {
                                                         Text(
                                                             "Clear All Except Current",
+                                                            fontFamily = GoogleSansFlexBody,
                                                             fontWeight = FontWeight.Medium,
                                                             color = MaterialTheme.colorScheme.error
                                                         )
@@ -1001,14 +1185,65 @@ fun SlidingQueueDrawer(
                             }
                         }
 
-                        // Divider below Song Title / Mix Title
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 4.dp)
-                                .height(1.dp)
-                                .background((if (isDark) Color.White else Color.Black).copy(alpha = 0.08f))
-                        )
+                        // Search Input Bar (Animated)
+                        AnimatedVisibility(
+                            visible = isSearchExpanded,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = {
+                                    Text(
+                                        "Filter queue songs...",
+                                        fontFamily = GoogleSansFlexBody,
+                                        fontSize = 14.sp,
+                                        color = (if (isDark) Color.White else Color.Black).copy(alpha = 0.45f)
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        tint = (if (isDark) Color.White else Color.Black).copy(alpha = 0.5f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = { searchQuery = "" },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Clear,
+                                                contentDescription = "Clear search",
+                                                tint = (if (isDark) Color.White else Color.Black).copy(alpha = 0.6f),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    fontFamily = GoogleSansFlexBody,
+                                    color = if (isDark) Color.White else Color.Black,
+                                    fontSize = 14.sp
+                                ),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = (if (isDark) Color.White else Color.Black).copy(alpha = 0.06f),
+                                    unfocusedContainerColor = (if (isDark) Color.White else Color.Black).copy(alpha = 0.04f),
+                                    focusedBorderColor = Color.Transparent,
+                                    unfocusedBorderColor = Color.Transparent,
+                                    cursorColor = dynamicAccentColor
+                                ),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 4.dp)
+                            )
+                        }
 
                         // Autoplay Row (Bigger text + PlayArrow filled icon on thumb when checked)
                         Row(
@@ -1021,12 +1256,14 @@ fun SlidingQueueDrawer(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "Autoplay",
+                                    fontFamily = GoogleSansFlexTitle,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = if (isDark) Color.White else Color.Black
                                 )
                                 Text(
                                     text = "Add similar content for endless listening",
+                                    fontFamily = GoogleSansFlexBody,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = (if (isDark) Color.White else Color.Black).copy(alpha = 0.5f)
                                 )
@@ -1034,27 +1271,18 @@ fun SlidingQueueDrawer(
                             Switch(
                                 checked = isAutoplayEnabled,
                                 onCheckedChange = onAutoplayToggle,
-                                thumbContent = {
-                                    if (isAutoplayEnabled) {
+                                thumbContent = if (isAutoplayEnabled) {
+                                    {
                                         Icon(
                                             imageVector = Icons.Rounded.PlayArrow,
                                             contentDescription = null,
                                             modifier = Modifier.size(SwitchDefaults.IconSize)
                                         )
-                                    } else null
-                                },
+                                    }
+                                } else null,
                                 modifier = Modifier.scale(0.85f)
                             )
                         }
-
-                        // Divider below Autoplay Row (Full Width)
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
-                                .height(1.dp)
-                                .background((if (isDark) Color.White else Color.Black).copy(alpha = 0.08f))
-                        )
 
                         Spacer(modifier = Modifier.height(4.dp))
 
@@ -1071,6 +1299,27 @@ fun SlidingQueueDrawer(
                             ),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            if (searchQuery.isNotEmpty() && filteredQueueItems.isEmpty()) {
+                                item(
+                                    key = "empty_queue_search",
+                                    contentType = "empty-search"
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 40.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "No songs found for \"$searchQuery\"",
+                                            fontFamily = GoogleSansFlexBody,
+                                            fontSize = 14.sp,
+                                            color = (if (isDark) Color.White else Color.Black).copy(alpha = 0.5f)
+                                        )
+                                    }
+                                }
+                            }
+
                             val currentSongId = songList.getOrNull(currentSongIndex)?.id
                             itemsIndexed(
                                 items = filteredQueueItems,
@@ -1081,20 +1330,22 @@ fun SlidingQueueDrawer(
                                 val isPlaying = (song.id == currentSongId)
 
                                 if (searchQuery.isNotEmpty()) {
-                                    val originalIndex = songList.indexOfFirst { it.id == song.id }
                                     RebuiltQueueListItem(
                                         song = song,
                                         isPlaying = isPlaying,
                                         isDark = isDark,
                                         dynamicAccentColor = dynamicAccentColor,
                                         onClick = {
-                                            if (originalIndex != -1) {
-                                                onPlaySongAtIndex(originalIndex)
+                                            val currentIndexInList = localQueueItems.indexOfFirst { it.key == item.key }
+                                            if (currentIndexInList != -1) {
+                                                onPlaySongAtIndex(currentIndexInList)
                                             }
                                         },
                                         onRemoveClick = {
-                                            if (originalIndex != -1) {
-                                                onRemoveSongAtIndex(originalIndex)
+                                            val currentIndexInList = localQueueItems.indexOfFirst { it.key == item.key }
+                                            if (currentIndexInList != -1) {
+                                                localQueueItems = localQueueItems.toMutableList().apply { removeAt(currentIndexInList) }
+                                                onRemoveSongAtIndex(currentIndexInList)
                                             }
                                         },
                                         dragHandle = {}
@@ -1127,6 +1378,7 @@ fun SlidingQueueDrawer(
                                             onRemoveClick = {
                                                 val currentIndexInList = localQueueItems.indexOfFirst { it.key == item.key }
                                                 if (currentIndexInList != -1) {
+                                                    localQueueItems = localQueueItems.toMutableList().apply { removeAt(currentIndexInList) }
                                                     onRemoveSongAtIndex(currentIndexInList)
                                                 }
                                             },
@@ -1371,6 +1623,7 @@ private fun formatQueueSummaryText(songList: List<SongItem>, currentSongIndex: I
     return "$totalSongs songs • $durationText"
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RebuiltQueueListItem(
     song: SongItem,
@@ -1388,180 +1641,221 @@ private fun RebuiltQueueListItem(
         Color.Transparent
     }
 
-    Surface(
-        onClick = onClick,
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp)),
-        color = itemBgColor,
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Thumbnail container
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(8.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                com.codetrio.spatialflow.ui.explore.SpatialImage(
-                    model = song,
-                    contentDescription = null,
-                    size = com.codetrio.spatialflow.ui.explore.ImageSemanticSize.ThumbnailSmall,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+    @Suppress("DEPRECATION")
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.EndToStart) {
+                onRemoveClick?.invoke()
+                true
+            } else {
+                false
+            }
+        },
+        positionalThreshold = { totalDistance -> totalDistance * 0.28f }
+    )
 
-                if (isPlaying) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.55f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val transition = rememberInfiniteTransition(label = "equalizer")
-                        val line1Scale by transition.animateFloat(
-                            initialValue = 0.2f,
-                            targetValue = 0.8f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(durationMillis = 480, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-                                repeatMode = RepeatMode.Reverse
-                            ),
-                            label = "line1"
-                        )
-                        val line2Scale by transition.animateFloat(
-                            initialValue = 0.3f,
-                            targetValue = 0.95f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(durationMillis = 400, easing = androidx.compose.animation.core.LinearOutSlowInEasing),
-                                repeatMode = RepeatMode.Reverse
-                            ),
-                            label = "line2"
-                        )
-                        val line3Scale by transition.animateFloat(
-                            initialValue = 0.1f,
-                            targetValue = 0.75f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(durationMillis = 550, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-                                repeatMode = RepeatMode.Reverse
-                            ),
-                            label = "line3"
-                        )
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = onRemoveClick != null,
+        modifier = modifier.clip(RoundedCornerShape(12.dp)),
+        backgroundContent = {
+            val direction = dismissState.dismissDirection
+            if (direction == SwipeToDismissBoxValue.EndToStart) {
+                val isArmed = dismissState.progress >= 0.28f
+                val haptic = LocalHapticFeedback.current
+                var hasVibrated by remember { mutableStateOf(false) }
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-                            verticalAlignment = Alignment.Bottom,
-                            modifier = Modifier
-                                .height(16.dp)
-                                .align(Alignment.Center)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(3.5.dp)
-                                    .height(16.dp)
-                                    .graphicsLayer {
-                                        scaleY = line1Scale
-                                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
-                                    }
-                                    .background(dynamicAccentColor, RoundedCornerShape(2.dp))
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(3.5.dp)
-                                    .height(16.dp)
-                                    .graphicsLayer {
-                                        scaleY = line2Scale
-                                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
-                                    }
-                                    .background(dynamicAccentColor, RoundedCornerShape(2.dp))
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(3.5.dp)
-                                    .height(16.dp)
-                                    .graphicsLayer {
-                                        scaleY = line3Scale
-                                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
-                                    }
-                                    .background(dynamicAccentColor, RoundedCornerShape(2.dp))
-                            )
-                        }
+                LaunchedEffect(isArmed) {
+                    if (isArmed && !hasVibrated) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        hasVibrated = true
+                    } else if (!isArmed) {
+                        hasVibrated = false
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 8.dp)
-            ) {
-                Text(
-                    text = song.title,
-                    fontWeight = if (isPlaying) FontWeight.Bold else FontWeight.Medium,
-                    fontSize = 15.sp,
-                    color = if (isPlaying) dynamicAccentColor else (if (isDark) Color.White else Color.Black),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                val iconScale by animateFloatAsState(
+                    targetValue = if (isArmed) 1.2f else 1.0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    ),
+                    label = "deleteIconScale"
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                        .padding(end = 20.dp),
+                    contentAlignment = Alignment.CenterEnd
                 ) {
-                    if (song.isExplicit == true) {
-                        Surface(
-                            shape = RoundedCornerShape(2.dp),
-                            color = (if (isDark) Color.White else Color.Black).copy(alpha = 0.12f),
-                            modifier = Modifier.padding(end = 4.dp)
-                        ) {
-                            Text(
-                                text = "E",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = (if (isDark) Color.White else Color.Black).copy(alpha = 0.7f),
-                                modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
-
-                    val formattedDuration = remember(song.duration) { formatQueueDurationMs(song.duration) }
-                    val subtitleText = remember(song.artist, formattedDuration) {
-                        if (formattedDuration.isNotEmpty()) "${song.artist} • $formattedDuration" else song.artist
-                    }
-
-                    Text(
-                        text = subtitleText,
-                        fontSize = 13.sp,
-                        color = (if (isDark) Color.White else Color.Black).copy(alpha = 0.55f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    Icon(
+                        imageVector = Icons.Rounded.Delete,
+                        contentDescription = "Remove from Queue",
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .graphicsLayer {
+                                scaleX = iconScale
+                                scaleY = iconScale
+                            }
                     )
                 }
             }
-
+        }
+    ) {
+        Surface(
+            onClick = onClick,
+            modifier = Modifier.fillMaxWidth(),
+            color = itemBgColor,
+            shape = RoundedCornerShape(12.dp)
+        ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (onRemoveClick != null) {
-                    IconButton(
-                        onClick = onRemoveClick,
-                        modifier = Modifier.size(36.dp)
+                // Thumbnail container
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    com.codetrio.spatialflow.ui.explore.SpatialImage(
+                        model = song,
+                        contentDescription = null,
+                        size = com.codetrio.spatialflow.ui.explore.ImageSemanticSize.ThumbnailSmall,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    if (isPlaying) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.55f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val transition = rememberInfiniteTransition(label = "equalizer")
+                            val line1Scale by transition.animateFloat(
+                                initialValue = 0.2f,
+                                targetValue = 0.85f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 480, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "line1"
+                            )
+                            val line2Scale by transition.animateFloat(
+                                initialValue = 0.35f,
+                                targetValue = 0.95f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 380, easing = androidx.compose.animation.core.LinearOutSlowInEasing),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "line2"
+                            )
+                            val line3Scale by transition.animateFloat(
+                                initialValue = 0.15f,
+                                targetValue = 0.75f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 540, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "line3"
+                            )
+                            val line4Scale by transition.animateFloat(
+                                initialValue = 0.25f,
+                                targetValue = 0.90f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 420, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "line4"
+                            )
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.Bottom,
+                                modifier = Modifier
+                                    .height(16.dp)
+                                    .align(Alignment.Center)
+                            ) {
+                                listOf(line1Scale, line2Scale, line3Scale, line4Scale).forEach { scale ->
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(16.dp)
+                                            .graphicsLayer {
+                                                scaleY = scale
+                                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+                                            }
+                                            .background(dynamicAccentColor, RoundedCornerShape(2.dp))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                ) {
+                    Text(
+                        text = song.title,
+                        fontFamily = GoogleSansFlexTitle,
+                        fontWeight = if (isPlaying) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 15.sp,
+                        color = if (isPlaying) dynamicAccentColor else (if (isDark) Color.White else Color.Black),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Clear,
-                            contentDescription = "Remove from Queue",
-                            tint = (if (isDark) Color.White else Color.Black).copy(alpha = 0.4f),
-                            modifier = Modifier.size(18.dp)
+                        if (song.isExplicit == true) {
+                            Surface(
+                                shape = RoundedCornerShape(3.dp),
+                                color = (if (isDark) Color.White else Color.Black).copy(alpha = 0.12f),
+                                modifier = Modifier.padding(end = 4.dp)
+                            ) {
+                                Text(
+                                    text = "E",
+                                    fontFamily = GoogleSansFlexLabel,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = (if (isDark) Color.White else Color.Black).copy(alpha = 0.7f),
+                                    modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+
+                        val formattedDuration = remember(song.duration) { formatQueueDurationMs(song.duration) }
+                        val subtitleText = remember(song.artist, formattedDuration) {
+                            if (formattedDuration.isNotEmpty()) "${song.artist} • $formattedDuration" else song.artist
+                        }
+
+                        Text(
+                            text = subtitleText,
+                            fontFamily = GoogleSansFlexBody,
+                            fontSize = 13.sp,
+                            color = (if (isDark) Color.White else Color.Black).copy(alpha = 0.55f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+
                 dragHandle()
             }
         }

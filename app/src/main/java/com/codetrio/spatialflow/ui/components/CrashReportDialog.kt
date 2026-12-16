@@ -1,11 +1,14 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.components
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
+import com.codetrio.spatialflow.ui.SnackbarController
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -154,12 +157,16 @@ fun CrashReportBottomSheet(
 
     val parsed = remember(crashLog) { parseCrashLog(crashLog) }
 
-    val copyCrashLog: () -> Unit = {
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip = ClipData.newPlainText("SpatialFlow Crash Log", crashLog)
-        clipboard.setPrimaryClip(clip)
-        Toast.makeText(context, "Crash log copied to clipboard", Toast.LENGTH_SHORT).show()
+    val copyCrashLog: () -> Unit = remember(crashLog, context, haptic) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            if (clipboard != null) {
+                val clip = ClipData.newPlainText("SpatialFlow Crash Log", crashLog)
+                clipboard.setPrimaryClip(clip)
+                SnackbarController.showMessage("Crash log copied to clipboard")
+            }
+        }
     }
 
     ModalBottomSheet(
@@ -305,11 +312,13 @@ fun CrashReportBottomSheet(
                         }
                     },
                     supportingContent = {
-                        val envItems = listOfNotNull(
-                            parsed.device?.let { "Device: $it" },
-                            parsed.osVersion?.let { "OS: $it" },
-                            parsed.appVersion?.let { "App: v$it" }
-                        )
+                        val envItems = remember(parsed) {
+                            listOfNotNull(
+                                parsed.device?.let { "Device: $it" },
+                                parsed.osVersion?.let { "OS: $it" },
+                                parsed.appVersion?.let { "App: v$it" }
+                            )
+                        }
                         if (envItems.isNotEmpty()) {
                             Row(
                                 modifier = Modifier
@@ -496,14 +505,14 @@ fun CrashReportBottomSheet(
                             }
                             context.startActivity(intent)
                         } catch (e: Exception) {
-                            Toast.makeText(context, "Could not open browser to submit issue", Toast.LENGTH_SHORT).show()
+                            SnackbarController.showMessage("Could not open browser to submit issue")
                         }
                         onReport()
                     },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp),
-                    shape = RoundedCornerShape(githubCorner),
+                    shapes = ExpressiveButtonTokens.shapes(),
                     interactionSource = githubInteraction,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -573,7 +582,7 @@ fun CrashReportBottomSheet(
                                         .weight(1f)
                                         .height(48.dp)
                                 },
-                                shape = RoundedCornerShape(telegramCorner),
+                                shapes = ExpressiveButtonTokens.shapes(),
                                 interactionSource = telegramInteraction,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                             ) {
@@ -621,7 +630,7 @@ fun CrashReportBottomSheet(
                                         .weight(1f)
                                         .height(48.dp)
                                 },
-                                shape = RoundedCornerShape(copyCorner),
+                                shapes = ExpressiveButtonTokens.shapes(),
                                 interactionSource = copyInteraction,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                             ) {
@@ -665,7 +674,7 @@ fun CrashReportBottomSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),
-                    shape = RoundedCornerShape(dismissCorner),
+                    shapes = ExpressiveButtonTokens.shapes(),
                     interactionSource = dismissInteraction,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
                 ) {

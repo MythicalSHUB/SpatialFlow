@@ -35,7 +35,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -222,7 +221,7 @@ fun SegmentedRow(
                         Modifier
                     }
                 )
-                .alpha(if (enabled) 1f else 0.5f)
+                .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
                 .padding(horizontal = contentPadding, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {

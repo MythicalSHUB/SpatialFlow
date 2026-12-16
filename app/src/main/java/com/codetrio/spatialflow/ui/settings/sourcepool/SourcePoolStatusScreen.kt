@@ -5,11 +5,23 @@
 
 package com.codetrio.spatialflow.ui.settings.sourcepool
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -57,12 +69,13 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -70,6 +83,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,9 +91,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -107,6 +121,7 @@ fun SourcePoolStatusScreen(
     viewModel: SourcePoolViewModel
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val isQuotaExceeded by viewModel.isQuotaExceeded.collectAsStateWithLifecycle()
     val isRefreshing = (uiState as? SourcePoolUiState.Success)?.isRefreshing == true
 
     Scaffold(
@@ -139,13 +154,13 @@ fun SourcePoolStatusScreen(
                                 fontSize = 24.sp
                             )
                         )
-                        PulsingOperationalDot()
                     }
                 },
                 navigationIcon = {
                     IconButton(
                         onClick = { navController.popBackStack() },
-                        modifier = Modifier.size(52.dp)
+                        modifier = Modifier.size(52.dp),
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -155,26 +170,35 @@ fun SourcePoolStatusScreen(
                     }
                 },
                 actions = {
-                    val rotateTransition = rememberInfiniteTransition(label = "rotate_refresh")
-                    val angle by rotateTransition.animateFloat(
-                        initialValue = 0f,
-                        targetValue = 360f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(900, easing = FastOutSlowInEasing),
-                            repeatMode = RepeatMode.Restart
-                        ),
-                        label = "spin"
-                    )
+                    val rotationAngleState: State<Float>? = if (isRefreshing) {
+                        val rotateTransition = rememberInfiniteTransition(label = "rotate_refresh")
+                        rotateTransition.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 360f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(900, easing = FastOutSlowInEasing),
+                                repeatMode = RepeatMode.Restart
+                            ),
+                            label = "spin"
+                        )
+                    } else {
+                        null
+                    }
 
                     IconButton(
                         onClick = { viewModel.refresh() },
                         enabled = !isRefreshing,
-                        modifier = Modifier.size(52.dp)
+                        modifier = Modifier.size(52.dp),
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = "Refresh source pool status",
-                            modifier = (if (isRefreshing) Modifier.rotate(angle) else Modifier).size(26.dp)
+                            modifier = Modifier
+                                .size(26.dp)
+                                .graphicsLayer {
+                                    rotationZ = rotationAngleState?.value ?: 0f
+                                }
                         )
                     }
                 },
@@ -188,115 +212,60 @@ fun SourcePoolStatusScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.7f),
-                            MaterialTheme.colorScheme.surface
-                        )
-                    )
-                )
+                .background(MaterialTheme.colorScheme.surface)
                 .padding(innerPadding)
         ) {
-            when (val state = uiState) {
-                is SourcePoolUiState.Loading -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(24.dp)
-                        ) {
-                            LoadingIndicator(
-                                modifier = Modifier.size(64.dp),
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "Checking source status…",
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontFamily = GoogleSansFlexTitle,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 20.sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Connecting to edge gateway",
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = GoogleSansFlexBody,
-                                        fontSize = 14.sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-
-                is SourcePoolUiState.Error -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(28.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(20.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ErrorOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(64.dp)
-                            )
-                            Text(
-                                text = "Connection Failed",
-                                style = MaterialTheme.typography.headlineSmall.copy(
-                                    fontFamily = GoogleSansFlexTitle,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 22.sp
-                                )
-                            )
-                            Text(
-                                text = state.message,
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontFamily = GoogleSansFlexBody,
-                                    fontSize = 15.sp
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                            FilledTonalButton(
-                                onClick = { viewModel.refresh() },
-                                modifier = Modifier.defaultMinSize(minHeight = 52.dp)
-                            ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = "Retry",
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontFamily = GoogleSansFlexUI,
-                                        fontSize = 16.sp
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-
-                is SourcePoolUiState.Success -> {
-                    CompactDashboardContent(
-                        state = state,
-                        isRefreshing = isRefreshing,
-                        onDisconnectKey = { viewModel.disconnectKey() },
-                        onSaveKey = { viewModel.saveApiKey(it) }
+            AnimatedContent(
+                targetState = uiState,
+                transitionSpec = {
+                    (fadeIn(animationSpec = tween(400, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f))) +
+                     slideInVertically(animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)) { it / 10 })
+                    .togetherWith(
+                        fadeOut(animationSpec = tween(220, easing = FastOutLinearInEasing)) +
+                        slideOutVertically(animationSpec = spring(stiffness = Spring.StiffnessMedium)) { -it / 16 }
                     )
+                },
+                label = "source_pool_state_transition",
+                modifier = Modifier.fillMaxSize()
+            ) { targetState ->
+                when (targetState) {
+                    is SourcePoolUiState.Loading -> {
+                        SourcePoolSkeletonDashboard()
+                    }
+
+                    is SourcePoolUiState.Error -> {
+                        val fallbackSummary = SourcePoolSummary(
+                            totalEntries = 0,
+                            totalAlive = 0,
+                            totalPremium = 0,
+                            totalDead = 0,
+                            totalPending = 0,
+                            averageUptimePct = null,
+                            overallHealth = HealthVerdict.DEGRADED,
+                            lastGeneratedAt = null
+                        )
+                        CompactDashboardContent(
+                            state = SourcePoolUiState.Success(
+                                summary = fallbackSummary,
+                                categories = emptyList(),
+                                isKeyConfigured = false,
+                                isRefreshing = false,
+                                errorMessage = targetState.message
+                            ),
+                            isRefreshing = isRefreshing,
+                            isQuotaExceeded = isQuotaExceeded,
+                            onRetry = { viewModel.refresh() }
+                        )
+                    }
+
+                    is SourcePoolUiState.Success -> {
+                        CompactDashboardContent(
+                            state = targetState,
+                            isRefreshing = isRefreshing,
+                            isQuotaExceeded = isQuotaExceeded,
+                            onRetry = { viewModel.refresh() }
+                        )
+                    }
                 }
             }
 
@@ -319,345 +288,245 @@ fun SourcePoolStatusScreen(
 }
 
 @Composable
+private fun QuotaExceededBanner(modifier: Modifier = Modifier) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.error.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "Daily Lossless Quota Exceeded",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = GoogleSansFlexTitle,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Daily limit reached • Refills tomorrow. Standard high quality streaming continues seamlessly.",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = GoogleSansFlexBody,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GatewayErrorBanner(
+    message: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.error.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "Gateway Rate Limited",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = GoogleSansFlexTitle,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (message.contains("429")) {
+                        "Cloudflare free daily limit hit (Error 1027). Reconnecting via upstream fallback."
+                    } else {
+                        message
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = GoogleSansFlexBody,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            FilledTonalButton(
+                onClick = onRetry,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                shapes = ExpressiveButtonTokens.shapes()
+            ) {
+                Text(
+                    text = "Retry",
+                    fontFamily = GoogleSansFlexUI,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun CompactDashboardContent(
     state: SourcePoolUiState.Success,
     isRefreshing: Boolean,
-    onDisconnectKey: () -> Unit,
-    onSaveKey: (String) -> Unit
+    isQuotaExceeded: Boolean,
+    onRetry: () -> Unit = {}
 ) {
-    var showKeyDialog by remember { mutableStateOf(false) }
-
-    if (showKeyDialog) {
-        var enteredKey by remember { mutableStateOf("") }
-
-        AlertDialog(
-            onDismissRequest = { showKeyDialog = false },
-            title = {
-                Text(
-                    text = "SourcePool Access Token",
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontFamily = GoogleSansFlexTitle,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp
-                    )
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Enter your personal token. It will be securely stored using device hardware Keystore (AES-256 GCM).",
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontFamily = GoogleSansFlexBody,
-                            fontSize = 14.sp
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = enteredKey,
-                        onValueChange = { enteredKey = it },
-                        label = { Text("API Token", fontFamily = GoogleSansFlexLabel) },
-                        placeholder = { Text("atp_...", fontFamily = GoogleSansFlexBody) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        visualTransformation = PasswordVisualTransformation()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onSaveKey(enteredKey.trim())
-                        showKeyDialog = false
-                    },
-                    enabled = enteredKey.trim().isNotEmpty(),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Text("Save", fontFamily = GoogleSansFlexUI, fontSize = 15.sp)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showKeyDialog = false },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Text("Cancel", fontFamily = GoogleSansFlexUI, fontSize = 15.sp)
-                }
-            }
-        )
-    }
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 12.dp, bottom = 48.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        item(key = "compact_hero") {
-            CompactHeroBanner(
-                summary = state.summary,
-                isRefreshing = isRefreshing,
-                modifier = Modifier.padding(horizontal = 18.dp)
-            )
-        }
-
-        item(key = "group_mode") {
-            SegmentedGroup(title = "Mode & Access") {
-                if (state.isKeyConfigured) {
-                    item {
-                        SegmentedRow(
-                            minHeight = 72.dp,
-                            leadingIcon = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Color(0xFF2E7D32).copy(alpha = 0.14f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        painter = painterResource(id = R.drawable.ic_token),
-                                        contentDescription = null,
-                                        tint = Color(0xFF2E7D32),
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                            },
-                            title = {
-                                Text(
-                                    text = "Personal Token Active",
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontFamily = GoogleSansFlexTitle,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 17.sp
-                                    )
-                                )
-                            },
-                            subtitle = {
-                                Text(
-                                    text = "Hardware Keystore secured",
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = GoogleSansFlexBody,
-                                        fontSize = 14.sp
-                                    )
-                                )
-                            },
-                            trailingContent = {
-                                TextButton(
-                                    onClick = onDisconnectKey,
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Text(
-                                        text = "Disconnect",
-                                        color = MaterialTheme.colorScheme.error,
-                                        fontFamily = GoogleSansFlexUI,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                        )
-                    }
-                    item {
-                        SegmentedRow(
-                            minHeight = 72.dp,
-                            leadingIcon = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        painter = painterResource(id = R.drawable.ic_token),
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                            },
-                            title = {
-                                Text(
-                                    text = "Update Token",
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontFamily = GoogleSansFlexTitle,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 17.sp
-                                    )
-                                )
-                            },
-                            subtitle = {
-                                Text(
-                                    text = "Replace stored personal token",
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = GoogleSansFlexBody,
-                                        fontSize = 14.sp
-                                    )
-                                )
-                            },
-                            trailingContent = {
-                                TonalPill(
-                                    text = "Change",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    icon = Icons.Rounded.Refresh
-                                )
-                            },
-                            onClick = { showKeyDialog = true }
-                        )
-                    }
-                } else {
-                    if (SourcePoolClient.isCommunityGatewayConfigured) {
-                        item {
-                            SegmentedRow(
-                                minHeight = 72.dp,
-                                leadingIcon = {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(Color(0xFF2E7D32).copy(alpha = 0.14f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Wifi,
-                                            contentDescription = null,
-                                            tint = Color(0xFF2E7D32),
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                },
-                                title = {
-                                    Text(
-                                        text = "Community Gateway",
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontFamily = GoogleSansFlexTitle,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 17.sp
-                                        )
-                                    )
-                                },
-                                subtitle = {
-                                    Text(
-                                        text = "Default • Protected via Edge Gateway",
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontFamily = GoogleSansFlexBody,
-                                            fontSize = 14.sp
-                                        )
-                                    )
-                                },
-                                trailingContent = {
-                                    TonalPill(
-                                        text = "Active",
-                                        color = Color(0xFF2E7D32),
-                                        icon = Icons.Rounded.CheckCircle
-                                    )
-                                }
-                            )
-                        }
-                        item {
-                            SegmentedRow(
-                                minHeight = 72.dp,
-                                leadingIcon = {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(id = R.drawable.ic_token),
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                },
-                                title = {
-                                    Text(
-                                        text = "Custom Token (BYOK)",
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontFamily = GoogleSansFlexTitle,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 17.sp
-                                        )
-                                    )
-                                },
-                                subtitle = {
-                                    Text(
-                                        text = "Optional: override with private token",
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontFamily = GoogleSansFlexBody,
-                                            fontSize = 14.sp
-                                        )
-                                    )
-                                },
-                                trailingContent = {
-                                    TonalPill(
-                                        text = "Connect",
-                                        color = MaterialTheme.colorScheme.primary,
-                                        icon = Icons.Rounded.Lock
-                                    )
-                                },
-                                onClick = { showKeyDialog = true }
-                            )
-                        }
-                    } else {
-                        item {
-                            SegmentedRow(
-                                minHeight = 72.dp,
-                                leadingIcon = {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(Color(0xFFFFA000).copy(alpha = 0.14f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(id = R.drawable.ic_token),
-                                            contentDescription = null,
-                                            tint = Color(0xFFFFA000),
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                },
-                                title = {
-                                    Text(
-                                        text = "Personal Token Required",
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontFamily = GoogleSansFlexTitle,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 17.sp
-                                        )
-                                    )
-                                },
-                                subtitle = {
-                                    Text(
-                                        text = "Unofficial build: connect token to stream",
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontFamily = GoogleSansFlexBody,
-                                            fontSize = 14.sp
-                                        )
-                                    )
-                                },
-                                trailingContent = {
-                                    TonalPill(
-                                        text = "Connect",
-                                        color = MaterialTheme.colorScheme.primary,
-                                        icon = Icons.Rounded.Lock
-                                    )
-                                },
-                                onClick = { showKeyDialog = true }
-                            )
-                        }
-                    }
+        if (state.errorMessage != null) {
+            item(key = "gateway_error_banner", contentType = "error_banner") {
+                Box(modifier = Modifier.animateItem()) {
+                    GatewayErrorBanner(
+                        message = state.errorMessage,
+                        onRetry = onRetry,
+                        modifier = Modifier.padding(horizontal = 18.dp)
+                    )
                 }
             }
         }
 
+        if (isQuotaExceeded) {
+            item(key = "quota_exceeded_banner", contentType = "quota_banner") {
+                Box(modifier = Modifier.animateItem()) {
+                    QuotaExceededBanner(
+                        modifier = Modifier.padding(horizontal = 18.dp)
+                    )
+                }
+            }
+        }
+
+        item(key = "compact_hero", contentType = "hero_banner") {
+            Box(modifier = Modifier.animateItem()) {
+                CompactHeroBanner(
+                    summary = state.summary,
+                    isRefreshing = isRefreshing,
+                    modifier = Modifier.padding(horizontal = 18.dp)
+                )
+            }
+        }
+
+        item(key = "group_mode", contentType = "mode_group") {
+            Box(modifier = Modifier.animateItem()) {
+                SegmentedGroup(title = "Mode & Access") {
+                item {
+                    SegmentedRow(
+                        minHeight = 72.dp,
+                        leadingIcon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF2E7D32).copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Wifi,
+                                    contentDescription = null,
+                                    tint = Color(0xFF2E7D32),
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        },
+                        title = {
+                            Text(
+                                text = "Community Gateway",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontFamily = GoogleSansFlexTitle,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 17.sp
+                                )
+                            )
+                        },
+                        subtitle = {
+                            Text(
+                                text = "Cloudflare Edge Gateway • Active",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontFamily = GoogleSansFlexBody,
+                                    fontSize = 14.sp
+                                )
+                            )
+                        },
+                        trailingContent = {
+                            TonalPill(
+                                text = "Active",
+                                color = Color(0xFF2E7D32),
+                                icon = Icons.Rounded.CheckCircle
+                            )
+                        }
+                    )
+                }
+            }
+        }
+    }
+
         if (state.categories.isNotEmpty()) {
-            item(key = "group_services_compact") {
-                SegmentedGroup(title = "Services") {
+            item(key = "group_services_compact", contentType = "services_group") {
+                Box(modifier = Modifier.animateItem()) {
+                    SegmentedGroup(title = "Services") {
                     state.categories.forEach { category ->
                         val s = category.service.lowercase()
                         val (serviceColor, serviceDrawable) = when {
@@ -741,6 +610,243 @@ private fun CompactDashboardContent(
         }
     }
 }
+}
+
+@Composable
+private fun rememberSkeletonAlpha(): State<Float> {
+    val transition = rememberInfiniteTransition(label = "source_pool_skeleton")
+    return transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.70f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "skeleton_alpha"
+    )
+}
+
+private fun Modifier.skeletonPulse(baseColor: Color, alphaState: State<Float>): Modifier =
+    drawBehind {
+        drawRect(color = baseColor, alpha = alphaState.value)
+    }
+
+@Composable
+private fun SourcePoolSkeletonDashboard(
+    modifier: Modifier = Modifier
+) {
+    val skeletonBaseColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val skeletonAlphaState = rememberSkeletonAlpha()
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 48.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+        userScrollEnabled = false
+    ) {
+        // Skeleton Hero Card
+        item(key = "skeleton_hero", contentType = "skeleton_hero") {
+            Card(
+                modifier = Modifier
+                    .padding(horizontal = 18.dp)
+                    .fillMaxWidth(),
+                shape = RoundedCornerShape(28.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                ),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .skeletonPulse(skeletonBaseColor, skeletonAlphaState)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 120.dp, height = 22.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .skeletonPulse(skeletonBaseColor, skeletonAlphaState)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 80.dp, height = 12.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .skeletonPulse(skeletonBaseColor, skeletonAlphaState)
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(width = 90.dp, height = 28.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .skeletonPulse(skeletonBaseColor, skeletonAlphaState)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        repeat(3) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(64.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .skeletonPulse(skeletonBaseColor, skeletonAlphaState)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Skeleton Mode & Access Group
+        item(key = "skeleton_mode", contentType = "skeleton_mode") {
+            Column(
+                modifier = Modifier.padding(horizontal = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 110.dp, height = 14.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .skeletonPulse(skeletonBaseColor, skeletonAlphaState)
+                )
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .skeletonPulse(skeletonBaseColor, skeletonAlphaState)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 140.dp, height = 18.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .skeletonPulse(skeletonBaseColor, skeletonAlphaState)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 180.dp, height = 12.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .skeletonPulse(skeletonBaseColor, skeletonAlphaState)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(width = 64.dp, height = 26.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .skeletonPulse(skeletonBaseColor, skeletonAlphaState)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Skeleton Services Group
+        item(key = "skeleton_services", contentType = "skeleton_services") {
+            Column(
+                modifier = Modifier.padding(horizontal = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 80.dp, height = 14.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .skeletonPulse(skeletonBaseColor, skeletonAlphaState)
+                )
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    )
+                ) {
+                    Column {
+                        repeat(4) { index ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .skeletonPulse(skeletonBaseColor, skeletonAlphaState)
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = (90 + (index * 20)).dp, height = 16.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .skeletonPulse(skeletonBaseColor, skeletonAlphaState)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = (130 + (index * 15)).dp, height = 12.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .skeletonPulse(skeletonBaseColor, skeletonAlphaState)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 68.dp, height = 24.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .skeletonPulse(skeletonBaseColor, skeletonAlphaState)
+                                )
+                            }
+                            if (index < 3) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 70.dp, end = 16.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun CompactHeroBanner(
@@ -790,22 +896,40 @@ private fun CompactHeroBanner(
                             modifier = Modifier.size(26.dp)
                         )
                     }
-                    Text(
-                        text = if (isRefreshing) "Refreshing…" else statusText,
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontFamily = GoogleSansFlexTitle,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 22.sp
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    AnimatedContent(
+                        targetState = if (isRefreshing) "Refreshing…" else statusText,
+                        transitionSpec = {
+                            (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) + slideInVertically(spring(stiffness = Spring.StiffnessMediumLow)) { it / 2 })
+                                .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessMediumLow)) + slideOutVertically(spring(stiffness = Spring.StiffnessMediumLow)) { -it / 2 })
+                        },
+                        label = "status_text_transition"
+                    ) { text ->
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontFamily = GoogleSansFlexTitle,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 22.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
 
-                TonalPill(
-                    text = "${summary.totalAlive}/${summary.totalEntries} Sources",
-                    color = statusColor,
-                    icon = Icons.Rounded.Sensors
-                )
+                AnimatedContent(
+                    targetState = "${summary.totalAlive}/${summary.totalEntries} Sources",
+                    transitionSpec = {
+                        fadeIn(spring(stiffness = Spring.StiffnessMediumLow))
+                            .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessMediumLow)))
+                    },
+                    label = "sources_count_pill"
+                ) { countText ->
+                    TonalPill(
+                        text = countText,
+                        color = statusColor,
+                        icon = Icons.Rounded.Sensors
+                    )
+                }
             }
 
             Row(
@@ -862,16 +986,25 @@ private fun StatChip(
                 tint = color,
                 modifier = Modifier.size(20.dp)
             )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontFamily = GoogleSansFlexDisplay,
-                    fontWeight = FontWeight.Bold,
-                    fontFeatureSettings = "tnum",
-                    fontSize = 22.sp
-                ),
-                color = color
-            )
+            AnimatedContent(
+                targetState = value,
+                transitionSpec = {
+                    (slideInVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn())
+                        .togetherWith(slideOutVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) { -it } + fadeOut())
+                },
+                label = "stat_value_ticker"
+            ) { targetVal ->
+                Text(
+                    text = targetVal,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = GoogleSansFlexDisplay,
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum",
+                        fontSize = 22.sp
+                    ),
+                    color = color
+                )
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
@@ -921,37 +1054,5 @@ private fun TonalPill(
                 color = color
             )
         }
-    }
-}
-
-@Composable
-private fun PulsingOperationalDot() {
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse_dot")
-    val alphaAnim by infiniteTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "alpha"
-    )
-
-    Box(
-        modifier = Modifier.size(16.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .size(16.dp)
-                .clip(CircleShape)
-                .background(Color(0xFF2E7D32).copy(alpha = alphaAnim * 0.3f))
-        )
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(Color(0xFF2E7D32).copy(alpha = alphaAnim))
-        )
     }
 }

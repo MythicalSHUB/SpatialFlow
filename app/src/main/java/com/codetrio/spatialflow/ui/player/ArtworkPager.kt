@@ -1,3 +1,5 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package com.codetrio.spatialflow.ui.player
 
 import android.content.Context
@@ -79,6 +81,7 @@ fun ArtworkPager(
     val prefs = remember(context) { context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
     val isSwipeToSkipEnabled by prefs.observeKey("swipe_to_skip", true)
     val showAnimatedArtPref by prefs.observeKey("show_animated_art", true)
+    val artworkDisplayStyle by prefs.observeKey("artwork_display_style", "canvas_only")
     val artworkTransition by prefs.observeKey("artwork_transition", "shuffle")
 
     val latestCurrentSongIndex by rememberUpdatedState(currentSongIndex)
@@ -133,23 +136,17 @@ fun ArtworkPager(
     }
 
     val effectiveUserScrollEnabled = userScrollEnabled && isSwipeToSkipEnabled
-    val effectiveShowAnimatedArt = showAnimatedArtPref
+    val effectiveShowAnimatedArt = showAnimatedArtPref && artworkDisplayStyle != "card"
 
     val onSwipeNextAction: (() -> Unit)? = if (effectiveUserScrollEnabled) {
         {
-            val nextIdx = currentSongIndex + 1
-            if (nextIdx in songList.indices) {
-                viewModel.playSongAtIndex(nextIdx)
-            }
+            viewModel.playNextSong(fromUser = true)
         }
     } else null
 
     val onSwipePrevAction: (() -> Unit)? = if (effectiveUserScrollEnabled) {
         {
-            val prevIdx = currentSongIndex - 1
-            if (prevIdx in songList.indices) {
-                viewModel.playSongAtIndex(prevIdx)
-            }
+            viewModel.playPreviousSong()
         }
     } else null
 
@@ -172,6 +169,11 @@ fun ArtworkPager(
             !isPlayingState
 
     val targetScale = if (shouldScaleDown) 0.85f else 1.0f
+
+    val isAutoMixing by com.codetrio.spatialflow.service.automix.AutoMixUiState.mixing.collectAsStateWithLifecycle()
+    val autoMixProgress by com.codetrio.spatialflow.service.automix.AutoMixUiState.mixProgress.collectAsStateWithLifecycle()
+    val autoMixOutgoingSong by com.codetrio.spatialflow.service.automix.AutoMixUiState.outgoingSong.collectAsStateWithLifecycle()
+    val autoMixIncomingSong by com.codetrio.spatialflow.service.automix.AutoMixUiState.incomingSong.collectAsStateWithLifecycle()
 
     val playPauseScale by animateFloatAsState(
         targetValue = targetScale,
@@ -240,23 +242,18 @@ fun ArtworkPager(
                         val song = if (page == currentSongIndex) currentSong else (songList.getOrNull(page) ?: currentSong)
                         val isCurrentPage = page == currentSongIndex
 
-                        // Hardware-accelerated 3D Parallax transformation (Zero Recompositions via deferred reads)
+                        // Smooth feathered drift + optional blur (Zero Recompositions via deferred reads)
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .pageWipeTransform(
+                                    pageOffsetProvider = {
+                                        (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+                                    }
+                                )
                                 .graphicsLayer {
-                                    val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-                                    val absOffset = abs(pageOffset)
+                                    val absOffset = abs((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
                                     val fraction = absOffset.coerceIn(0f, 1f)
-
-                                    val scale = lerp(1f, 0.72f, fraction)
-                                    scaleX = scale
-                                    scaleY = scale
-                                    translationX = pageOffset * (size.width * 0.20f)
-                                    rotationX = fraction * 12f
-                                    rotationY = (pageOffset * -20f).coerceIn(-30f, 30f)
-                                    cameraDistance = 16f * density
-                                    alpha = lerp(1f, 0.55f, fraction)
                                     shape = RoundedCornerShape(20.dp)
                                     shadowElevation = lerp(10.dp.toPx(), 0f, fraction)
                                 },
@@ -287,6 +284,22 @@ fun ArtworkPager(
                     onSwipePrevious = onSwipePrevAction
                 )
             }
+        }
+
+        // AutoMix Signature Dot Matrix Sweep Transition Overlay
+        AnimatedVisibility(
+            visible = isAutoMixing && autoMixIncomingSong != null,
+            enter = fadeIn(tween(durationMillis = 500, easing = androidx.compose.animation.core.FastOutSlowInEasing)),
+            exit = fadeOut(tween(durationMillis = 600, easing = androidx.compose.animation.core.FastOutSlowInEasing)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val incoming = autoMixIncomingSong ?: currentSong
+            DotMatrixSweepArtwork(
+                outgoingSong = autoMixOutgoingSong ?: currentSong,
+                incomingSong = incoming,
+                mixProgress = autoMixProgress,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }

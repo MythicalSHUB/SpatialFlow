@@ -82,6 +82,18 @@ data class SpotifySavedTrack(
     val track: SpotifyTrack,
 )
 
+@Immutable
+@Serializable
+data class SpotifyPlayHistoryItem(
+    @SerialName("played_at") val playedAt: String? = null,
+    val track: SpotifyTrack,
+)
+
+@Serializable
+data class SpotifyCursorPaging<T>(
+    val items: List<T> = emptyList(),
+)
+
 // ── Playlist ─────────────────────────────────────────────────────────────────
 
 @Immutable

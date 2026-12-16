@@ -91,11 +91,7 @@ class UpdateReceiver : BroadcastReceiver() {
                 context,
                 1001,
                 installIntent,
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-                } else {
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT
-                }
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
             )
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

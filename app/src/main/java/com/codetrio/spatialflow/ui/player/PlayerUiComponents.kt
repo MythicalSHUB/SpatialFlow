@@ -4,6 +4,8 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -20,6 +22,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.drawscope.Stroke
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -126,7 +129,7 @@ fun Modifier.textShimmer(
     if (!enabled) return this
 
     val infiniteTransition = rememberInfiniteTransition(label = "TextShimmerTransition")
-    val sweepFraction by infiniteTransition.animateFloat(
+    val sweepState = infiniteTransition.animateFloat(
         initialValue = -0.5f,
         targetValue = 1.5f,
         animationSpec = infiniteRepeatable(
@@ -135,25 +138,21 @@ fun Modifier.textShimmer(
         ),
         label = "TextShimmerSweep"
     )
+    val shimmerColors = remember(baseColor, highlightColor) { listOf(baseColor, highlightColor, baseColor) }
 
     return this
         .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
         .drawWithCache {
             val sweepWidthPx = shimmerWidthDp.toPx()
             val totalSpan = size.width + sweepWidthPx * 2
-            val currentX = sweepFraction * totalSpan - sweepWidthPx
-
-            val shimmerBrush = Brush.linearGradient(
-                colors = listOf(
-                    baseColor,
-                    highlightColor,
-                    baseColor
-                ),
-                start = Offset(currentX, 0f),
-                end = Offset(currentX + sweepWidthPx, size.height)
-            )
 
             onDrawWithContent {
+                val currentX = sweepState.value * totalSpan - sweepWidthPx
+                val shimmerBrush = Brush.linearGradient(
+                    colors = shimmerColors,
+                    start = Offset(currentX, 0f),
+                    end = Offset(currentX + sweepWidthPx, size.height)
+                )
                 drawContent()
                 drawRect(
                     brush = shimmerBrush,
@@ -175,7 +174,7 @@ fun Modifier.formatPillShimmer(
     if (!enabled) return this
 
     val infiniteTransition = rememberInfiniteTransition(label = "PillShimmerTransition")
-    val sweepFraction by infiniteTransition.animateFloat(
+    val sweepState = infiniteTransition.animateFloat(
         initialValue = -0.5f,
         targetValue = 1.5f,
         animationSpec = infiniteRepeatable(
@@ -184,27 +183,26 @@ fun Modifier.formatPillShimmer(
         ),
         label = "PillShimmerSweep"
     )
+    val pillShimmerColors = remember(shimmerColor) {
+        listOf(Color.Transparent, shimmerColor.copy(alpha = 0.32f), Color.Transparent)
+    }
 
     return this.drawWithCache {
         val sweepWidthPx = shimmerWidthDp.toPx()
         val totalSpan = size.width + sweepWidthPx * 2
-        val currentX = sweepFraction * totalSpan - sweepWidthPx
-
-        val shimmerBrush = Brush.linearGradient(
-            colors = listOf(
-                Color.Transparent,
-                shimmerColor.copy(alpha = 0.32f),
-                Color.Transparent
-            ),
-            start = Offset(currentX, 0f),
-            end = Offset(currentX + sweepWidthPx, size.height)
-        )
+        val cornerPx = CornerRadius(6.dp.toPx(), 6.dp.toPx())
 
         onDrawWithContent {
+            val currentX = sweepState.value * totalSpan - sweepWidthPx
+            val shimmerBrush = Brush.linearGradient(
+                colors = pillShimmerColors,
+                start = Offset(currentX, 0f),
+                end = Offset(currentX + sweepWidthPx, size.height)
+            )
             drawContent()
             drawRoundRect(
                 brush = shimmerBrush,
-                cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+                cornerRadius = cornerPx,
                 blendMode = BlendMode.SrcAtop
             )
         }
@@ -264,11 +262,18 @@ internal fun SplitLikeDislikeChip(
     onDislikeClick: () -> Unit,
     contentColor: Color,
     accentColor: Color,
-    isDark: Boolean
+    isDark: Boolean,
+    containerColorOverride: Color? = null,
+    borderColorOverride: Color? = null,
+    activeContainerColorOverride: Color? = null,
+    activeContentColorOverride: Color? = null
 ) {
     val displayLikesText = remember(likesCount) {
         likesCount.ifBlank { "Like" }
     }
+    val resolvedContainer = containerColorOverride ?: contentColor.copy(alpha = if (isDark) 0.14f else 0.10f)
+    val resolvedActiveContainer = activeContainerColorOverride ?: accentColor.copy(alpha = if (isDark) 0.25f else 0.18f)
+    val resolvedActiveContent = activeContentColorOverride ?: accentColor
 
     Row(
         modifier = Modifier.height(36.dp),
@@ -285,10 +290,10 @@ internal fun SplitLikeDislikeChip(
             interactionSource = likeInteraction,
             shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
             colors = ToggleButtonDefaults.toggleButtonColors(
-                containerColor = contentColor.copy(alpha = if (isDark) 0.08f else 0.06f),
-                contentColor = contentColor.copy(alpha = 0.8f),
-                checkedContainerColor = accentColor.copy(alpha = if (isDark) 0.25f else 0.18f),
-                checkedContentColor = accentColor
+                containerColor = resolvedContainer,
+                contentColor = contentColor.copy(alpha = 0.90f),
+                checkedContainerColor = resolvedActiveContainer,
+                checkedContentColor = resolvedActiveContent
             ),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
             modifier = Modifier.fillMaxHeight()
@@ -321,10 +326,10 @@ internal fun SplitLikeDislikeChip(
             interactionSource = dislikeInteraction,
             shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
             colors = ToggleButtonDefaults.toggleButtonColors(
-                containerColor = contentColor.copy(alpha = if (isDark) 0.08f else 0.06f),
-                contentColor = contentColor.copy(alpha = 0.8f),
-                checkedContainerColor = accentColor.copy(alpha = if (isDark) 0.25f else 0.18f),
-                checkedContentColor = accentColor
+                containerColor = resolvedContainer,
+                contentColor = contentColor.copy(alpha = 0.90f),
+                checkedContainerColor = resolvedActiveContainer,
+                checkedContentColor = resolvedActiveContent
             ),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
             modifier = Modifier.fillMaxHeight()
@@ -349,17 +354,25 @@ internal fun PillChip(
     isSelected: Boolean = false,
     progress: Float? = null,
     chipHeight: Dp = 36.dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    containerColorOverride: Color? = null,
+    borderColorOverride: Color? = null,
+    activeContainerColorOverride: Color? = null,
+    activeContentColorOverride: Color? = null
 ) {
     val backgroundColor = if (isSelected) {
-        accentColor.copy(alpha = if (isDark) 0.25f else 0.18f)
+        activeContainerColorOverride ?: accentColor.copy(alpha = if (isDark) 0.25f else 0.18f)
     } else {
-        contentColor.copy(alpha = if (isDark) 0.08f else 0.06f)
+        containerColorOverride ?: contentColor.copy(alpha = if (isDark) 0.14f else 0.10f)
     }
-    
-    val tintColor = if (isSelected) accentColor else contentColor.copy(alpha = 0.8f)
+
+    val tintColor = if (isSelected) {
+        activeContentColorOverride ?: accentColor
+    } else {
+        contentColor.copy(alpha = 0.90f)
+    }
     val progressColor = accentColor.copy(alpha = if (isDark) 0.35f else 0.25f)
-    
+
     val animatedFill by animateFloatAsState(
         targetValue = progress ?: 0f,
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 150f),
@@ -429,12 +442,71 @@ internal fun WavySliderWithLabels(
     playbackFormat: String,
     modifier: Modifier = Modifier,
     currentPositionFlow: StateFlow<Int>? = null,
-    allowRealtimeUpdates: Boolean = true
+    allowRealtimeUpdates: Boolean = true,
+    activeTrackColorOverride: Color? = null,
+    inactiveTrackColorOverride: Color? = null,
+    thumbColorOverride: Color? = null,
+    formatPillContainerColor: Color? = null,
+    formatPillContentColor: Color? = null
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE) }
+    val seekBarStyle by prefs.observeKey("seekbar_style", "apple")
+    val durationText = remember(duration) { formatDuration(duration.toLong()) }
+
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        SeekProgressContent(
+            currentPositionProvider = currentPositionProvider,
+            currentPositionFlow = currentPositionFlow,
+            allowRealtimeUpdates = allowRealtimeUpdates,
+            duration = duration,
+            durationText = durationText,
+            isPlaying = isPlaying,
+            seekBarStyle = seekBarStyle,
+            onSeekTo = onSeekTo,
+            dynamicAccentColor = dynamicAccentColor,
+            contentColor = contentColor,
+            isDark = isDark,
+            activeTrackColorOverride = activeTrackColorOverride,
+            inactiveTrackColorOverride = inactiveTrackColorOverride,
+            thumbColorOverride = thumbColorOverride,
+            modifier = modifier
+        ) {
+            FormatStatusPill(
+                playbackFormat = playbackFormat,
+                isDark = isDark,
+                isAnimated = isPlaying && allowRealtimeUpdates,
+                pillContainerColor = formatPillContainerColor,
+                pillContentColorOverride = formatPillContentColor
+            )
+        }
+    }
+}
+
+@Composable
+private fun SeekProgressContent(
+    currentPositionProvider: () -> Int,
+    currentPositionFlow: StateFlow<Int>?,
+    allowRealtimeUpdates: Boolean,
+    duration: Int,
+    durationText: String,
+    isPlaying: Boolean,
+    seekBarStyle: String,
+    onSeekTo: (Int) -> Unit,
+    dynamicAccentColor: Color,
+    contentColor: Color,
+    isDark: Boolean,
+    activeTrackColorOverride: Color? = null,
+    inactiveTrackColorOverride: Color? = null,
+    thumbColorOverride: Color? = null,
+    modifier: Modifier = Modifier,
+    centerPill: @Composable BoxScope.() -> Unit
 ) {
     var isScrubbing by remember { mutableStateOf(false) }
     var sliderScrubPos by remember { mutableFloatStateOf(0f) }
     var lastSeekTime by remember { mutableLongStateOf(0L) }
     var lastSeekPos by remember { mutableFloatStateOf(0f) }
+    var showRemainingTime by remember { mutableStateOf(true) }
 
     val currentPosition = if (currentPositionFlow != null && allowRealtimeUpdates) {
         val positionState by currentPositionFlow.collectAsStateWithLifecycle()
@@ -442,7 +514,7 @@ internal fun WavySliderWithLabels(
     } else {
         currentPositionProvider()
     }
-    val safeDur = if (duration > 0) duration.toFloat() else 1f
+    val safeDur = (if (duration > 0) duration else (currentPosition.takeIf { it > 0 } ?: 1)).toFloat().coerceAtLeast(1f)
     val progressRatio = (currentPosition.toFloat() / safeDur).coerceIn(0f, 1f)
 
     val isWaitingForPlayer = remember(progressRatio, lastSeekTime, lastSeekPos) {
@@ -467,11 +539,164 @@ internal fun WavySliderWithLabels(
         else -> currentPosition
     }
 
-    val codecLabel = remember(playbackFormat) {
-        if (playbackFormat.contains("•")) {
-            playbackFormat.split("•").first().trim()
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+    ) {
+        when (seekBarStyle.lowercase()) {
+            "apple", "apple_music" -> {
+                AppleMusicSlider(
+                    value = displayValue,
+                    onValueChange = {
+                        isScrubbing = true
+                        sliderScrubPos = it
+                    },
+                    onValueChangeFinished = {
+                        isScrubbing = false
+                        lastSeekTime = System.currentTimeMillis()
+                        lastSeekPos = sliderScrubPos
+                        if (duration > 0 || safeDur > 1f) {
+                            onSeekTo((sliderScrubPos * safeDur).toInt())
+                        }
+                    },
+                    activeTrackColor = activeTrackColorOverride ?: if (isDark) Color.White.copy(alpha = 0.88f) else dynamicAccentColor.copy(alpha = 0.90f),
+                    inactiveTrackColor = inactiveTrackColorOverride ?: (if (isDark) Color.White else contentColor).copy(alpha = 0.22f),
+                    thumbColor = thumbColorOverride ?: if (isDark) Color.White.copy(alpha = 0.95f) else contentColor,
+                    restingHeight = 8.dp,
+                    pressedHeight = 11.dp,
+                    expandedHeight = 14.dp,
+                    thumbWidth = 4.5.dp,
+                    thumbHeight = 18.dp
+                )
+            }
+            "classic", "line" -> {
+                WavyMusicSlider(
+                    value = displayValue,
+                    onValueChange = {
+                        isScrubbing = true
+                        sliderScrubPos = it
+                    },
+                    onValueChangeFinished = {
+                        isScrubbing = false
+                        lastSeekTime = System.currentTimeMillis()
+                        lastSeekPos = sliderScrubPos
+                        if (duration > 0 || safeDur > 1f) {
+                            onSeekTo((sliderScrubPos * safeDur).toInt())
+                        }
+                    },
+                    activeTrackColor = activeTrackColorOverride ?: dynamicAccentColor,
+                    inactiveTrackColor = inactiveTrackColorOverride ?: contentColor.copy(alpha = if (isDark) 0.18f else 0.14f),
+                    thumbColor = thumbColorOverride ?: contentColor,
+                    isPlaying = false,
+                    isWaveEligible = false,
+                    trackHeight = 4.dp,
+                    thumbRadius = 6.dp,
+                    waveAmplitudeWhenPlaying = 0.dp
+                )
+            }
+            "liquid", "spatialwave" -> {
+                SpatialWaveMusicSlider(
+                    value = displayValue,
+                    onValueChange = {
+                        isScrubbing = true
+                        sliderScrubPos = it
+                    },
+                    onValueChangeFinished = {
+                        isScrubbing = false
+                        lastSeekTime = System.currentTimeMillis()
+                        lastSeekPos = sliderScrubPos
+                        if (duration > 0 || safeDur > 1f) {
+                            onSeekTo((sliderScrubPos * safeDur).toInt())
+                        }
+                    },
+                    isPlaying = isPlaying,
+                    activeColor = activeTrackColorOverride ?: dynamicAccentColor,
+                    inactiveColor = inactiveTrackColorOverride ?: contentColor.copy(alpha = if (isDark) 0.18f else 0.14f)
+                )
+            }
+            else -> {
+                WavyMusicSlider(
+                    value = displayValue,
+                    onValueChange = {
+                        isScrubbing = true
+                        sliderScrubPos = it
+                    },
+                    onValueChangeFinished = {
+                        isScrubbing = false
+                        lastSeekTime = System.currentTimeMillis()
+                        lastSeekPos = sliderScrubPos
+                        if (duration > 0 || safeDur > 1f) {
+                            onSeekTo((sliderScrubPos * safeDur).toInt())
+                        }
+                    },
+                    activeTrackColor = activeTrackColorOverride ?: dynamicAccentColor,
+                    inactiveTrackColor = inactiveTrackColorOverride ?: contentColor.copy(alpha = if (isDark) 0.14f else 0.10f),
+                    thumbColor = thumbColorOverride ?: contentColor,
+                    isPlaying = isPlaying,
+                    trackHeight = 4.dp,
+                    thumbRadius = 6.dp,
+                    waveAmplitudeWhenPlaying = 6.dp,
+                    waveLength = 48.dp
+                )
+            }
+        }
+
+        val remainingMs = (safeDur - displayPos).toLong().coerceAtLeast(0L)
+        val rightTimeText = if (showRemainingTime) "-${formatDuration(remainingMs)}" else durationText
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = formatDuration(displayPos.toLong()),
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = contentColor,
+                modifier = Modifier.align(Alignment.CenterStart)
+            )
+
+            centerPill()
+
+            Text(
+                text = rightTimeText,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = contentColor,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        showRemainingTime = !showRemainingTime
+                    }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun FormatStatusPill(
+    playbackFormat: String,
+    isDark: Boolean,
+    isAnimated: Boolean,
+    pillContainerColor: Color? = null,
+    pillContentColorOverride: Color? = null
+) {
+    val cleanFormat = remember(playbackFormat) {
+        playbackFormat
+            .replace(Regex("(?i)^(Tidal|Qobuz|Deezer|JioSaavn|Muzo|MLS|Kouzu|YouTube|Source Pool|Local Device Storage|Addon[^•]*)\\s*•?\\s*"), "")
+            .trim()
+    }
+
+    val codecLabel = remember(cleanFormat) {
+        if (cleanFormat.contains("•")) {
+            cleanFormat.split("•").first().trim()
         } else {
-            playbackFormat.trim()
+            cleanFormat.trim().ifBlank { "AAC" }
         }
     }
 
@@ -480,16 +705,19 @@ internal fun WavySliderWithLabels(
     val isBitPerfect = isUsbDac && liveDacState.pipeline.isBitPerfectVerified
     val isAtmosActive by com.codetrio.spatialflow.audio.dolby.DolbyAtmosManager.isAtmosActive.collectAsStateWithLifecycle()
     val isMixing by com.codetrio.spatialflow.service.automix.AutoMixUiState.mixing.collectAsStateWithLifecycle()
-    val transitionWindow by com.codetrio.spatialflow.service.automix.AutoMixUiState.transitionWindow.collectAsStateWithLifecycle()
+    val isUpgradingQuality by com.codetrio.spatialflow.service.quality.QualityUpgradeUiState.isUpgrading.collectAsStateWithLifecycle()
+    val isUpgradedSuccess by com.codetrio.spatialflow.service.quality.QualityUpgradeUiState.isUpgraded.collectAsStateWithLifecycle()
 
     val liveSourceBitrateKbps = remember(liveDacState.source.bitrateBps) {
         if (liveDacState.source.bitrateBps > 0) liveDacState.source.bitrateBps / 1000 else 0
     }
 
-    val isLossless = remember(codecLabel, playbackFormat, liveSourceBitrateKbps) {
+    val isLossless = remember(codecLabel, cleanFormat, liveSourceBitrateKbps, playbackFormat) {
         val upper = codecLabel.uppercase()
-        val isCodecMatch = upper == "FLAC" || upper == "WAV" || upper == "LOSSLESS" || playbackFormat.contains("Lossless", ignoreCase = true)
-        isCodecMatch && (liveSourceBitrateKbps == 0 || liveSourceBitrateKbps >= 350)
+        val isCodecMatch = upper == "FLAC" || upper == "WAV" || upper == "ALAC" || upper == "LOSSLESS" ||
+            cleanFormat.contains("FLAC", ignoreCase = true) || cleanFormat.contains("Lossless", ignoreCase = true) ||
+            playbackFormat.contains("FLAC", ignoreCase = true) || playbackFormat.contains("Lossless", ignoreCase = true)
+        isCodecMatch && (liveSourceBitrateKbps == 0 || liveSourceBitrateKbps >= 350 || playbackFormat.contains("FLAC", ignoreCase = true) || playbackFormat.contains("Lossless", ignoreCase = true))
     }
 
     val formatIconVector = remember(codecLabel, isLossless) {
@@ -510,34 +738,28 @@ internal fun WavySliderWithLabels(
         }
     }
 
-    val bitrateText = remember(playbackFormat, codecLabel, liveSourceBitrateKbps) {
+    val bitrateText = remember(cleanFormat, codecLabel, liveSourceBitrateKbps) {
         when {
-            playbackFormat.contains("kbps") -> {
-                val isLosslessTag = playbackFormat.contains("Lossless", true) || playbackFormat.contains("FLAC", true) || playbackFormat.contains("Hi-Res", true)
+            cleanFormat.contains("kbps") -> {
+                val isLosslessTag = cleanFormat.contains("Lossless", true) || cleanFormat.contains("FLAC", true) || cleanFormat.contains("Hi-Res", true)
                 if (isLosslessTag && liveSourceBitrateKbps in 1..349) {
-                    playbackFormat.replace(Regex("""•\s*\d+[\s,]*kbps"""), "").trim()
+                    cleanFormat.replace(Regex("""•\s*\d+[\s,]*kbps"""), "").trim()
                 } else {
-                    playbackFormat
+                    cleanFormat
                 }
             }
             liveSourceBitrateKbps > 0 -> {
                 val formattedKbps = java.text.NumberFormat.getIntegerInstance().format(liveSourceBitrateKbps)
-                if (playbackFormat.contains("•")) {
-                    "$playbackFormat • $formattedKbps kbps"
+                if (cleanFormat.contains("•")) {
+                    "$cleanFormat • $formattedKbps kbps"
                 } else {
                     "$codecLabel • $formattedKbps kbps"
                 }
             }
-            playbackFormat.contains("•") || playbackFormat.contains("Lossless") -> playbackFormat
+            cleanFormat.contains("•") || cleanFormat.contains("Lossless") -> cleanFormat
             else -> codecLabel
         }
     }
-
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val prefs = remember(context) { context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE) }
-    val seekBarStyle by prefs.observeKey("seekbar_style", "apple")
-
-    val durationText = remember(duration) { formatDuration(duration.toLong()) }
 
     val pillScaleAnim = remember { Animatable(1f) }
     val hapticFeedback = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -591,415 +813,367 @@ internal fun WavySliderWithLabels(
         }
     }
 
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Column(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp)
-        ) {
-            when (seekBarStyle.lowercase()) {
-                "apple", "apple_music" -> {
-                    AppleMusicSlider(
-                        value = displayValue,
-                        onValueChange = {
-                            isScrubbing = true
-                            sliderScrubPos = it
-                        },
-                        onValueChangeFinished = {
-                            isScrubbing = false
-                            lastSeekTime = System.currentTimeMillis()
-                            lastSeekPos = sliderScrubPos
-                            onSeekTo((sliderScrubPos * safeDur).toInt())
-                        },
-                        activeTrackColor = if (isDark) Color.White.copy(alpha = 0.88f) else dynamicAccentColor.copy(alpha = 0.90f),
-                        inactiveTrackColor = (if (isDark) Color.White else contentColor).copy(alpha = 0.20f),
-                        thumbColor = if (isDark) Color.White.copy(alpha = 0.95f) else contentColor,
-                        restingHeight = 8.dp,
-                        pressedHeight = 11.dp,
-                        expandedHeight = 14.dp,
-                        thumbWidth = 4.5.dp,
-                        thumbHeight = 18.dp,
-                        transitionWindow = transitionWindow,
-                        mixing = isMixing
-                    )
-                }
-                "classic", "line" -> {
-                    WavyMusicSlider(
-                        value = displayValue,
-                        onValueChange = {
-                            isScrubbing = true
-                            sliderScrubPos = it
-                        },
-                        onValueChangeFinished = {
-                            isScrubbing = false
-                            lastSeekTime = System.currentTimeMillis()
-                            lastSeekPos = sliderScrubPos
-                            onSeekTo((sliderScrubPos * safeDur).toInt())
-                        },
-                        activeTrackColor = dynamicAccentColor,
-                        inactiveTrackColor = contentColor.copy(alpha = if (isDark) 0.16f else 0.12f),
-                        thumbColor = contentColor,
-                        isPlaying = false,
-                        isWaveEligible = false,
-                        trackHeight = 4.dp,
-                        thumbRadius = 6.dp,
-                        waveAmplitudeWhenPlaying = 0.dp,
-                        transitionWindow = transitionWindow,
-                        mixing = isMixing
-                    )
-                }
-                "liquid", "spatialwave" -> {
-                    SpatialWaveMusicSlider(
-                        value = displayValue,
-                        onValueChange = {
-                            isScrubbing = true
-                            sliderScrubPos = it
-                        },
-                        onValueChangeFinished = {
-                            isScrubbing = false
-                            lastSeekTime = System.currentTimeMillis()
-                            lastSeekPos = sliderScrubPos
-                            onSeekTo((sliderScrubPos * safeDur).toInt())
-                        },
-                        isPlaying = isPlaying,
-                        activeColor = dynamicAccentColor,
-                        inactiveColor = contentColor.copy(alpha = if (isDark) 0.16f else 0.12f),
-                        transitionWindow = transitionWindow
-                    )
-                }
-                else -> {
-                    WavyMusicSlider(
-                        value = displayValue,
-                        onValueChange = {
-                            isScrubbing = true
-                            sliderScrubPos = it
-                        },
-                        onValueChangeFinished = {
-                            isScrubbing = false
-                            lastSeekTime = System.currentTimeMillis()
-                            lastSeekPos = sliderScrubPos
-                            onSeekTo((sliderScrubPos * safeDur).toInt())
-                        },
-                        activeTrackColor = dynamicAccentColor,
-                        inactiveTrackColor = contentColor.copy(alpha = if (isDark) 0.08f else 0.06f),
-                        thumbColor = contentColor,
-                        isPlaying = isPlaying,
-                        trackHeight = 4.dp,
-                        thumbRadius = 6.dp,
-                        waveAmplitudeWhenPlaying = 6.dp,
-                        waveLength = 48.dp,
-                        transitionWindow = transitionWindow,
-                        mixing = isMixing
-                    )
-                }
-            }
+    val pillColor = pillContentColorOverride ?: Color.White
+    val resolvedPillBg = pillContainerColor?.let {
+        if (isPillPressed) it.copy(alpha = (it.alpha + 0.08f).coerceAtMost(0.45f)) else it
+    } ?: pillColor.copy(alpha = pillBgAlpha)
+    val pillCenterState = when {
+        isMixing -> 1
+        isUpgradedSuccess -> 3
+        isUpgradingQuality -> 2
+        else -> 0
+    }
 
-            var showRemainingTime by remember { mutableStateOf(true) }
-            val remainingMs = (safeDur - displayPos).toLong().coerceAtLeast(0L)
-            val rightTimeText = if (showRemainingTime) "-${formatDuration(remainingMs)}" else durationText
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = formatDuration(displayPos.toLong()),
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = contentColor,
-                    modifier = Modifier.align(Alignment.CenterStart)
-                )
-
-                val pillColor = Color.White
-
-                AnimatedContent(
-                    targetState = isMixing,
-                    transitionSpec = {
-                        fadeIn(animationSpec = tween(400, easing = LinearEasing)) togetherWith
-                            fadeOut(animationSpec = tween(400, easing = LinearEasing))
-                    },
-                    modifier = Modifier.align(Alignment.Center),
-                    label = "MixingVsFormatPill"
-                ) { mixing ->
-                    if (mixing) {
-                        val infiniteTransition = rememberInfiniteTransition(label = "MixingTextShimmer")
-                        val sweepFraction by infiniteTransition.animateFloat(
-                            initialValue = -0.4f,
-                            targetValue = 1.4f,
-                            animationSpec = infiniteRepeatable(
-                                animation = keyframes {
-                                    durationMillis = 2000
-                                    -0.4f at 0 using FastOutSlowInEasing
-                                    1.4f at 1350
-                                    1.4f at 2000
-                                },
-                                repeatMode = RepeatMode.Restart
-                            ),
-                            label = "MixingTextSweep"
-                        )
-
-                        val density = androidx.compose.ui.platform.LocalDensity.current
-                        val textSpanPx = with(density) { 85.dp.toPx() }
-                        val bandWidthPx = with(density) { 55.dp.toPx() }
-                        val currentX = sweepFraction * textSpanPx
-
-                        val mixingBrush = Brush.linearGradient(
-                            0.00f to Color.White.copy(alpha = 0.70f),
-                            0.30f to Color.White.copy(alpha = 0.85f),
-                            0.50f to Color.White,
-                            0.70f to Color.White.copy(alpha = 0.85f),
-                            1.00f to Color.White.copy(alpha = 0.70f),
-                            start = Offset(currentX, 0f),
-                            end = Offset(currentX + bandWidthPx, 0f)
-                        )
-
-                        Text(
-                            text = "Mixing",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 13.5.sp,
-                                letterSpacing = 0.35.sp,
-                                brush = mixingBrush
-                            ),
-                            fontWeight = FontWeight.Bold,
-                            color = Color.Unspecified
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .graphicsLayer {
-                                    scaleX = pillScaleAnim.value * pillPressScale
-                                    scaleY = pillScaleAnim.value * pillPressScale
-                                }
-                                .clip(RoundedCornerShape(7.5.dp))
-                                .background(Color.White.copy(alpha = pillBgAlpha))
-                                .animateContentSize(
-                                    animationSpec = spring(
-                                        stiffness = Spring.StiffnessMediumLow,
-                                        dampingRatio = Spring.DampingRatioLowBouncy
-                                    )
-                                )
-                                .clickable(
-                                    interactionSource = pillInteractionSource,
-                                    indication = null
-                                ) {
-                                    isExpanded = !isExpanded
-                                }
-                        ) {
-                            if (rippleAnim.value > 0f) {
-                                val p = rippleAnim.value
-                                androidx.compose.foundation.Canvas(
-                                    modifier = Modifier.matchParentSize()
-                                ) {
-                                    val originX = 16.dp.toPx().coerceAtMost(size.width * 0.25f)
-                                    val originY = size.height / 2f
-                                    val maxRadius = size.width - originX + 32.dp.toPx()
-                                    val radius = p * maxRadius
-                                    val alpha = ((1f - p) * 0.75f).coerceIn(0f, 1f)
-
-                                    // Soft inner ambient wash
-                                    drawCircle(
-                                        color = Color.White.copy(alpha = alpha * 0.12f),
-                                        radius = radius,
-                                        center = Offset(originX, originY)
-                                    )
-
-                                    // Wide feathered ripple band with smooth Gaussian faded edges (~20dp total width)
-                                    drawCircle(
-                                        color = Color.White.copy(alpha = (alpha * 0.16f).coerceIn(0f, 1f)),
-                                        radius = radius,
-                                        center = Offset(originX, originY),
-                                        style = Stroke(width = 20.dp.toPx())
-                                    )
-                                    drawCircle(
-                                        color = Color.White.copy(alpha = (alpha * 0.28f).coerceIn(0f, 1f)),
-                                        radius = radius,
-                                        center = Offset(originX, originY),
-                                        style = Stroke(width = 14.dp.toPx())
-                                    )
-                                    drawCircle(
-                                        color = Color.White.copy(alpha = (alpha * 0.45f).coerceIn(0f, 1f)),
-                                        radius = radius,
-                                        center = Offset(originX, originY),
-                                        style = Stroke(width = 8.dp.toPx())
-                                    )
-                                    drawCircle(
-                                        color = Color.White.copy(alpha = alpha.coerceIn(0f, 1f)),
-                                        radius = radius,
-                                        center = Offset(originX, originY),
-                                        style = Stroke(width = 3.dp.toPx())
-                                    )
-                                }
-                            }
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            ) {
-                                val isHiRes = isLossless && (liveSourceBitrateKbps == 0 || liveSourceBitrateKbps >= 600) && ((liveDacState.hardware.activeSampleRate?.let {
-                                    it.contains("88") || it.contains("96") || it.contains("176") || it.contains("192") || it.contains("352") || it.contains("384")
-                                } == true) || liveDacState.source.sampleRateHz > 48000 || liveDacState.source.bitDepth > 16)
-
-                                val showDolby = isAtmosActive && !isHiRes
-                                val baseTextAlpha = if (isDark) 0.74f else 0.78f
-                                val iconTint = pillColor.copy(alpha = baseTextAlpha)
-
-                                if (showDolby) {
-                                    Icon(
-                                        painter = painterResource(id = R.drawable.ic_dolby),
-                                        contentDescription = "Dolby Atmos",
-                                        modifier = Modifier.size(18.dp),
-                                        tint = iconTint
-                                    )
-                                } else if (isLossless) {
-                                    Icon(
-                                        painter = painterResource(id = R.drawable.ic_lossless),
-                                        contentDescription = "Lossless Audio",
-                                        modifier = Modifier.size(18.dp),
-                                        tint = iconTint
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = formatIconVector ?: Icons.Rounded.MusicNote,
-                                        contentDescription = "Audio Format Quality Badge",
-                                        modifier = Modifier.size(18.dp),
-                                        tint = iconTint
-                                    )
-                                }
-
-                                val dacLabel = when {
-                                    isLossless && isHiRes -> "HI-RES LOSSLESS"
-                                    isLossless -> "LOSSLESS"
-                                    isUsbDac -> if (codecLabel.isNotBlank()) "$codecLabel • DAC" else "DAC"
-                                    else -> codecLabel.ifBlank { "AAC" }
-                                }
-
-                                val pillText = when {
-                                    showDolby -> {
-                                        val baseCodec = if (isLossless) "Lossless" else codecLabel.ifBlank { "AAC" }
-                                        if (isExpanded) {
-                                            val formattedKbps = if (liveSourceBitrateKbps > 0) {
-                                                "${java.text.NumberFormat.getIntegerInstance().format(liveSourceBitrateKbps)} kbps"
-                                            } else if (playbackFormat.contains("kbps")) {
-                                                playbackFormat.substringAfterLast("•").trim()
-                                            } else if (bitrateText.contains("kbps")) {
-                                                bitrateText
-                                            } else null
-
-                                            if (formattedKbps != null) {
-                                                "• $baseCodec • $formattedKbps"
-                                            } else {
-                                                "• $baseCodec"
-                                            }
-                                        } else {
-                                            "• $baseCodec"
-                                        }
-                                    }
-                                    isUsbDac -> {
-                                        if (isExpanded) {
-                                            if (liveSourceBitrateKbps > 0) {
-                                                val formatted = java.text.NumberFormat.getIntegerInstance().format(liveSourceBitrateKbps)
-                                                "$dacLabel • $formatted kbps"
-                                            } else if (!liveDacState.hardware.activeSampleRate.isNullOrBlank()) {
-                                                "$dacLabel • ${liveDacState.hardware.activeSampleRate}"
-                                            } else {
-                                                bitrateText
-                                            }
-                                        } else {
-                                            dacLabel
-                                        }
-                                    }
-                                    isLossless -> {
-                                        val label = if (isHiRes) "HI-RES LOSSLESS" else "Lossless"
-                                        if (isExpanded) {
-                                            if (liveSourceBitrateKbps >= 350) {
-                                                val formatted = java.text.NumberFormat.getIntegerInstance().format(liveSourceBitrateKbps)
-                                                "$label • $formatted kbps"
-                                            } else {
-                                                bitrateText
-                                            }
-                                        } else {
-                                            label
-                                        }
-                                    }
-                                    else -> {
-                                        if (isExpanded) bitrateText else codecLabel
-                                    }
-                                }
-
-                                val shouldShimmer = isLossless || playbackFormat.contains("Lossless", ignoreCase = true) || playbackFormat.contains("FLAC", ignoreCase = true)
-                                val textHighlightColor = Color.White
-
-                                val infiniteTransition = rememberInfiniteTransition(label = "FormatTextShimmer")
-                                val sweepFraction by infiniteTransition.animateFloat(
-                                    initialValue = -0.6f,
-                                    targetValue = 1.6f,
-                                    animationSpec = infiniteRepeatable(
-                                        animation = keyframes {
-                                            durationMillis = 7500
-                                            -0.6f at 0 using LinearEasing
-                                            1.6f at 4500
-                                            1.6f at 7500 // 3.0s serene resting interval
-                                        },
-                                        repeatMode = RepeatMode.Restart
-                                    ),
-                                    label = "TextSweep"
-                                )
-
-                                val density = androidx.compose.ui.platform.LocalDensity.current
-                                val shimmerSpanPx = with(density) { 220.dp.toPx() }
-                                val bandWidthPx = with(density) { 100.dp.toPx() }
-                                val tiltYPx = with(density) { 20.dp.toPx() }
-                                val currentX = sweepFraction * shimmerSpanPx
-
-                                val textBrush = if (shouldShimmer) {
-                                    Brush.linearGradient(
-                                        0.00f to pillColor.copy(alpha = baseTextAlpha),
-                                        0.18f to pillColor.copy(alpha = baseTextAlpha),
-                                        0.34f to pillColor.copy(alpha = 0.95f),
-                                        0.42f to Color.White,
-                                        0.50f to Color.White,
-                                        0.58f to Color.White,
-                                        0.66f to pillColor.copy(alpha = 0.95f),
-                                        0.82f to pillColor.copy(alpha = baseTextAlpha),
-                                        1.00f to pillColor.copy(alpha = baseTextAlpha),
-                                        start = Offset(currentX, -tiltYPx),
-                                        end = Offset(currentX + bandWidthPx, tiltYPx)
-                                    )
-                                } else null
-
-                                Text(
-                                    text = pillText,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 12.5.sp,
-                                        letterSpacing = 0.25.sp,
-                                        brush = textBrush
-                                    ),
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (shouldShimmer) Color.Unspecified else pillColor.copy(alpha = baseTextAlpha)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Text(
-                    text = rightTimeText,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = contentColor,
+    AnimatedContent(
+        targetState = pillCenterState,
+        transitionSpec = {
+            (slideInVertically(
+                animationSpec = spring(
+                    stiffness = Spring.StiffnessMediumLow,
+                    dampingRatio = Spring.DampingRatioNoBouncy
+                ),
+                initialOffsetY = { height -> height }
+            ) + fadeIn(animationSpec = tween(220))) togetherWith
+            (slideOutVertically(
+                animationSpec = spring(
+                    stiffness = Spring.StiffnessMediumLow,
+                    dampingRatio = Spring.DampingRatioNoBouncy
+                ),
+                targetOffsetY = { height -> height }
+            ) + fadeOut(animationSpec = tween(180)))
+        },
+        contentAlignment = Alignment.Center,
+        label = "MixingVsUpgradingVsFormatPill"
+    ) { centerState ->
+        when (centerState) {
+            1 -> ShimmeringBadgeText(
+                text = "Mixing",
+                fontSize = 13.5.sp,
+                letterSpacing = 0.35.sp,
+                durationMillis = 2000,
+                activeEndMs = 1350,
+                spanDp = 85.dp,
+                bandDp = 55.dp,
+                tiltDp = 0.dp,
+                colorStops = listOf(
+                    0.00f to pillColor.copy(alpha = 0.70f),
+                    0.30f to pillColor.copy(alpha = 0.85f),
+                    0.50f to pillColor,
+                    0.70f to pillColor.copy(alpha = 0.85f),
+                    1.00f to pillColor.copy(alpha = 0.70f)
+                ),
+                enabled = true,
+                isAnimated = isAnimated,
+                staticColor = pillColor,
+                easing = FastOutSlowInEasing,
+                startFrac = -0.4f,
+                endFrac = 1.4f
+            )
+            2 -> ShimmeringBadgeText(
+                text = "Upgrading Quality",
+                fontSize = 13.5.sp,
+                letterSpacing = 0.35.sp,
+                durationMillis = 3000,
+                activeEndMs = 2100,
+                spanDp = 150.dp,
+                bandDp = 70.dp,
+                tiltDp = 0.dp,
+                colorStops = listOf(
+                    0.00f to pillColor.copy(alpha = 0.70f),
+                    0.30f to pillColor.copy(alpha = 0.85f),
+                    0.50f to pillColor,
+                    0.70f to pillColor.copy(alpha = 0.85f),
+                    1.00f to pillColor.copy(alpha = 0.70f)
+                ),
+                enabled = true,
+                isAnimated = isAnimated,
+                staticColor = pillColor,
+                easing = FastOutSlowInEasing,
+                startFrac = -0.4f,
+                endFrac = 1.4f
+            )
+            3 -> Text(
+                text = "Upgraded",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 13.5.sp,
+                    letterSpacing = 0.35.sp
+                ),
+                fontWeight = FontWeight.Bold,
+                color = pillColor
+            )
+            else -> {
+                Box(
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
+                        .graphicsLayer {
+                            scaleX = pillScaleAnim.value * pillPressScale
+                            scaleY = pillScaleAnim.value * pillPressScale
+                        }
+                        .clip(RoundedCornerShape(7.5.dp))
+                        .background(resolvedPillBg)
+                        .animateContentSize(
+                            animationSpec = spring(
+                                stiffness = Spring.StiffnessMediumLow,
+                                dampingRatio = Spring.DampingRatioLowBouncy
+                            )
+                        )
                         .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = pillInteractionSource,
                             indication = null
                         ) {
-                            showRemainingTime = !showRemainingTime
+                            isExpanded = !isExpanded
                         }
-                )
+                ) {
+                    if (rippleAnim.value > 0f) {
+                        val p = rippleAnim.value
+                        androidx.compose.foundation.Canvas(
+                            modifier = Modifier.matchParentSize()
+                        ) {
+                            val originX = 16.dp.toPx().coerceAtMost(size.width * 0.25f)
+                            val originY = size.height / 2f
+                            val maxRadius = size.width - originX + 32.dp.toPx()
+                            val radius = p * maxRadius
+                            val alpha = ((1f - p) * 0.75f).coerceIn(0f, 1f)
+
+                            drawCircle(
+                                color = Color.White.copy(alpha = alpha * 0.12f),
+                                radius = radius,
+                                center = Offset(originX, originY)
+                            )
+                            drawCircle(
+                                color = Color.White.copy(alpha = (alpha * 0.16f).coerceIn(0f, 1f)),
+                                radius = radius,
+                                center = Offset(originX, originY),
+                                style = Stroke(width = 20.dp.toPx())
+                            )
+                            drawCircle(
+                                color = Color.White.copy(alpha = (alpha * 0.28f).coerceIn(0f, 1f)),
+                                radius = radius,
+                                center = Offset(originX, originY),
+                                style = Stroke(width = 14.dp.toPx())
+                            )
+                            drawCircle(
+                                color = Color.White.copy(alpha = (alpha * 0.45f).coerceIn(0f, 1f)),
+                                radius = radius,
+                                center = Offset(originX, originY),
+                                style = Stroke(width = 8.dp.toPx())
+                            )
+                            drawCircle(
+                                color = Color.White.copy(alpha = alpha.coerceIn(0f, 1f)),
+                                radius = radius,
+                                center = Offset(originX, originY),
+                                style = Stroke(width = 3.dp.toPx())
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        val isHiRes = isLossless && (
+                            liveDacState.source.sampleRateHz > 48000 ||
+                            liveDacState.source.bitDepth > 16 ||
+                            cleanFormat.contains("24-bit", ignoreCase = true) ||
+                            cleanFormat.contains("Hi-Res", ignoreCase = true) ||
+                            cleanFormat.contains("96", ignoreCase = true) ||
+                            cleanFormat.contains("192", ignoreCase = true) ||
+                            cleanFormat.contains("88.2", ignoreCase = true) ||
+                            cleanFormat.contains("176.4", ignoreCase = true) ||
+                            playbackFormat.contains("24-bit", ignoreCase = true) ||
+                            playbackFormat.contains("Hi-Res", ignoreCase = true) ||
+                            playbackFormat.contains("96", ignoreCase = true) ||
+                            playbackFormat.contains("192", ignoreCase = true)
+                        )
+
+                        val showDolby = isAtmosActive && !isHiRes
+                        val baseTextAlpha = if (isDark) 0.74f else 0.78f
+                        val iconTint = pillColor.copy(alpha = baseTextAlpha)
+
+                        if (showDolby) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_dolby),
+                                contentDescription = "Dolby Atmos",
+                                modifier = Modifier.size(18.dp),
+                                tint = iconTint
+                            )
+                        } else if (isLossless) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_lossless),
+                                contentDescription = "Lossless Audio",
+                                modifier = Modifier.size(18.dp),
+                                tint = iconTint
+                            )
+                        } else {
+                            Icon(
+                                imageVector = formatIconVector ?: Icons.Rounded.MusicNote,
+                                contentDescription = "Audio Format Quality Badge",
+                                modifier = Modifier.size(18.dp),
+                                tint = iconTint
+                            )
+                        }
+
+                        val dacLabel = when {
+                            isLossless && isHiRes -> "HI-RES LOSSLESS"
+                            isLossless -> "LOSSLESS"
+                            isUsbDac -> if (codecLabel.isNotBlank()) "$codecLabel • DAC" else "DAC"
+                            else -> codecLabel.ifBlank { "AAC" }
+                        }
+
+                        val pillText = when {
+                            showDolby -> {
+                                val baseCodec = if (isLossless) "Lossless" else codecLabel.ifBlank { "AAC" }
+                                if (isExpanded) {
+                                    val formattedKbps = if (liveSourceBitrateKbps > 0) {
+                                        "${java.text.NumberFormat.getIntegerInstance().format(liveSourceBitrateKbps)} kbps"
+                                    } else if (playbackFormat.contains("kbps")) {
+                                        playbackFormat.substringAfterLast("•").trim()
+                                    } else if (bitrateText.contains("kbps")) {
+                                        bitrateText
+                                    } else null
+
+                                    if (formattedKbps != null) "• $baseCodec • $formattedKbps" else "• $baseCodec"
+                                } else {
+                                    "• $baseCodec"
+                                }
+                            }
+                            isUsbDac -> {
+                                if (isExpanded) {
+                                    if (liveSourceBitrateKbps > 0) {
+                                        val formatted = java.text.NumberFormat.getIntegerInstance().format(liveSourceBitrateKbps)
+                                        "$dacLabel • $formatted kbps"
+                                    } else if (!liveDacState.hardware.activeSampleRate.isNullOrBlank()) {
+                                        "$dacLabel • ${liveDacState.hardware.activeSampleRate}"
+                                    } else {
+                                        bitrateText
+                                    }
+                                } else {
+                                    dacLabel
+                                }
+                            }
+                            isLossless -> {
+                                val label = if (isHiRes) "HI-RES LOSSLESS" else "LOSSLESS"
+                                if (isExpanded) {
+                                    if (liveSourceBitrateKbps >= 350) {
+                                        val formatted = java.text.NumberFormat.getIntegerInstance().format(liveSourceBitrateKbps)
+                                        "$label • $formatted kbps"
+                                    } else {
+                                        bitrateText
+                                    }
+                                } else {
+                                    label
+                                }
+                            }
+                            else -> {
+                                val displayCodec = when (codecLabel.uppercase()) {
+                                    "FLAC", "WAV", "ALAC" -> "LOSSLESS"
+                                    else -> codecLabel.ifBlank { "AAC" }
+                                }
+                                if (isExpanded) bitrateText else displayCodec
+                            }
+                        }
+
+                        val shouldShimmer = isLossless || playbackFormat.contains("Lossless", ignoreCase = true) || playbackFormat.contains("FLAC", ignoreCase = true)
+                        ShimmeringBadgeText(
+                            text = pillText,
+                            fontSize = 12.5.sp,
+                            letterSpacing = 0.25.sp,
+                            durationMillis = 7500,
+                            activeEndMs = 4500,
+                            spanDp = 220.dp,
+                            bandDp = 100.dp,
+                            tiltDp = 20.dp,
+                            colorStops = listOf(
+                                0.00f to pillColor.copy(alpha = baseTextAlpha),
+                                0.18f to pillColor.copy(alpha = baseTextAlpha),
+                                0.34f to pillColor.copy(alpha = 0.95f),
+                                0.42f to pillColor,
+                                0.50f to pillColor,
+                                0.58f to pillColor,
+                                0.66f to pillColor.copy(alpha = 0.95f),
+                                0.82f to pillColor.copy(alpha = baseTextAlpha),
+                                1.00f to pillColor.copy(alpha = baseTextAlpha)
+                            ),
+                            enabled = shouldShimmer,
+                            isAnimated = isAnimated,
+                            staticColor = pillColor.copy(alpha = baseTextAlpha),
+                            easing = LinearEasing,
+                            startFrac = -0.6f,
+                            endFrac = 1.6f
+                        )
+                    }
+                }
             }
         }
     }
+}
+
+@Composable
+private fun ShimmeringBadgeText(
+    text: String,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    letterSpacing: androidx.compose.ui.unit.TextUnit,
+    durationMillis: Int,
+    activeEndMs: Int,
+    spanDp: Dp,
+    bandDp: Dp,
+    tiltDp: Dp,
+    colorStops: List<Pair<Float, Color>>,
+    enabled: Boolean,
+    isAnimated: Boolean,
+    staticColor: Color,
+    easing: androidx.compose.animation.core.Easing,
+    startFrac: Float,
+    endFrac: Float
+) {
+    if (!enabled || !isAnimated) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = fontSize,
+                letterSpacing = letterSpacing
+            ),
+            fontWeight = FontWeight.Bold,
+            color = staticColor
+        )
+        return
+    }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "BadgeShimmer")
+    val sweepFraction by infiniteTransition.animateFloat(
+        initialValue = startFrac,
+        targetValue = endFrac,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                this.durationMillis = durationMillis
+                startFrac at 0 using easing
+                endFrac at activeEndMs
+                endFrac at durationMillis
+            },
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "BadgeShimmerSweep"
+    )
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val spanPx = remember(density, spanDp) { with(density) { spanDp.toPx() } }
+    val bandPx = remember(density, bandDp) { with(density) { bandDp.toPx() } }
+    val tiltPx = remember(density, tiltDp) { with(density) { tiltDp.toPx() } }
+    val currentX = sweepFraction * spanPx
+    val textBrush = Brush.linearGradient(
+        colorStops = colorStops.toTypedArray(),
+        start = Offset(currentX, -tiltPx),
+        end = Offset(currentX + bandPx, tiltPx)
+    )
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontSize = fontSize,
+            letterSpacing = letterSpacing,
+            brush = textBrush
+        ),
+        fontWeight = FontWeight.Bold,
+        color = Color.Unspecified
+    )
 }
 
 /**

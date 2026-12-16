@@ -2,6 +2,9 @@
 
 package com.codetrio.spatialflow.ui.spotify
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.IconButtonDefaults
 import android.annotation.SuppressLint
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -19,8 +22,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,7 +36,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -102,8 +107,13 @@ fun SpotifySignInScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            webViewRef?.stopLoading()
-            webViewRef?.destroy()
+            webViewRef?.apply {
+                stopLoading()
+                loadUrl("about:blank")
+                clearHistory()
+                removeAllViews()
+                destroy()
+            }
             webViewRef = null
         }
     }
@@ -151,13 +161,14 @@ fun SpotifySignInScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateUp) {
+                    IconButton(onClick = onNavigateUp, shapes = ExpressiveButtonTokens.iconShapes()) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
                     IconButton(
-                        onClick = { showManualTokenSheet = true }
+                        onClick = { showManualTokenSheet = true },
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(Icons.Default.Key, contentDescription = "Manual Token Login", tint = spotifyGreen)
                     }
@@ -166,7 +177,8 @@ fun SpotifySignInScreen(
                             localErrorMsg = null
                             spotifyViewModel.dismissError()
                             webViewRef?.reload()
-                        }
+                        },
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = "Reload Page")
                     }
@@ -179,7 +191,8 @@ fun SpotifySignInScreen(
                             CookieManager.getInstance().removeAllCookies(null)
                             webViewRef?.loadUrl(SpotifyAuth.LOGIN_URL)
                             SnackbarController.showMessage("Cookies cleared. Refreshing Spotify login...")
-                        }
+                        },
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(Icons.Default.Delete, contentDescription = "Clear Session")
                     }
@@ -194,6 +207,8 @@ fun SpotifySignInScreen(
             modifier = modifier
                 .fillMaxSize()
                 .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
                 .background(MaterialTheme.colorScheme.background)
         ) {
             // Animated Web Load Progress Bar
@@ -426,7 +441,8 @@ fun SpotifySignInScreen(
                                         handler: android.webkit.SslErrorHandler?,
                                         error: android.net.http.SslError?
                                     ) {
-                                        handler?.proceed()
+                                        handler?.cancel()
+                                        localErrorMsg = "SSL certificate verification failed. Connection blocked for your security."
                                     }
 
                                     override fun onReceivedError(
@@ -498,7 +514,7 @@ fun SpotifySignInScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
-                                CircularProgressIndicator(color = spotifyGreen)
+                                LoadingIndicator(color = spotifyGreen, modifier = Modifier.size(48.dp))
                                 Text(
                                     "Connecting to Spotify...",
                                     style = MaterialTheme.typography.titleMedium,
@@ -564,7 +580,8 @@ fun SpotifySignInScreen(
                                         onClick = {
                                             localErrorMsg = null
                                             spotifyViewModel.dismissError()
-                                        }
+                                        },
+                                        shapes = ExpressiveButtonTokens.shapes()
                                     ) {
                                         Text("Dismiss")
                                     }
@@ -575,7 +592,8 @@ fun SpotifySignInScreen(
                                             hasSubmittedCookies = false
                                             isLoading = false
                                             webViewRef?.reload()
-                                        }
+                                        },
+                                        shapes = ExpressiveButtonTokens.shapes()
                                     ) {
                                         Text("Retry")
                                     }

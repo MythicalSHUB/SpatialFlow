@@ -1,6 +1,5 @@
 package com.codetrio.spatialflow.ui.player
 
-import android.annotation.SuppressLint
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -44,7 +43,6 @@ import kotlin.math.roundToInt
  * Flattens out automatically during user scrub operations to aid tracking visual precision.
  */
 @OptIn(ExperimentalMaterial3Api::class)
-@SuppressLint("UnusedBoxWithConstraintsScope")
 @Composable
 fun WavyMusicSlider(
     value: Float,
@@ -165,7 +163,7 @@ fun WavyMusicSlider(
         valueRange.start + semanticNormalizedValue * (valueRange.endInclusive - valueRange.start)
     }
 
-    BoxWithConstraints(modifier = modifier.clipToBounds()) {
+    Box(modifier = modifier.clipToBounds()) {
         val lastHapticStep = remember { mutableIntStateOf(-1) }
 
         Slider(
@@ -277,7 +275,7 @@ fun WavyMusicSlider(
                             )
 
                             if (waveAmplitudePxInternal > 0.01f && waveFrequency > 0f) {
-                                wavePath.reset()
+                                wavePath.rewind()
                                 val waveStartDrawX = localTrackStart
                                 val waveEndDrawX = activeTrackVisualEnd.coerceAtLeast(waveStartDrawX)
                                 if (waveEndDrawX > waveStartDrawX) {
@@ -375,6 +373,14 @@ fun WavyMusicSlider(
 
 @Composable
 private fun WavyMixSheen(trackHeight: Dp, color: Color) {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var isResumed by remember(lifecycleOwner) { mutableStateOf(true) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit, lifecycleOwner = lifecycleOwner) {
+        isResumed = true
+        onPauseOrDispose { isResumed = false }
+    }
+    if (!isResumed) return
+
     val transition = rememberInfiniteTransition(label = "wavyMixSheen")
     val phase by transition.animateFloat(
         initialValue = -0.34f,
@@ -385,25 +391,38 @@ private fun WavyMixSheen(trackHeight: Dp, color: Color) {
         ),
         label = "wavyMixSheenPhase",
     )
-    Canvas(
+    val colorStops = remember(color) {
+        arrayOf(
+            0f to Color.Transparent,
+            0.5f to color,
+            1f to Color.Transparent,
+        )
+    }
+    Box(
         Modifier
             .fillMaxWidth()
             .height(trackHeight)
-    ) {
-        val band = size.width * 0.34f
-        val x = phase * size.width
-        drawRoundRect(
-            brush = Brush.horizontalGradient(
-                colorStops = arrayOf(
-                    0f to Color.Transparent,
-                    0.5f to color,
-                    1f to Color.Transparent,
-                ),
-                startX = x,
-                endX = x + band,
-            ),
-            size = Size(size.width, size.height),
-            cornerRadius = CornerRadius(size.height / 2f),
-        )
-    }
+            .drawWithCache {
+                val band = size.width * 0.34f
+                val corner = CornerRadius(size.height / 2f)
+                val sheenBrush = Brush.horizontalGradient(
+                    colorStops = colorStops,
+                    startX = 0f,
+                    endX = band,
+                )
+                val trackSize = Size(size.width, size.height)
+                onDrawBehind {
+                    val x = phase * size.width
+                    drawContext.canvas.save()
+                    drawContext.canvas.clipRect(0f, 0f, size.width, size.height)
+                    drawContext.canvas.translate(x, 0f)
+                    drawRoundRect(
+                        brush = sheenBrush,
+                        size = trackSize,
+                        cornerRadius = corner,
+                    )
+                    drawContext.canvas.restore()
+                }
+            }
+    )
 }

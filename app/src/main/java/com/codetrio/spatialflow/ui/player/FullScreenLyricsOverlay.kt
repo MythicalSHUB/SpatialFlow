@@ -1,5 +1,9 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.player
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.IconButtonDefaults
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -106,6 +110,7 @@ import com.codetrio.spatialflow.data.lyrics.security.DeviceKeyIdentityManager
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.ui.explore.MorphShape
 import com.codetrio.spatialflow.ui.player.canvas.CanvasArtwork
+import com.codetrio.spatialflow.ui.player.share.ShareFlightSource
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexLyricsPlain
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -143,12 +148,9 @@ internal fun FullScreenLyricsOverlay(
 ) {
     val consumeClicks = remember { MutableInteractionSource() }
     var showProvidersSheet by remember { mutableStateOf(false) }
-    var isDraggingSeekbar by remember { mutableStateOf(false) }
-    var dragSeekProgress by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    var lastSeekTime by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
-    var lastSeekPos by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     var syncOffsetMs by remember { mutableStateOf(0L) }
     var selectedLyricForShare by remember { mutableStateOf<LyricLine?>(null) }
+    var flightSourceForShare by remember { mutableStateOf<ShareFlightSource?>(null) }
 
     val effectivePositionProvider = remember(currentPositionProvider, syncOffsetMs) {
         { (currentPositionProvider() + syncOffsetMs).toInt().coerceAtLeast(0) }
@@ -188,7 +190,7 @@ internal fun FullScreenLyricsOverlay(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (onCollapse != null) {
-                    IconButton(onClick = onCollapse) {
+                    IconButton(onClick = onCollapse, shapes = ExpressiveButtonTokens.iconShapes()) {
                         Icon(
                             painter = painterResource(id = R.drawable.ic_keyboard_arrow_down),
                             contentDescription = "Collapse Lyrics",
@@ -287,7 +289,7 @@ internal fun FullScreenLyricsOverlay(
                     )
                 }
 
-                IconButton(onClick = { showProvidersSheet = true }) {
+                IconButton(onClick = { showProvidersSheet = true }, shapes = ExpressiveButtonTokens.iconShapes()) {
                     Icon(
                         imageVector = Icons.Default.MoreVert,
                         contentDescription = "Change Lyrics Provider",
@@ -319,6 +321,10 @@ internal fun FullScreenLyricsOverlay(
                             isPlayingProvider = { isPlaying },
                             playbackSpeedProvider = { playbackSpeed },
                             onLineLongClick = { line -> selectedLyricForShare = line },
+                            onShareLine = { line, source ->
+                                selectedLyricForShare = line
+                                flightSourceForShare = source
+                            },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -392,139 +398,15 @@ internal fun FullScreenLyricsOverlay(
 
             // Time Progress Bar
             if (currentSong != null && contentReady) {
-                val currentPosition = currentPositionProvider()
-                val safeDur = if (duration > 0) duration.toFloat() else 1f
-                val progressRatio = (currentPosition.toFloat() / safeDur).coerceIn(0f, 1f)
-
-                val isWaitingForPlayer = remember(progressRatio, lastSeekTime, lastSeekPos) {
-                    val elapsed = System.currentTimeMillis() - lastSeekTime
-                    val diff = kotlin.math.abs(progressRatio - lastSeekPos)
-                    elapsed < 1000 && diff > 0.02f
-                }
-
-                val displayProgress = when {
-                    isDraggingSeekbar -> dragSeekProgress
-                    isWaitingForPlayer -> lastSeekPos
-                    else -> progressRatio
-                }
-
-                val currentPos = (displayProgress * safeDur).toLong()
-                
-                // Play/Pause morphing button state
-                val playPauseMorphProgress by animateFloatAsState(
-                    targetValue = if (isPlaying) 1f else 0f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    ),
-                    label = "LyricsPlayPauseMorph"
+                LyricsOverlaySeekControls(
+                    currentPositionProvider = effectivePositionProvider,
+                    duration = duration,
+                    isPlaying = isPlaying,
+                    contentColor = contentColor,
+                    dynamicAccentColor = dynamicAccentColor,
+                    onPlayPauseClick = onPlayPauseClick,
+                    onSeekTo = onSeekTo
                 )
-                val playPauseMorph = remember {
-                    Morph(MaterialShapes.Circle, MaterialShapes.Square)
-                }
-                val playPauseShape = MorphShape(playPauseMorph, playPauseMorphProgress)
-
-                val playInteractionSource = remember { MutableInteractionSource() }
-                val isPlayPressed by playInteractionSource.collectIsPressedAsState()
-                val pressScale by animateFloatAsState(
-                    targetValue = if (isPlayPressed) 0.88f else 1f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    ),
-                    label = "LyricsPlayPressScale"
-                )
-
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 12.dp)
-                            .zIndex(10f),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val accentLuminance = remember(dynamicAccentColor) {
-                            androidx.core.graphics.ColorUtils.calculateLuminance(dynamicAccentColor.toArgb())
-                        }
-                        val playIconColor = if (accentLuminance > 0.40f) Color(0xFF141218) else Color.White
-
-                        // Play/Pause button — same height as the seekbar container
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .graphicsLayer {
-                                    scaleX = pressScale
-                                    scaleY = pressScale
-                                }
-                                .clip(CircleShape)
-                                .background(dynamicAccentColor)
-                                .clickable(
-                                    interactionSource = playInteractionSource,
-                                    indication = null
-                                ) { onPlayPauseClick() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                painter = painterResource(id = if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
-                                contentDescription = if (isPlaying) "Pause" else "Play",
-                                tint = playIconColor,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-
-                        // Seekbar container
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(dynamicAccentColor.copy(alpha = 0.15f))
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = formatLyricsTime(currentPos.toLong()),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = contentColor.copy(alpha = 0.8f),
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                
-                                WavyMusicSlider(
-                                    value = displayProgress,
-                                    onValueChange = { newValue ->
-                                        isDraggingSeekbar = true
-                                        dragSeekProgress = newValue
-                                    },
-                                    onValueChangeFinished = {
-                                        isDraggingSeekbar = false
-                                        lastSeekTime = System.currentTimeMillis()
-                                        lastSeekPos = dragSeekProgress
-                                        onSeekTo((dragSeekProgress * safeDur).toInt())
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    activeTrackColor = dynamicAccentColor,
-                                    inactiveTrackColor = contentColor.copy(alpha = 0.2f),
-                                    thumbColor = dynamicAccentColor,
-                                    thumbRadius = 6.dp,
-                                    waveAmplitudeWhenPlaying = 3.dp,
-                                    waveLength = 36.dp,
-                                    thumbLineHeightWhenInteracting = 16.dp
-                                )
-                                
-                                Text(
-                                    text = formatLyricsTime(duration),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = contentColor.copy(alpha = 0.8f),
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-                }
             }
 
             if (showProvidersSheet && contentReady) {
@@ -581,7 +463,12 @@ internal fun FullScreenLyricsOverlay(
                 currentSong = currentSong,
                 allLyrics = syncedLyrics ?: emptyList(),
                 initialLine = selectedLyricForShare!!,
-                onDismiss = { selectedLyricForShare = null }
+                canvasArtwork = canvasArtwork,
+                flightSource = flightSourceForShare,
+                onDismiss = {
+                    selectedLyricForShare = null
+                    flightSourceForShare = null
+                }
             )
         }
     }
@@ -674,7 +561,7 @@ internal fun UnifiedLyricsBottomSheetContent(
                                     .height(48.dp)
                             },
                             interactionSource = interactionSource,
-                            shape = RoundedCornerShape(cornerRadius),
+                            shapes = ExpressiveButtonTokens.shapes(),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
                                 contentColor = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
@@ -818,6 +705,7 @@ private fun ProvidersListTab(
             "Musixmatch",
             "Unison",
             "BiniLyrics",
+            "Muzo",
             "Kouzu",
             "YouLyPlus",
             "SyncLRC",
@@ -874,7 +762,7 @@ private fun ProvidersListTab(
                     provider == "EmbeddedID3" -> "Embedded ID3"
                     provider == "Unison" -> "Unison (Community)"
                     provider == "BiniLyrics" -> "BiniLyrics (TTML)"
-                    provider == "Kouzu" -> "Kouzu MLC (Karaoke)"
+                    provider == "Kouzu" || provider == "Muzo" -> "Muzo (Karaoke)"
                     provider == "Better Lyrics Portato" -> "Portato (QQ)"
                     provider == "Musixmatch" -> "Musixmatch"
                     provider == "BetterLyrics" -> "Unified Lyrics"
@@ -995,7 +883,7 @@ private fun ProvidersListTab(
         FilledTonalButton(
             onClick = onRefindClick,
             interactionSource = buttonInteractionSource,
-            shape = RoundedCornerShape(buttonCornerRadius),
+            shapes = ExpressiveButtonTokens.shapes(),
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainer,
                 contentColor = MaterialTheme.colorScheme.onSurface
@@ -1278,7 +1166,7 @@ private fun ManageLyricsTab(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),
-                shape = RoundedCornerShape(20.dp),
+                shapes = ExpressiveButtonTokens.shapes(),
                 colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer
@@ -1298,7 +1186,7 @@ private fun ManageLyricsTab(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),
-                shape = RoundedCornerShape(20.dp),
+                shapes = ExpressiveButtonTokens.shapes(),
                 colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer
@@ -1319,7 +1207,7 @@ private fun ManageLyricsTab(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp),
-            shape = RoundedCornerShape(20.dp),
+            shapes = ExpressiveButtonTokens.shapes(),
             colors = ButtonDefaults.buttonColors(
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary
@@ -1400,7 +1288,7 @@ private fun ManageLyricsTab(
                     modifier = Modifier
                         .weight(1f)
                         .height(38.dp),
-                    shape = RoundedCornerShape(12.dp),
+                    shapes = ExpressiveButtonTokens.shapes(),
                     contentPadding = PaddingValues(horizontal = 4.dp)
                 ) {
                     Text("Copy Key ID", style = MaterialTheme.typography.labelMedium)
@@ -1416,7 +1304,7 @@ private fun ManageLyricsTab(
                     modifier = Modifier
                         .weight(1f)
                         .height(38.dp),
-                    shape = RoundedCornerShape(12.dp),
+                    shapes = ExpressiveButtonTokens.shapes(),
                     contentPadding = PaddingValues(horizontal = 4.dp)
                 ) {
                     Text("Export JSON", style = MaterialTheme.typography.labelMedium)
@@ -1427,7 +1315,7 @@ private fun ManageLyricsTab(
                     modifier = Modifier
                         .weight(1f)
                         .height(38.dp),
-                    shape = RoundedCornerShape(12.dp),
+                    shapes = ExpressiveButtonTokens.shapes(),
                     contentPadding = PaddingValues(horizontal = 4.dp)
                 ) {
                     Text("Import JSON", style = MaterialTheme.typography.labelMedium)
@@ -1514,7 +1402,7 @@ private fun ManageLyricsTab(
                     modifier = Modifier
                         .weight(1f)
                         .height(38.dp),
-                    shape = RoundedCornerShape(12.dp),
+                    shapes = ExpressiveButtonTokens.shapes(),
                     contentPadding = PaddingValues(horizontal = 4.dp)
                 ) {
                     Text("Refresh Token", style = MaterialTheme.typography.labelMedium)
@@ -1525,7 +1413,7 @@ private fun ManageLyricsTab(
                     modifier = Modifier
                         .weight(1f)
                         .height(38.dp),
-                    shape = RoundedCornerShape(12.dp),
+                    shapes = ExpressiveButtonTokens.shapes(),
                     contentPadding = PaddingValues(horizontal = 4.dp)
                 ) {
                     Text("Paste JWT", style = MaterialTheme.typography.labelMedium)
@@ -1542,7 +1430,10 @@ private fun ManageLyricsTab(
             onDismissRequest = { showImportIdentityDialog = false },
             title = { Text("Import Device Identity") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.imePadding(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         "Paste a valid JSON identity file (v1) below to synchronize credentials.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1584,13 +1475,14 @@ private fun ManageLyricsTab(
                                 errorMessage = err.localizedMessage ?: "Invalid identity format"
                             }
                         )
-                    }
+                    },
+                    shapes = ExpressiveButtonTokens.shapes()
                 ) {
                     Text("Import")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showImportIdentityDialog = false }) {
+                TextButton(onClick = { showImportIdentityDialog = false }, shapes = ExpressiveButtonTokens.shapes()) {
                     Text("Cancel")
                 }
             }
@@ -1605,7 +1497,10 @@ private fun ManageLyricsTab(
             onDismissRequest = { showPasteJwtDialog = false },
             title = { Text("Paste Unified Lyrics Token") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.imePadding(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         "Paste the jwtToken to enable Portato & Musixmatch.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1643,13 +1538,14 @@ private fun ManageLyricsTab(
                         } else {
                             errorMessage = "Invalid JWT token format or expired"
                         }
-                    }
+                    },
+                    shapes = ExpressiveButtonTokens.shapes()
                 ) {
                     Text("Save")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showPasteJwtDialog = false }) {
+                TextButton(onClick = { showPasteJwtDialog = false }, shapes = ExpressiveButtonTokens.shapes()) {
                     Text("Cancel")
                 }
             }
@@ -1794,7 +1690,8 @@ private fun EditLyricsDialog(
                     TextButton(onClick = {
                         keyboardController?.hide()
                         onDismiss()
-                    }) {
+                    },
+    shapes = ExpressiveButtonTokens.shapes()) {
                         Text("Cancel")
                     }
                     Button(
@@ -1805,7 +1702,8 @@ private fun EditLyricsDialog(
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
+                        ),
+                        shapes = ExpressiveButtonTokens.shapes()
                     ) {
                         Text("Save", fontWeight = FontWeight.Bold)
                     }
@@ -1866,7 +1764,10 @@ private fun ImportLyricsDialog(
         onDismissRequest = onDismiss,
         title = { Text("Import Lyrics", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.imePadding(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 if (!showUrlInput) {
                     ListItem(
                         headlineContent = { Text("Pick File (.lrc, .ttml, .srt, .txt)") },
@@ -1917,14 +1818,15 @@ private fun ImportLyricsDialog(
         confirmButton = {
             if (showUrlInput) {
                 TextButton(
-                    onClick = { if (urlText.isNotBlank()) onFetchUrl(urlText) }
+                    onClick = { if (urlText.isNotBlank()) onFetchUrl(urlText) },
+                    shapes = ExpressiveButtonTokens.shapes()
                 ) {
                     Text("Fetch", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, shapes = ExpressiveButtonTokens.shapes()) {
                 Text("Cancel")
             }
         }
@@ -2052,7 +1954,8 @@ private fun ExportLyricsDialog(
             TextButton(
                 onClick = {
                     if (selectedFormat != null) selectedFormat = null else onDismiss()
-                }
+                },
+                shapes = ExpressiveButtonTokens.shapes()
             ) {
                 Text(if (selectedFormat != null) "Back" else "Cancel")
             }
@@ -2124,4 +2027,137 @@ private fun ttmlTime(ms: Long): String {
     val s = (ms % 60000) / 1000
     val millis = ms % 1000
     return String.format(java.util.Locale.US, "%02d:%02d:%02d.%03d", h, m, s, millis)
+}
+
+@Composable
+private fun LyricsOverlaySeekControls(
+    currentPositionProvider: () -> Int,
+    duration: Long,
+    isPlaying: Boolean,
+    contentColor: Color,
+    dynamicAccentColor: Color,
+    onPlayPauseClick: () -> Unit,
+    onSeekTo: (Int) -> Unit
+) {
+    var isDraggingSeekbar by remember { mutableStateOf(false) }
+    var dragSeekProgress by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    var lastSeekTime by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    var lastSeekPos by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+
+    val currentPosition = currentPositionProvider()
+    val safeDur = if (duration > 0) duration.toFloat() else 1f
+    val progressRatio = (currentPosition.toFloat() / safeDur).coerceIn(0f, 1f)
+
+    val isWaitingForPlayer = remember(progressRatio, lastSeekTime, lastSeekPos) {
+        val elapsed = System.currentTimeMillis() - lastSeekTime
+        val diff = kotlin.math.abs(progressRatio - lastSeekPos)
+        elapsed < 1000 && diff > 0.02f
+    }
+
+    val displayProgress = when {
+        isDraggingSeekbar -> dragSeekProgress
+        isWaitingForPlayer -> lastSeekPos
+        else -> progressRatio
+    }
+
+    val currentPos = (displayProgress * safeDur).toLong()
+    val playInteractionSource = remember { MutableInteractionSource() }
+    val isPlayPressed by playInteractionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPlayPressed) 0.88f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "LyricsPlayPressScale"
+    )
+
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 12.dp)
+                .zIndex(10f),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val accentLuminance = remember(dynamicAccentColor) {
+                androidx.core.graphics.ColorUtils.calculateLuminance(dynamicAccentColor.toArgb())
+            }
+            val playIconColor = if (accentLuminance > 0.40f) Color(0xFF141218) else Color.White
+
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .graphicsLayer {
+                        scaleX = pressScale
+                        scaleY = pressScale
+                    }
+                    .clip(CircleShape)
+                    .background(dynamicAccentColor)
+                    .clickable(
+                        interactionSource = playInteractionSource,
+                        indication = null
+                    ) { onPlayPauseClick() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painter = painterResource(id = if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
+                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    tint = playIconColor,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(dynamicAccentColor.copy(alpha = 0.15f))
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = formatLyricsTime(currentPos),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = contentColor.copy(alpha = 0.8f),
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    WavyMusicSlider(
+                        value = displayProgress,
+                        onValueChange = { newValue ->
+                            isDraggingSeekbar = true
+                            dragSeekProgress = newValue
+                        },
+                        onValueChangeFinished = {
+                            isDraggingSeekbar = false
+                            lastSeekTime = System.currentTimeMillis()
+                            lastSeekPos = dragSeekProgress
+                            onSeekTo((dragSeekProgress * safeDur).toInt())
+                        },
+                        modifier = Modifier.weight(1f),
+                        activeTrackColor = dynamicAccentColor,
+                        inactiveTrackColor = contentColor.copy(alpha = 0.2f),
+                        thumbColor = dynamicAccentColor,
+                        thumbRadius = 6.dp,
+                        waveAmplitudeWhenPlaying = 3.dp,
+                        waveLength = 36.dp,
+                        thumbLineHeightWhenInteracting = 16.dp
+                    )
+
+                    Text(
+                        text = formatLyricsTime(duration),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = contentColor.copy(alpha = 0.8f),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
 }

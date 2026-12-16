@@ -13,7 +13,7 @@
 
         <item name="android:fontFamily">@font/google_sans_flex</item>
         <item name="fontFamily">@font/google_sans_flex</item>
-        <item name="android:fontVariationSettings">"'wght' 400, 'ROND' 35"</item>
+        <item name="android:fontVariationSettings" tools:targetApi="28">"'wght' 400, 'ROND' 35"</item>
         <item name="fontVariationSettings">"'wght' 400, 'ROND' 35"</item>
 
         <item name="textAppearanceDisplayLarge">@style/TextAppearance.SpatialFlow.DisplayLarge</item>
@@ -35,11 +35,11 @@
         <!-- System bars styling -->
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="28">shortEdges</item>
         <item name="android:enforceStatusBarContrast" tools:targetApi="29">false</item>
         <item name="android:enforceNavigationBarContrast" tools:targetApi="29">false</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar" tools:ignore="NewApi">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
 
         <!-- Material 3 Expressive System Tokens -->
         <item name="motionDurationShort1">200</item>
@@ -76,10 +76,10 @@
     <style name="TextAppearance.SpatialFlow.DisplayLarge" parent="TextAppearance.Material3.DisplayLarge">
         <item name="android:textSize">57sp</item>
         <item name="android:letterSpacing">0</item>
-        <item name="android:lineHeight">68sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">68sp</item>
         <item name="android:fontFamily">@font/google_sans_flex</item>
         <item name="fontFamily">@font/google_sans_flex</item>
-        <item name="android:fontVariationSettings">"'wght' 590, 'opsz' 48, 'slnt' -3, 'ROND' 85, 'GRAD' 3"</item>
+        <item name="android:fontVariationSettings" tools:targetApi="28">"'wght' 590, 'opsz' 48, 'slnt' -3, 'ROND' 85, 'GRAD' 3"</item>
         <item name="fontVariationSettings">"'wght' 590, 'opsz' 48, 'slnt' -3, 'ROND' 85, 'GRAD' 3"</item>
     </style>
 
@@ -108,10 +108,10 @@
     <style name="TextAppearance.SpatialFlow.HeadlineMedium" parent="TextAppearance.Material3.HeadlineMedium">
         <item name="android:textSize">28sp</item>
         <item name="android:letterSpacing">0.018</item>
-        <item name="android:lineHeight">42sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">42sp</item>
         <item name="android:fontFamily">@font/google_sans_flex</item>
         <item name="fontFamily">@font/google_sans_flex</item>
-        <item name="android:fontVariationSettings">"'wght' 560, 'opsz' 28, 'ROND' 80, 'GRAD' 3"</item>
+        <item name="android:fontVariationSettings" tools:targetApi="28">"'wght' 560, 'opsz' 28, 'ROND' 80, 'GRAD' 3"</item>
         <item name="fontVariationSettings">"'wght' 560, 'opsz' 28, 'ROND' 80, 'GRAD' 3"</item>
     </style>
 
@@ -127,7 +127,7 @@
         <item name="android:textSize">34sp</item>
         <item name="android:fontFamily">@font/google_sans_flex</item>
         <item name="fontFamily">@font/google_sans_flex</item>
-        <item name="android:fontVariationSettings">"'wght' 450, 'opsz' 20, 'ROND' 0"</item>
+        <item name="android:fontVariationSettings" tools:targetApi="28">"'wght' 450, 'opsz' 20, 'ROND' 0"</item>
         <item name="fontVariationSettings">"'wght' 450, 'opsz' 20, 'ROND' 0"</item>
     </style>
 
@@ -135,10 +135,10 @@
     <style name="TextAppearance.SpatialFlow.TitleLarge" parent="TextAppearance.Material3.TitleLarge">
         <item name="android:textSize">22sp</item>
         <item name="android:letterSpacing">0.023</item>
-        <item name="android:lineHeight">32sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">32sp</item>
         <item name="android:fontFamily">@font/google_sans_flex</item>
         <item name="fontFamily">@font/google_sans_flex</item>
-        <item name="android:fontVariationSettings">"'wght' 560, 'opsz' 28, 'ROND' 80, 'GRAD' 3"</item>
+        <item name="android:fontVariationSettings" tools:targetApi="28">"'wght' 560, 'opsz' 28, 'ROND' 80, 'GRAD' 3"</item>
         <item name="fontVariationSettings">"'wght' 560, 'opsz' 28, 'ROND' 80, 'GRAD' 3"</item>
     </style>
 
@@ -160,20 +160,20 @@
     <style name="TextAppearance.SpatialFlow.BodyLarge" parent="TextAppearance.Material3.BodyLarge">
         <item name="android:textSize">16sp</item>
         <item name="android:letterSpacing">0.05</item>
-        <item name="android:lineHeight">28sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">28sp</item>
         <item name="android:fontFamily">@font/google_sans_flex</item>
         <item name="fontFamily">@font/google_sans_flex</item>
-        <item name="android:fontVariationSettings">"'wght' 450, 'opsz' 16, 'ROND' 85, 'GRAD' 4"</item>
+        <item name="android:fontVariationSettings" tools:targetApi="28">"'wght' 450, 'opsz' 16, 'ROND' 85, 'GRAD' 4"</item>
         <item name="fontVariationSettings">"'wght' 450, 'opsz' 16, 'ROND' 85, 'GRAD' 4"</item>
     </style>
 
     <style name="TextAppearance.SpatialFlow.BodyMedium" parent="TextAppearance.Material3.BodyMedium">
         <item name="android:textSize">14sp</item>
         <item name="android:letterSpacing">0.036</item>
-        <item name="android:lineHeight">24sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">24sp</item>
         <item name="android:fontFamily">@font/google_sans_flex</item>
         <item name="fontFamily">@font/google_sans_flex</item>
-        <item name="android:fontVariationSettings">"'wght' 450, 'opsz' 16, 'ROND' 85, 'GRAD' 4"</item>
+        <item name="android:fontVariationSettings" tools:targetApi="28">"'wght' 450, 'opsz' 16, 'ROND' 85, 'GRAD' 4"</item>
         <item name="fontVariationSettings">"'wght' 450, 'opsz' 16, 'ROND' 85, 'GRAD' 4"</item>
     </style>
 
@@ -188,10 +188,10 @@
     <style name="TextAppearance.SpatialFlow.LabelLarge" parent="TextAppearance.Material3.LabelLarge">
         <item name="android:textSize">14sp</item>
         <item name="android:letterSpacing">0.007</item>
-        <item name="android:lineHeight">20sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">20sp</item>
         <item name="android:fontFamily">@font/google_sans_flex</item>
         <item name="fontFamily">@font/google_sans_flex</item>
-        <item name="android:fontVariationSettings">"'wght' 550, 'opsz' 18, 'ROND' 65, 'GRAD' 4"</item>
+        <item name="android:fontVariationSettings" tools:targetApi="28">"'wght' 550, 'opsz' 18, 'ROND' 65, 'GRAD' 4"</item>
         <item name="fontVariationSettings">"'wght' 550, 'opsz' 18, 'ROND' 65, 'GRAD' 4"</item>
     </style>
 
@@ -205,10 +205,10 @@
     <style name="TextAppearance.SpatialFlow.LabelSmall" parent="TextAppearance.Material3.LabelSmall">
         <item name="android:textSize">11sp</item>
         <item name="android:letterSpacing">0.045</item>
-        <item name="android:lineHeight">16sp</item>
+        <item name="android:lineHeight" tools:targetApi="28">16sp</item>
         <item name="android:fontFamily">@font/google_sans_flex</item>
         <item name="fontFamily">@font/google_sans_flex</item>
-        <item name="android:fontVariationSettings">"'wght' 490, 'opsz' 12, 'ROND' 50, 'GRAD' 3"</item>
+        <item name="android:fontVariationSettings" tools:targetApi="28">"'wght' 490, 'opsz' 12, 'ROND' 50, 'GRAD' 3"</item>
         <item name="fontVariationSettings">"'wght' 490, 'opsz' 12, 'ROND' 50, 'GRAD' 3"</item>
     </style>
 

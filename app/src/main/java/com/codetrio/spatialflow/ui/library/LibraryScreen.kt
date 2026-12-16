@@ -1,9 +1,13 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 @file:Suppress("NULLABILITY_MISMATCH_BASED_ON_JAVA_ANNOTATIONS",
     "TYPE_MISMATCH_BASED_ON_JAVA_ANNOTATIONS"
 )
 
 package com.codetrio.spatialflow.ui.library
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.IconButtonDefaults
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -30,12 +34,15 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.rounded.Explicit
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
@@ -114,7 +121,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -122,13 +128,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -342,7 +350,7 @@ fun LibraryScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            IconButton(onClick = { showHistoryScreen = true }) {
+                            IconButton(onClick = { showHistoryScreen = true }, shapes = ExpressiveButtonTokens.iconShapes()) {
                                 Icon(
                                     painter = painterResource(id = R.drawable.ic_history),
                                     contentDescription = "Listening History",
@@ -363,13 +371,15 @@ fun LibraryScreen(
                                     contentDescription = "Account Settings",
                                     size = ImageSemanticSize.AvatarSmall,
                                     shape = CircleShape,
+                                    innerBorder = null,
+                                    showShimmer = false,
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(48.dp)
                                         .clickable { showAccountScreen = true },
                                     contentScale = ContentScale.Crop
                                 )
                             } else {
-                                IconButton(onClick = { showAccountScreen = true }) {
+                                IconButton(onClick = { showAccountScreen = true }, shapes = ExpressiveButtonTokens.iconShapes()) {
                                     Icon(
                                         imageVector = Icons.Default.AccountCircle,
                                         contentDescription = "Account Settings",
@@ -495,7 +505,11 @@ fun LibraryScreen(
                             state = pullToRefreshState,
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            Column(modifier = Modifier.fillMaxSize()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .imePadding()
+                            ) {
                                 // Search Bar
                                 OutlinedTextField(
                                     value = searchQuery,
@@ -504,8 +518,8 @@ fun LibraryScreen(
                                     leadingIcon = { Icon(Icons.Default.Search, null) },
                                     trailingIcon = {
                                         if (searchQuery.isNotEmpty()) {
-                                            IconButton(onClick = { searchQuery = "" }) {
-                                                Icon(Icons.Default.Clear, null)
+                                            IconButton(onClick = { searchQuery = "" }, shapes = ExpressiveButtonTokens.iconShapes()) {
+                                                Icon(Icons.Default.Clear, contentDescription = "Clear search")
                                             }
                                         }
                                     },
@@ -626,7 +640,8 @@ fun LibraryScreen(
                                                     }
                                                 },
                                                 enabled = hasSdCard,
-                                                modifier = Modifier.size(36.dp)
+                                                modifier = Modifier.size(36.dp),
+                                                shapes = ExpressiveButtonTokens.iconShapes()
                                             ) {
                                                 val icon = if (storageFilter == "SD_CARD") Icons.Rounded.SdCard else Icons.Rounded.Smartphone
                                                 val tintColor = if (!hasSdCard) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
@@ -644,7 +659,8 @@ fun LibraryScreen(
                                             // Trailing Button: Sort & View Options
                                             IconButton(
                                                 onClick = { showSortMenu = true },
-                                                modifier = Modifier.size(36.dp)
+                                                modifier = Modifier.size(36.dp),
+                                                shapes = ExpressiveButtonTokens.iconShapes()
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Rounded.Tune,
@@ -703,7 +719,11 @@ fun LibraryScreen(
                                         contentPadding = PaddingValues(bottom = 160.dp),
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        itemsIndexed(groupSongs, key = { idx, song -> "grp_song_${idx}_${song.id}" }) { idx, song ->
+                                        itemsIndexed(
+                                            items = groupSongs,
+                                            key = { _, song -> "grp_song_${song.id}" },
+                                            contentType = { _, _ -> "device_song_item" }
+                                        ) { idx, song ->
                                             val isPlaying = currentSong?.id == song.id
                                             val isFav = favoriteIds.contains(song.id)
                                             SongListItem(
@@ -741,14 +761,13 @@ fun LibraryScreen(
                                         }
                                     } else if (isGridView) {
                                         LazyVerticalGrid(
-                                            columns = GridCells.Fixed(2),
+                                            columns = rememberAdaptiveGridCells(),
                                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 160.dp),
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                             verticalArrangement = Arrangement.spacedBy(12.dp),
                                             modifier = Modifier.fillMaxSize().weight(1f)
                                         ) {
-                                            items(sortedSongs.size, key = { idx -> "sp_grid_${idx}_${sortedSongs[idx].id}" }) { idx ->
-                                                val song = sortedSongs[idx]
+                                            items(sortedSongs, key = { it.id }, contentType = { "song_grid_card" }) { song ->
                                                 DeviceSongGridCard(
                                                     song = song,
                                                     isPlaying = currentSong?.id == song.id,
@@ -765,7 +784,11 @@ fun LibraryScreen(
                                             contentPadding = PaddingValues(bottom = 160.dp),
                                             verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
-                                            itemsIndexed(sortedSongs, key = { idx, song -> "sp_lst_${idx}_${song.id}" }) { idx, song ->
+                                            itemsIndexed(
+                                                items = sortedSongs,
+                                                key = { _, song -> "sp_lst_${song.id}" },
+                                                contentType = { _, _ -> "device_song_item" }
+                                            ) { idx, song ->
                                                 SongListItem(
                                                     song = song,
                                                     isPlaying = currentSong?.id == song.id,
@@ -834,14 +857,13 @@ fun LibraryScreen(
                                         }
                                     } else if (isGridView) {
                                         LazyVerticalGrid(
-                                            columns = GridCells.Fixed(2),
+                                            columns = rememberAdaptiveGridCells(),
                                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 160.dp),
                                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                                             verticalArrangement = Arrangement.spacedBy(14.dp),
                                             modifier = Modifier.fillMaxSize().weight(1f)
                                         ) {
-                                            items(groupedItems.size, key = { idx -> "grp_grid_${idx}_${groupedItems[idx].title}" }) { idx ->
-                                                val item = groupedItems[idx]
+                                            items(groupedItems, key = { it.title }, contentType = { "group_grid_card" }) { item ->
                                                 DeviceGroupGridCard(
                                                     item = item,
                                                     onClick = {
@@ -856,8 +878,7 @@ fun LibraryScreen(
                                             contentPadding = PaddingValues(bottom = 160.dp),
                                             verticalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
-                                            items(groupedItems.size, key = { idx -> "grp_lst_${idx}_${groupedItems[idx].title}" }) { idx ->
-                                                val item = groupedItems[idx]
+                                            items(groupedItems, key = { it.title }, contentType = { "group_list_item" }) { item ->
                                                 ListItem(
                                                     headlineContent = {
                                                         Text(item.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -998,7 +1019,7 @@ fun LibraryScreen(
 
         // Song 3-Dot Menu Bottom Sheet
         selectedSongForMenu?.let { song ->
-            val isPinned = exploreViewModel?.uiState?.collectAsState()?.value?.pinnedSpeedDialIds?.contains(song.videoId) == true
+            val isPinned = exploreViewModel?.uiState?.collectAsStateWithLifecycle()?.value?.pinnedSpeedDialIds?.contains(song.videoId) == true
             if (exploreViewModel != null) {
                 OnlineSongBottomSheet(
                     song = song,
@@ -1210,7 +1231,14 @@ fun SongListItem(
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (song.isExplicit) {
-                        com.codetrio.spatialflow.ui.components.ExplicitBadge(modifier = Modifier.padding(end = 6.dp))
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Rounded.Explicit,
+                            contentDescription = "Explicit",
+                            tint = subTextColor.copy(alpha = 0.8f),
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .size(17.dp)
+                        )
                     }
                     Text(
                         text = song.artist,
@@ -1271,7 +1299,7 @@ private fun UnifiedLibraryContent(
                     Spacer(modifier = Modifier.height(24.dp))
                     Button(
                         onClick = onSignInClick,
-                        shape = CircleShape,
+                        shapes = ExpressiveButtonTokens.shapes(),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1370,6 +1398,7 @@ private fun UnifiedLibraryContent(
 
         if (onlineSongs.isNotEmpty()) {
             list.add(object : UnifiedLibraryItem {
+                override val id = "liked_songs"
                 override val title = "Liked Songs"
                 override val thumbnailUrl = onlineSongs.firstOrNull()?.thumbnailUrl
                 override val subtitle = "Auto playlist • ${onlineSongs.size} songs"
@@ -1384,6 +1413,7 @@ private fun UnifiedLibraryContent(
 
         onlinePlaylists.forEach { playlist ->
             list.add(object : UnifiedLibraryItem {
+                override val id = "pl_${playlist.playlistId}"
                 override val title = playlist.title
                 override val thumbnailUrl = playlist.thumbnailUrl
                 override val subtitle = "Playlist" + (if (playlist.songCount?.isNotEmpty() == true) " • ${playlist.songCount}" else "")
@@ -1401,6 +1431,7 @@ private fun UnifiedLibraryContent(
 
         onlineAlbums.forEach { album ->
             list.add(object : UnifiedLibraryItem {
+                override val id = "alb_${album.browseId}"
                 override val title = album.title
                 override val thumbnailUrl = album.thumbnailUrl
                 override val subtitle = "Album" + (if (album.artists.isNotEmpty()) " • ${album.artists.firstOrNull()?.name}" else "")
@@ -1415,6 +1446,7 @@ private fun UnifiedLibraryContent(
 
         onlineArtists.forEach { artist ->
             list.add(object : UnifiedLibraryItem {
+                override val id = "art_${artist.browseId}"
                 override val title = artist.title
                 override val thumbnailUrl = artist.thumbnailUrl
                 override val subtitle = "Artist"
@@ -1429,6 +1461,7 @@ private fun UnifiedLibraryContent(
 
         onlinePodcasts.forEach { podcast ->
             list.add(object : UnifiedLibraryItem {
+                override val id = "pod_${podcast.playlistId}"
                 override val title = podcast.title
                 override val thumbnailUrl = podcast.thumbnailUrl
                 override val subtitle = "Podcast"
@@ -1451,7 +1484,7 @@ private fun UnifiedLibraryContent(
         }
     } else {
         LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
+            columns = rememberAdaptiveGridCells(),
             contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 160.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -1459,7 +1492,11 @@ private fun UnifiedLibraryContent(
                 .fillMaxSize()
                 .nestedScroll(nestedScrollConnection)
         ) {
-            items(unifiedItems) { item ->
+            items(
+                items = unifiedItems,
+                key = { it.id },
+                contentType = { "unified_card" }
+            ) { item ->
                 UnifiedLibraryCard(item)
             }
         }
@@ -1467,6 +1504,7 @@ private fun UnifiedLibraryContent(
 }
 
 private interface UnifiedLibraryItem {
+    val id: String
     val title: String
     val thumbnailUrl: String?
     val subtitle: String
@@ -1552,7 +1590,24 @@ private fun PlaylistsTabContent(
     isLoggedIn: Boolean
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val activity = remember { getActivityFromContext(context) as? androidx.fragment.app.FragmentActivity }
+
+    val importPlaylistLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri: android.net.Uri? ->
+        if (uri != null) {
+            coroutineScope.launch {
+                com.codetrio.spatialflow.ui.SnackbarController.showMessage("Importing playlist...")
+                val result = com.codetrio.spatialflow.util.PlaylistTransferManager.importPlaylistToDatabase(context, uri)
+                result.onSuccess { (playlist, count) ->
+                    com.codetrio.spatialflow.ui.SnackbarController.showMessage("Imported '${playlist.title}' ($count tracks)")
+                }.onFailure { err ->
+                    com.codetrio.spatialflow.ui.SnackbarController.showMessage("Import failed: ${err.localizedMessage ?: "Unknown error"}")
+                }
+            }
+        }
+    }
 
     val accountViewModel = remember(activity) {
         activity?.let { ViewModelProvider(it)[AccountViewModel::class.java] }
@@ -1688,7 +1743,9 @@ private fun PlaylistsTabContent(
                     onValueChange = { name = it },
                     label = { Text("Playlist Name") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .imePadding()
                 )
             },
             confirmButton = {
@@ -1699,13 +1756,14 @@ private fun PlaylistsTabContent(
                             showCreatePlaylistDialog = false
                         }
                     },
-                    enabled = name.isNotBlank()
+                    enabled = name.isNotBlank(),
+                    shapes = ExpressiveButtonTokens.shapes()
                 ) {
                     Text("Create")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCreatePlaylistDialog = false }) {
+                TextButton(onClick = { showCreatePlaylistDialog = false }, shapes = ExpressiveButtonTokens.shapes()) {
                     Text("Cancel")
                 }
             }
@@ -1737,12 +1795,31 @@ private fun PlaylistsTabContent(
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            IconButton(onClick = { showCreatePlaylistDialog = true }) {
-                Icon(
-                    Icons.Default.Add,
-                    contentDescription = "Create Playlist",
-                    tint = MaterialTheme.colorScheme.primary
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = {
+                    importPlaylistLauncher.launch(
+                        arrayOf(
+                            "audio/*",
+                            "application/*",
+                            "text/*",
+                            "*/*"
+                        )
+                    )
+                },
+    shapes = ExpressiveButtonTokens.iconShapes()) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowUpward,
+                        contentDescription = "Import Playlist",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(onClick = { showCreatePlaylistDialog = true }, shapes = ExpressiveButtonTokens.iconShapes()) {
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = "Create Playlist",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
 
@@ -1769,7 +1846,11 @@ private fun PlaylistsTabContent(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                items(localPlaylists) { playlist ->
+                items(
+                    items = localPlaylists,
+                    key = { "loc_pl_${it.id}" },
+                    contentType = { "local_playlist_card" }
+                ) { playlist ->
                     Column(
                         modifier = Modifier
                             .width(120.dp)
@@ -1832,7 +1913,7 @@ private fun PlaylistsTabContent(
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
+                    columns = rememberAdaptiveGridCells(),
                     contentPadding = PaddingValues(bottom = 160.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -1841,7 +1922,11 @@ private fun PlaylistsTabContent(
                         .weight(1f)
                         .nestedScroll(nestedScrollConnection)
                 ) {
-                    items(onlinePlaylists) { playlist ->
+                    items(
+                        items = onlinePlaylists,
+                        key = { "on_pl_${it.playlistId}" },
+                        contentType = { "online_playlist_card" }
+                    ) { playlist ->
                         OnlinePlaylistCard(
                             playlist = playlist,
                             onClick = {
@@ -1902,6 +1987,20 @@ private fun LocalPlaylistDetailsBottomSheet(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val context = LocalContext.current
+                    var showExportSheet by remember { mutableStateOf(false) }
+
+                    // Export playlist button
+                    IconButton(
+                        onClick = { showExportSheet = true },
+                        shapes = ExpressiveButtonTokens.iconShapes()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDownward,
+                            contentDescription = "Export Playlist",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
                     // Share playlist button
                     IconButton(
                         onClick = {
@@ -1927,7 +2026,8 @@ private fun LocalPlaylistDetailsBottomSheet(
                             }
                             val shareIntent = Intent.createChooser(sendIntent, "Share Playlist")
                             context.startActivity(shareIntent)
-                        }
+                        },
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Share,
@@ -1941,12 +2041,21 @@ private fun LocalPlaylistDetailsBottomSheet(
                         onClick = {
                             viewModel.deleteLocalPlaylist(playlist.id)
                             onDismiss()
-                        }
+                        },
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(
                             Icons.Default.Delete,
                             contentDescription = "Delete Playlist",
                             tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    if (showExportSheet) {
+                        com.codetrio.spatialflow.ui.dialogs.PlaylistExportBottomSheet(
+                            playlist = playlist,
+                            songs = songsEntity,
+                            onDismissRequest = { showExportSheet = false }
                         )
                     }
                 }
@@ -1972,7 +2081,8 @@ private fun LocalPlaylistDetailsBottomSheet(
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
+                        ),
+                        shapes = ExpressiveButtonTokens.shapes()
                     ) {
                         Icon(Icons.Default.PlayArrow, null)
                         Spacer(Modifier.width(8.dp))
@@ -1988,7 +2098,8 @@ private fun LocalPlaylistDetailsBottomSheet(
                             }
                             onDismiss()
                         },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        shapes = ExpressiveButtonTokens.shapes()
                     ) {
                         Icon(Icons.Default.Shuffle, null)
                         Spacer(Modifier.width(8.dp))
@@ -2021,7 +2132,11 @@ private fun LocalPlaylistDetailsBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
-                    items(songs) { song ->
+                    items(
+                        items = songs,
+                        key = { "song_${it.id}" },
+                        contentType = { "device_song_row" }
+                    ) { song ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
@@ -2089,7 +2204,8 @@ private fun LocalPlaylistDetailsBottomSheet(
                                 IconButton(
                                     onClick = {
                                         viewModel.removeSongFromLocalPlaylist(playlist.id, song.videoId ?: song.id.toString())
-                                    }
+                                    },
+                                    shapes = ExpressiveButtonTokens.iconShapes()
                                 ) {
                                     Icon(
                                         Icons.Default.Close,
@@ -2223,7 +2339,7 @@ private fun PodcastsTabContent(nestedScrollConnection: androidx.compose.ui.input
                         contentDescription = null,
                         modifier = Modifier
                             .size(80.dp)
-                            .alpha(0.6f),
+                            .graphicsLayer { alpha = 0.6f },
                         tint = MaterialTheme.colorScheme.primary
                     )
                     Spacer(modifier = Modifier.height(16.dp))
@@ -2237,7 +2353,7 @@ private fun PodcastsTabContent(nestedScrollConnection: androidx.compose.ui.input
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
+                columns = rememberAdaptiveGridCells(),
                 contentPadding = PaddingValues(bottom = 160.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -2246,7 +2362,11 @@ private fun PodcastsTabContent(nestedScrollConnection: androidx.compose.ui.input
                     .weight(1f)
                     .nestedScroll(nestedScrollConnection)
             ) {
-                items(onlinePodcasts) { podcast ->
+                items(
+                    items = onlinePodcasts,
+                    key = { "pod_${it.playlistId}" },
+                    contentType = { "podcast_card" }
+                ) { podcast ->
                     OnlinePlaylistCard(podcast, onClick = {
                         exploreViewModel?.cameFromLibrary = true
                         exploreViewModel?.loadPlaylist(podcast.playlistId)
@@ -2305,7 +2425,11 @@ private fun SongsTabContent(nestedScrollConnection: androidx.compose.ui.input.ne
                 contentPadding = PaddingValues(bottom = 160.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(onlineSongs) { song ->
+                items(
+                    items = onlineSongs,
+                    key = { "on_song_${it.videoId}" },
+                    contentType = { "liked_song_row" }
+                ) { song ->
                     ListItem(
                         headlineContent = { Text(song.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         supportingContent = { Text(song.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -2394,7 +2518,7 @@ private fun AlbumsTabContent(nestedScrollConnection: androidx.compose.ui.input.n
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
+                columns = rememberAdaptiveGridCells(),
                 contentPadding = PaddingValues(bottom = 160.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -2403,7 +2527,11 @@ private fun AlbumsTabContent(nestedScrollConnection: androidx.compose.ui.input.n
                     .weight(1f)
                     .nestedScroll(nestedScrollConnection)
             ) {
-                items(onlineAlbums) { album ->
+                items(
+                    items = onlineAlbums,
+                    key = { "album_${it.browseId}" },
+                    contentType = { "online_album_card" }
+                ) { album ->
                     OnlineAlbumCard(album, onClick = {
                         exploreViewModel?.cameFromLibrary = true
                         exploreViewModel?.loadAlbum(album.browseId)
@@ -2522,7 +2650,7 @@ private fun ArtistsTabContent(nestedScrollConnection: androidx.compose.ui.input.
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
+                columns = rememberAdaptiveGridCells(),
                 contentPadding = PaddingValues(bottom = 160.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -2531,7 +2659,11 @@ private fun ArtistsTabContent(nestedScrollConnection: androidx.compose.ui.input.
                     .weight(1f)
                     .nestedScroll(nestedScrollConnection)
             ) {
-                items(onlineArtists) { artist ->
+                items(
+                    items = onlineArtists,
+                    key = { "artist_${it.browseId}" },
+                    contentType = { "online_artist_card" }
+                ) { artist ->
                     OnlineArtistCard(artist, onClick = {
                         exploreViewModel?.cameFromLibrary = true
                         exploreViewModel?.loadArtist(artist.browseId, artist.thumbnailUrl)
@@ -2716,6 +2848,8 @@ private fun RecapTabContent(
         val heroSong = remember(data.topSongs) { data.topSongs.firstOrNull() }
         val heroArtist = remember(data.topArtists) { data.topArtists.firstOrNull() }
 
+        val topFiveSongs = remember(data.topSongs) { data.topSongs.take(5) }
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -2723,7 +2857,7 @@ private fun RecapTabContent(
             contentPadding = PaddingValues(bottom = 160.dp)
         ) {
             // Time Range Filter Row
-            item {
+            item(key = "recap_time_range", contentType = "recap_time_range") {
                 SingleChoiceSegmentedButtonRow(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2742,7 +2876,7 @@ private fun RecapTabContent(
             }
 
             // Solid Recap Story Launch Card
-            item {
+            item(key = "recap_launch_card", contentType = "recap_launch_card") {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2902,7 +3036,7 @@ private fun RecapTabContent(
                         // Action Button: Only button to show Recap
                         Button(
                             onClick = { showStoryDialog = true },
-                            shape = RoundedCornerShape(16.dp),
+                            shapes = ExpressiveButtonTokens.shapes(),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary
@@ -2925,7 +3059,7 @@ private fun RecapTabContent(
 
             // Top Songs Quick Shelf
             if (data.topSongs.isNotEmpty()) {
-                item {
+                item(key = "recap_top_songs_header", contentType = "section_header") {
                     Text(
                         text = "Top Played Songs",
                         style = MaterialTheme.typography.titleMedium,
@@ -2935,8 +3069,12 @@ private fun RecapTabContent(
                     )
                 }
 
-                items(data.topSongs.take(5)) { song ->
-                    val rank = data.topSongs.indexOf(song) + 1
+                itemsIndexed(
+                    items = topFiveSongs,
+                    key = { _, song -> "top_${song.songId}" },
+                    contentType = { _, _ -> "top_song_row" }
+                ) { index, song ->
+                    val rank = index + 1
                     ListItem(
                         headlineContent = {
                             Text(song.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -3020,7 +3158,7 @@ private fun RecapTabContent(
 
             // Top Artists Quick Shelf
             if (data.topArtists.isNotEmpty()) {
-                item {
+                item(key = "recap_top_artists_header", contentType = "section_header") {
                     Text(
                         text = "Top Artists",
                         style = MaterialTheme.typography.titleMedium,
@@ -3030,12 +3168,16 @@ private fun RecapTabContent(
                     )
                 }
 
-                item {
+                item(key = "recap_top_artists_row", contentType = "top_artists_row") {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 20.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        items(data.topArtists) { item ->
+                        items(
+                            items = data.topArtists,
+                            key = { "top_art_${it.artist}" },
+                            contentType = { "top_artist_chip" }
+                        ) { item ->
                             val imageUrl = viewModel.artistProfileMap[item.artist]
                                 ?: item.thumbnailUrl
                                 ?: data.topSongs.firstOrNull {
@@ -3127,6 +3269,16 @@ private fun getActivityFromContext(context: Context): Activity? {
 
 private fun navigateToExplore(activity: Activity?) {
     (activity as? MainActivity)?.showArtistPage(null, null)
+}
+
+@Composable
+private fun rememberAdaptiveGridCells(minSize: androidx.compose.ui.unit.Dp = 170.dp): GridCells {
+    val density = LocalDensity.current
+    val containerWidthPx = LocalWindowInfo.current.containerSize.width
+    val widthDp = with(density) { containerWidthPx.toDp() }
+    return remember(widthDp, minSize) {
+        if (widthDp >= 600.dp) GridCells.Adaptive(minSize = minSize) else GridCells.Fixed(2)
+    }
 }
 
 // ─── Device Files Helpers & Segmented View Toggle ──────────────────────────────────────

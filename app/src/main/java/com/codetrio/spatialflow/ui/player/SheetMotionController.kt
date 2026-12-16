@@ -9,17 +9,12 @@ import androidx.compose.foundation.MutatorMutex
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
-/**
- * Centralizes sheet motion updates so animation/snap logic lives in one place.
- * Design adopted from PixelPlayer: Uses MutatorMutex so that gesture drags and fling animations
- * cleanly cancel and coordinate without race conditions, touch fighting, or stuck sheets.
- */
 class SheetMotionController(
     private val sheetProgress: Animatable<Float, AnimationVector1D>,
     private val mutex: MutatorMutex,
     private val defaultOpenSpec: AnimationSpec<Float> = spring(
         dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 380f
+        stiffness = 220f
     ),
     private val defaultCloseSpec: AnimationSpec<Float> = spring(
         dampingRatio = Spring.DampingRatioNoBouncy,

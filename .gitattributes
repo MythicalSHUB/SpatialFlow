@@ -1,7 +1,7 @@
 # Auto detect text files and perform LF normalization
 * text=auto
 
-# Shell scripts and executables must always have LF line endings for Linux/macOS/CI/F-Droid
+# Shell scripts and executables must always have LF line endings for Linux/macOS/CI
 gradlew text eol=lf
 *.sh text eol=lf
 

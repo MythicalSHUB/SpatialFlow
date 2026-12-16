@@ -2,6 +2,7 @@
 
 package com.codetrio.spatialflow.ui.lastfm
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
@@ -18,10 +19,12 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -55,6 +58,7 @@ private val LastFmRed = Color(0xFFD51007)
  * Matches the GoogleSignInScreen and SpotifySignInScreen UX/UI architecture.
  */
 @SuppressLint("SetJavaScriptEnabled")
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun LastFmSignInScreen(
     lastFmViewModel: LastFmViewModel,
@@ -83,8 +87,13 @@ fun LastFmSignInScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            webViewRef?.stopLoading()
-            webViewRef?.destroy()
+            webViewRef?.apply {
+                stopLoading()
+                loadUrl("about:blank")
+                clearHistory()
+                removeAllViews()
+                destroy()
+            }
             webViewRef = null
         }
     }
@@ -125,13 +134,14 @@ fun LastFmSignInScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateUp) {
+                    IconButton(onClick = onNavigateUp, shapes = ExpressiveButtonTokens.iconShapes()) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
                     IconButton(
-                        onClick = { showManualConfigSheet = true }
+                        onClick = { showManualConfigSheet = true },
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(Icons.Default.Key, contentDescription = "Manual / API Key Login", tint = LastFmRed)
                     }
@@ -140,7 +150,8 @@ fun LastFmSignInScreen(
                             localErrorMsg = null
                             lastFmViewModel.clearError()
                             webViewRef?.reload()
-                        }
+                        },
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = "Reload Page")
                     }
@@ -152,7 +163,8 @@ fun LastFmSignInScreen(
                             CookieManager.getInstance().removeAllCookies(null)
                             webViewRef?.loadUrl(lastFmViewModel.getAuthUrl())
                             SnackbarController.showMessage("Session cleared. Refreshing Last.fm login...")
-                        }
+                        },
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(Icons.Default.Delete, contentDescription = "Clear Session")
                     }
@@ -167,6 +179,8 @@ fun LastFmSignInScreen(
             modifier = modifier
                 .fillMaxSize()
                 .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
                 .background(MaterialTheme.colorScheme.background)
         ) {
             // Animated Progress Bar
@@ -247,6 +261,15 @@ fun LastFmSignInScreen(
                                         return false
                                     }
 
+                                    override fun onReceivedSslError(
+                                        view: WebView?,
+                                        handler: android.webkit.SslErrorHandler?,
+                                        error: android.net.http.SslError?
+                                    ) {
+                                        handler?.cancel()
+                                        localErrorMsg = "SSL certificate verification failed. Connection blocked for your security."
+                                    }
+
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         super.onPageFinished(view, url)
                                         if (url != null && url.startsWith("spatialflow://lastfm-auth")) {
@@ -320,7 +343,8 @@ fun LastFmSignInScreen(
                                         colors = ButtonDefaults.filledTonalButtonColors(
                                             containerColor = MaterialTheme.colorScheme.error,
                                             contentColor = MaterialTheme.colorScheme.onError
-                                        )
+                                        ),
+                                        shapes = ExpressiveButtonTokens.shapes()
                                     ) {
                                         Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
@@ -350,7 +374,7 @@ fun LastFmSignInScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    TextButton(onClick = { showManualConfigSheet = true }) {
+                    TextButton(onClick = { showManualConfigSheet = true }, shapes = ExpressiveButtonTokens.shapes()) {
                         Text("Options", color = LastFmRed, fontWeight = FontWeight.SemiBold)
                     }
                 }
@@ -379,6 +403,7 @@ fun LastFmSignInScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun LastFmManualConfigSheet(
     viewModel: LastFmViewModel,
@@ -407,8 +432,10 @@ private fun LastFmManualConfigSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 16.dp)
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
@@ -484,7 +511,7 @@ private fun LastFmManualConfigSheet(
                     label = { Text("Last.fm Password") },
                     leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                     trailingIcon = {
-                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                        IconButton(onClick = { passwordVisible = !passwordVisible }, shapes = ExpressiveButtonTokens.iconShapes()) {
                             Icon(
                                 imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                                 contentDescription = if (passwordVisible) "Hide password" else "Show password"
@@ -521,13 +548,13 @@ private fun LastFmManualConfigSheet(
                     enabled = !isLoading,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(50.dp),
+                    shapes = ExpressiveButtonTokens.shapes()
                 ) {
                     if (isLoading) {
-                        CircularProgressIndicator(
+                        LoadingIndicator(
                             color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.5.dp
+                            modifier = Modifier.size(24.dp)
                         )
                     } else {
                         Text("Sign In Directly", fontWeight = FontWeight.Bold)
@@ -575,7 +602,8 @@ private fun LastFmManualConfigSheet(
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.last.fm/api/account/create"))
                         context.startActivity(intent)
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    shapes = ExpressiveButtonTokens.shapes()
                 ) {
                     Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
@@ -592,7 +620,8 @@ private fun LastFmManualConfigSheet(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(50.dp),
+                    shapes = ExpressiveButtonTokens.shapes()
                 ) {
                     Text("Save & Reload Sign In", fontWeight = FontWeight.Bold)
                 }
@@ -653,13 +682,13 @@ private fun LastFmManualConfigSheet(
                     enabled = !isLoading,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(50.dp),
+                    shapes = ExpressiveButtonTokens.shapes()
                 ) {
                     if (isLoading) {
-                        CircularProgressIndicator(
+                        LoadingIndicator(
                             color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.5.dp
+                            modifier = Modifier.size(24.dp)
                         )
                     } else {
                         Text("Connect with Session Key", fontWeight = FontWeight.Bold)

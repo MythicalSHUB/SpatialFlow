@@ -1,7 +1,12 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 @file:Suppress("DEPRECATION")
 
 package com.codetrio.spatialflow.ui
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.IconButtonDefaults
+import androidx.core.graphics.drawable.toBitmap
 import coil.imageLoader
 import com.codetrio.spatialflow.ui.explore.ImageSemanticSize
 import com.codetrio.spatialflow.ui.explore.SpatialImage
@@ -86,6 +91,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -93,6 +99,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -107,7 +114,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.bumptech.glide.Glide
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.ui.theme.SpatialFlowTheme
@@ -216,7 +222,7 @@ fun BottomSheetScaffoldContent(
 
     LaunchedEffect(song) {
         if (song != null) {
-            withContext(Dispatchers.IO) {
+            val loaded = withContext(Dispatchers.IO) {
                 val embedded = song.getEmbeddedPicture(context)
                 val model = embedded ?: song.getAlbumArtUri()
                 if (model != null) {
@@ -224,16 +230,17 @@ fun BottomSheetScaffoldContent(
                         val req = coil.request.ImageRequest.Builder(context)
                             .data(model)
                             .size(256, 256)
+                            .allowHardware(false)
                             .build()
                         val res = context.imageLoader.execute(req)
-                        albumArtBitmap = (res.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
-                    } catch (_: Exception) {
-                        try {
-                            albumArtBitmap = Glide.with(context).asBitmap().load(model).override(256).submit().get()
-                        } catch (_: Exception) { /* Fallback */ }
-                    }
-                }
+                        res.drawable?.let { d ->
+                            (d as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                                ?: d.toBitmap()
+                        }
+                    } catch (_: Exception) { null }
+                } else null
             }
+            albumArtBitmap = loaded
         }
     }
 
@@ -256,16 +263,16 @@ fun BottomSheetScaffoldContent(
             onSelectLocalPlaylist = { playlist ->
                 if (song != null) {
                     viewModel.addSongToLocalPlaylist(playlist.id, song)
-                    android.widget.Toast.makeText(context, "Added to '${playlist.title}'", android.widget.Toast.LENGTH_SHORT).show()
+                    SnackbarController.showMessage("Added to '${playlist.title}'")
                 }
                 showAddToPlaylistDialog = false
                 onDismiss()
             },
             onSelectOnlinePlaylist = { onlinePlaylist ->
                 if (song != null) {
-                    android.widget.Toast.makeText(context, "Adding to YouTube Music...", android.widget.Toast.LENGTH_SHORT).show()
+                    SnackbarController.showMessage("Adding to YouTube Music...")
                     viewModel.addSongToYouTubePlaylist(onlinePlaylist.playlistId, song) { success, msg ->
-                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                        SnackbarController.showMessage(msg)
                     }
                 }
                 showAddToPlaylistDialog = false
@@ -281,14 +288,14 @@ fun BottomSheetScaffoldContent(
             onConfirm = { name ->
                 if (!createIsOnline) {
                     viewModel.createLocalPlaylist(name)
-                    android.widget.Toast.makeText(context, "Created local playlist '$name'", android.widget.Toast.LENGTH_SHORT).show()
+                    SnackbarController.showMessage("Created local playlist '$name'")
                 } else {
-                    android.widget.Toast.makeText(context, "Creating YouTube Music playlist...", android.widget.Toast.LENGTH_SHORT).show()
+                    SnackbarController.showMessage("Creating YouTube Music playlist...")
                     viewModel.createYouTubePlaylist(name, song) { success, playlistId ->
                         if (success) {
-                            android.widget.Toast.makeText(context, "Created YouTube playlist '$name'", android.widget.Toast.LENGTH_SHORT).show()
+                            SnackbarController.showMessage("Created YouTube playlist '$name'")
                         } else {
-                            android.widget.Toast.makeText(context, "Failed to create YouTube playlist", android.widget.Toast.LENGTH_SHORT).show()
+                            SnackbarController.showMessage("Failed to create YouTube playlist")
                         }
                     }
                 }
@@ -568,12 +575,13 @@ fun HeaderSection(
                     onClick = onEdit,
                     modifier = Modifier
                         .size(32.dp)
-                        .offset(x = 6.dp, y = 6.dp)
-                        .background(MaterialTheme.colorScheme.primaryContainer, CircleShape)
+                        .offset { IntOffset(6.dp.roundToPx(), 6.dp.roundToPx()) }
+                        .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+                    shapes = ExpressiveButtonTokens.iconShapes()
                 ) {
                     Icon(
                         Icons.Filled.Edit,
-                        null,
+                        contentDescription = "Edit",
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(16.dp)
                     )
@@ -698,7 +706,7 @@ fun ActionButtonRow1(
         ) {
             Icon(
                 imageVector = if (favLocal) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                contentDescription = null,
+                contentDescription = if (favLocal) "Remove from favorites" else "Add to favorites",
                 tint = if (favLocal) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.size(32.dp)
             )
@@ -718,7 +726,7 @@ fun ActionButtonRow1(
                 contentColor = MaterialTheme.colorScheme.onTertiaryContainer
             )
         ) {
-            Icon(Icons.Filled.Share, null, modifier = Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onTertiaryContainer)
+            Icon(Icons.Filled.Share, contentDescription = "Share", modifier = Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onTertiaryContainer)
         }
     }
 
@@ -838,7 +846,11 @@ fun ActionButtonRow2(
             targetValue = if (downloadPressed) 1.4f else 1f,
             animationSpec = spring(dampingRatio = 0.7f, stiffness = 400f)
         )
-        val isDownloaded = remember(song) { song?.let { com.codetrio.spatialflow.util.SongDownloader.isSongDownloaded(context, it) } ?: false }
+        val isDownloaded by produceState(initialValue = false, song) {
+            value = withContext(Dispatchers.IO) {
+                song?.let { com.codetrio.spatialflow.util.SongDownloader.isSongDownloaded(context, it) } ?: false
+            }
+        }
         val isOnline = song?.videoId != null && !isDownloaded
 
         ToggleButton(
@@ -887,7 +899,6 @@ fun ActionButtonRow2(
     }
 }
 
-@SuppressLint("UseOfNonLambdaOffsetOverload")
 @Composable
 fun ExpressiveTabSwitcher(selectedTab: BottomSheetTab, onTabSelected: (BottomSheetTab) -> Unit) {
     val offset by animateDpAsState(
@@ -905,7 +916,7 @@ fun ExpressiveTabSwitcher(selectedTab: BottomSheetTab, onTabSelected: (BottomShe
     ) {
         Box(
             modifier = Modifier
-                .offset(x = offset)
+                .offset { IntOffset(offset.roundToPx(), 0) }
                 .width(160.dp)
                 .fillMaxHeight()
                 .padding(4.dp)

@@ -1,19 +1,35 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.library.recap
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.IconButtonDefaults
 import android.content.Intent
 import android.graphics.Bitmap
-import android.widget.Toast
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import com.codetrio.spatialflow.ui.SnackbarController
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,6 +39,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,12 +66,12 @@ import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
@@ -59,18 +80,25 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.viewinterop.AndroidView
+import com.codetrio.spatialflow.ui.player.fluidShaderBackground
 import com.codetrio.spatialflow.util.ComposeToImage
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -142,6 +170,9 @@ fun formatRecapPeriod(timeRangeLabel: String): String {
  * Adaptive single-line typography that dynamically scales its font size down so long titles
  * never wrap into multiple rows and never truncate with ellipses (...).
  */
+/**
+ * Adaptive single-line typography delegated to subcomposition-free [SpatialAdaptiveSingleLineText].
+ */
 @Composable
 fun RecapAdaptiveSingleLineText(
     text: String,
@@ -154,39 +185,17 @@ fun RecapAdaptiveSingleLineText(
     textAlign: TextAlign = TextAlign.Center,
     letterSpacing: TextUnit = TextUnit.Unspecified
 ) {
-    BoxWithConstraints(
+    SpatialAdaptiveSingleLineText(
+        text = text,
+        fontFamily = fontFamily,
+        fontWeight = fontWeight,
+        targetFontSize = targetFontSize,
+        minFontSize = minFontSize,
+        color = color,
         modifier = modifier,
-        contentAlignment = when (textAlign) {
-            TextAlign.Start, TextAlign.Left -> Alignment.CenterStart
-            TextAlign.End, TextAlign.Right -> Alignment.CenterEnd
-            else -> Alignment.Center
-        }
-    ) {
-        val density = LocalDensity.current
-        val widthDp = maxWidth.value
-        val charLength = text.length.coerceAtLeast(1)
-
-        val calculatedSp = if (widthDp > 0 && charLength > 0) {
-            val estimatedSp = (widthDp / (charLength * 0.58f))
-            estimatedSp.coerceIn(minFontSize.value, targetFontSize.value)
-        } else {
-            targetFontSize.value
-        }
-
-        Text(
-            text = text,
-            fontFamily = fontFamily,
-            fontWeight = fontWeight,
-            fontSize = calculatedSp.sp,
-            letterSpacing = letterSpacing,
-            lineHeight = (calculatedSp * 1.15f).sp,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Clip,
-            textAlign = textAlign,
-            color = color
-        )
-    }
+        textAlign = textAlign,
+        letterSpacing = letterSpacing
+    )
 }
 
 /**
@@ -211,42 +220,58 @@ fun RecapStoryDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-
-    val periodLabel = remember(timeRangeLabel) { formatRecapPeriod(timeRangeLabel) }
-    val heroSong   = remember(recap.topSongs)   { recap.topSongs.firstOrNull() }
-    val heroArtist = remember(recap.topArtists) { recap.topArtists.firstOrNull() }
-    val heroArtistImage = viewModel.artistProfileMap[heroArtist?.artist]
-        ?: heroArtist?.let { viewModel.getArtistProfileImage(it.artist) ?: it.thumbnailUrl }
-        ?: recap.topSongs.firstOrNull { s -> s.artist.equals(heroArtist?.artist, ignoreCase = true) }?.thumbnailUrl
-    val runnersUpSongs = remember(recap.topSongs) { recap.topSongs.drop(1).take(2) }
+    val haptic = LocalHapticFeedback.current
 
     val slideTheme = rememberRecapSlideTheme(
-        slide     = StorySlideType.GRAND_SUMMARY,
-        recap     = recap,
+        slide = StorySlideType.GRAND_SUMMARY,
+        recap = recap,
         viewModel = viewModel
     )
+    val heroArtworkUrl = remember(recap) {
+        recap.topSongs.firstOrNull()?.thumbnailUrl
+            ?: recap.topArtists.firstOrNull()?.let { viewModel.getArtistProfileImage(it.artist) ?: it.thumbnailUrl }
+    }
+    val fluidPalette by produceState(
+        initialValue = SpatialFluidPalette.fromRecapTheme(slideTheme),
+        key1 = heroArtworkUrl,
+        key2 = slideTheme
+    ) {
+        value = SpatialFluidPalette.extractFromUrl(context, heroArtworkUrl, slideTheme)
+    }
+    val preloadedArt by produceState(
+        initialValue = RecapPreloadedArt(),
+        key1 = recap
+    ) {
+        value = RecapExporter.preloadRecapArt(context, recap, viewModel)
+    }
 
-    val accent    = slideTheme.primary
-    val onAccent  = slideTheme.onPrimary
-    val sec       = slideTheme.secondaryContainer
-    val onSec     = slideTheme.onSecondaryContainer
-    val ter       = slideTheme.primaryContainer
-    val onTer     = slideTheme.onPrimaryContainer
-    val surfHigh  = slideTheme.surfaceContainerHigh
-    val onSurf    = slideTheme.onSurface
-    val bgColor   = slideTheme.surfaceContainerLowest
+    val accent = slideTheme.primary
+    val onAccent = slideTheme.onPrimary
+    val sec = slideTheme.secondaryContainer
+    val onSec = slideTheme.onSecondaryContainer
+    val sunnyShape = MaterialShapes.Sunny.toShape()
 
-    val topTrackShape = MaterialShapes.Cookie12Sided.toShape()
-    val sunnyShape    = MaterialShapes.Sunny.toShape()
-    val cookieShape   = MaterialShapes.Cookie4Sided.toShape()
-    val cloverId      = MaterialShapes.Clover4Leaf.toShape()
-
-    var isCapturing         by remember { mutableStateOf(false) }
-    var isPlaylistSaved     by remember { mutableStateOf(false) }
+    var isPlaylistSaved by remember { mutableStateOf(false) }
     var showDestinationPicker by remember { mutableStateOf(false) }
-    var isSavingToGallery   by remember { mutableStateOf(false) }
-    var isSharingRecap      by remember { mutableStateOf(false) }
+    var isSavingToGallery by remember { mutableStateOf(false) }
+    var isSharingRecap by remember { mutableStateOf(false) }
+    var offscreenHost by remember { mutableStateOf<ViewGroup?>(null) }
 
+    val timeline = remember(recap) { RecapTimeline() }
+    val recapTime = rememberRecapTime(running = true, held = { timeline.isHeld })
+
+    // Advance timeline from draw-phase clock without recomposing the chapter tree
+    LaunchedEffect(timeline, recapTime) {
+        var lastNanos = recapTime.frameNanos
+        snapshotFlow { recapTime.frameNanos }.collectLatest { now ->
+            val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.08f)
+            lastNanos = now
+            timeline.tick(dt)
+        }
+    }
+
+    val dragOffsetY = remember { Animatable(0f) }
+    val periodLabel = remember(timeRangeLabel) { formatRecapPeriod(timeRangeLabel) }
     val topSongItems = remember(recap.topSongs) {
         recap.topSongs.map { song ->
             if (song.songId.toLongOrNull() != null && !song.thumbnailUrl.isNullOrEmpty() && !song.thumbnailUrl.startsWith("http")) {
@@ -265,609 +290,344 @@ fun RecapStoryDialog(
             onDismissRequest = onDismissRequest,
             properties = DialogProperties(
                 usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
                 dismissOnBackPress = true,
-                dismissOnClickOutside = true
+                dismissOnClickOutside = false
             )
         ) {
-            BackHandler(onBack = onDismissRequest)
-            val dialogView = LocalView.current
+            BackHandler {
+                if (!timeline.stepBackward()) {
+                    onDismissRequest()
+                }
+            }
 
-            // ═══════════════════════════════════════════════════════
-            // FULL CANVAS — SOLID TONAL MATERIAL 3 BACKGROUND (NO GRADIENTS)
-            // ═══════════════════════════════════════════════════════
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(bgColor)
+                    .graphicsLayer {
+                        val dy = dragOffsetY.value.coerceAtLeast(0f)
+                        translationY = dy
+                        val sc = (1f - (dy / 2400f)).coerceIn(0.90f, 1f)
+                        scaleX = sc
+                        scaleY = sc
+                    }
             ) {
-                Column(
+                // Invisible 1dp host for offscreen Compose PNG rendering
+                AndroidView(
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            alpha = 0f
+                            isClickable = false
+                            isFocusable = false
+                        }.also { offscreenHost = it }
+                    },
+                    modifier = Modifier.size(1.dp)
+                )
+
+                // Layer 1: 5-tone Liquid Silk AGSL Backdrop + Listened Artwork Mosaic/Hero Blur
+                SpatialLiquidSilkBackdrop(
+                    palette = { fluidPalette },
+                    seconds = { timeline.fluidSeconds + recapTime.sway * 0.25f },
+                    driftX = { (timeline.currentIndex + timeline.progress) * 0.45f },
+                    modifier = Modifier.fillMaxSize()
+                )
+                val artMode = when (timeline.currentChapter) {
+                    SpatialRecapChapter.TOP_ARTIST, SpatialRecapChapter.TOP_ARTISTS_RANKED -> BackdropArtworkMode.HERO_ARTIST
+                    SpatialRecapChapter.TOP_TRACKS_RANKED -> BackdropArtworkMode.HERO_TRACK
+                    else -> BackdropArtworkMode.MOSAIC
+                }
+                SpatialArtworkMosaicBackdrop(
+                    collageArtworks = preloadedArt.collageBitmaps,
+                    heroArtistArt = preloadedArt.heroArtistBitmap,
+                    heroTrackArt = preloadedArt.heroSongBitmap,
+                    mode = artMode,
+                    sway = { recapTime.sway },
+                    tintColor = { fluidPalette.mid },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Layer 2: Tactile Dot Grid + Tap/Hold/Swipe-Down Gesture Surface
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 18.dp, vertical = 6.dp)
-                ) {
-
-                    // ═══ HEADER BAR ═══════════════════════════════════
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = accent
-                            ) {
-                                Text(
-                                    text = "SPATIALFLOW RECAP",
-                                    fontFamily = GoogleSansFlexRecapTitle,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 10.sp,
-                                    letterSpacing = 1.8.sp,
-                                    color = onAccent,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                                )
-                            }
-                            Text(
-                                text = periodLabel.uppercase(Locale.ROOT),
-                                fontFamily = GoogleSansFlexRecapTitle,
-                                fontWeight = FontWeight.Black,
-                                fontSize = 12.sp,
-                                letterSpacing = 0.8.sp,
-                                color = onSurf.copy(alpha = 0.80f)
+                        .recapDotGrid(color = { Color.White }, alpha = { 0.08f })
+                        .pointerInput(timeline) {
+                            detectTapGestures(
+                                onTap = { offset ->
+                                    if (offset.x < size.width * 0.30f) {
+                                        timeline.stepBackward()
+                                    } else {
+                                        timeline.stepForward()
+                                    }
+                                },
+                                onLongPress = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    timeline.isHeld = true
+                                },
+                                onPress = {
+                                    tryAwaitRelease()
+                                    timeline.isHeld = false
+                                }
                             )
                         }
-
-                        if (!isCapturing) {
-                            Surface(
-                                onClick = onDismissRequest,
-                                shape = CircleShape,
-                                color = surfHigh,
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Close",
-                                        tint = onSurf,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // ═══ SCROLLABLE CONTENT BODY ══════════════════════
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        // ═══ ZONE A: HERO ALBUM ART — CENTERED MONUMENTAL ══════
-                        Box(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                // #1 TRACK badge above the art (NO BORDER)
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = accent
-                                ) {
-                                    Text(
-                                        text = "#1 TRACK",
-                                        fontFamily = GoogleSansFlexRecapTitle,
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 11.sp,
-                                        letterSpacing = 2.sp,
-                                        color = onAccent,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
-                                    )
-                                }
-
-                                // Centered album art with expressive shape (NO BORDER)
-                                Surface(
-                                    shape = topTrackShape,
-                                    modifier = Modifier.size(176.dp),
-                                    color = accent.copy(alpha = 0.12f),
-                                    shadowElevation = 0.dp
-                                ) {
-                                    val heroThumb = heroSong?.thumbnailUrl
-                                    if (!heroThumb.isNullOrBlank()) {
-                                        SpatialImage(
-                                            model = heroThumb,
-                                            contentDescription = heroSong?.title,
-                                            size = ImageSemanticSize.ThumbnailMedium,
-                                            contentScale = ContentScale.Crop,
-                                            shape = null,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Default.MusicNote, null, tint = accent, modifier = Modifier.size(72.dp))
+                        .pointerInput(onDismissRequest) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    scope.launch {
+                                        if (dragOffsetY.value > 220f) {
+                                            onDismissRequest()
+                                        } else {
+                                            dragOffsetY.animateTo(0f, tween(240))
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    scope.launch { dragOffsetY.animateTo(0f, tween(240)) }
+                                },
+                                onVerticalDrag = { _, dragAmount ->
+                                    if (dragAmount > 0f || dragOffsetY.value > 0f) {
+                                        scope.launch {
+                                            dragOffsetY.snapTo((dragOffsetY.value + dragAmount).coerceAtLeast(0f))
                                         }
                                     }
                                 }
-
-                                // Track title — ADAPTIVE SINGLE LINE (NO WRAPPING, NO (...))
-                                RecapAdaptiveSingleLineText(
-                                    text = heroSong?.title ?: "—",
-                                    fontFamily = GoogleSansFlexRecapWide,
-                                    fontWeight = FontWeight.Black,
-                                    targetFontSize = 28.sp,
-                                    minFontSize = 14.sp,
-                                    letterSpacing = (-0.5).sp,
-                                    color = onSurf,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 8.dp)
-                                )
-
-                                // Artist name — ADAPTIVE SINGLE LINE (NO WRAPPING, NO (...))
-                                RecapAdaptiveSingleLineText(
-                                    text = heroSong?.artist ?: "",
-                                    fontFamily = GoogleSansFlexRecapTitle,
-                                    fontWeight = FontWeight.Bold,
-                                    targetFontSize = 16.sp,
-                                    minFontSize = 12.sp,
-                                    color = onSurf.copy(alpha = 0.75f),
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp)
-                                )
-                            }
+                            )
                         }
-
-                        // Solid Tonal Divider (NO GRADIENT)
-                        HorizontalDivider(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            thickness = 1.dp,
-                            color = surfHigh.copy(alpha = 0.6f)
-                        )
-
-                        // ═══ ZONE B: STATS + ARTIST AVATAR — SIDE-BY-SIDE ══════
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // LEFT: Listening stats stacked vertically
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "YOU LISTENED FOR",
-                                    fontFamily = GoogleSansFlexRecapTitle,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 11.sp,
-                                    letterSpacing = 2.sp,
-                                    color = accent
-                                )
-
-                                Text(
-                                    text = viewModel.formatListeningTime(recap.totalMinutes).uppercase(Locale.ROOT),
-                                    fontFamily = GoogleSansFlexRecapWide,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 38.sp,
-                                    letterSpacing = (-1.5).sp,
-                                    lineHeight = 40.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Clip,
-                                    color = onSurf
-                                )
-
-                                // Stats row — compact badges (NO BORDER)
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = accent
-                                    ) {
-                                        Text(
-                                            text = "${recap.totalPlayCount} PLAYS",
-                                            fontFamily = GoogleSansFlexRecapTitle,
-                                            fontWeight = FontWeight.Black,
-                                            fontSize = 10.sp,
-                                            letterSpacing = 0.5.sp,
-                                            color = onAccent,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = sec
-                                    ) {
-                                        Text(
-                                            text = "${recap.listeningStreakDays}D STREAK",
-                                            fontFamily = GoogleSansFlexRecapTitle,
-                                            fontWeight = FontWeight.Black,
-                                            fontSize = 10.sp,
-                                            letterSpacing = 0.5.sp,
-                                            color = onSec,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                }
-
-                                Spacer(Modifier.height(2.dp))
-
-                                // #1 ARTIST label (NO BORDER)
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = ter
-                                ) {
-                                    Text(
-                                        text = "#1 ARTIST",
-                                        fontFamily = GoogleSansFlexRecapTitle,
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 10.sp,
-                                        letterSpacing = 1.5.sp,
-                                        color = onTer,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                    )
-                                }
-
-                                // Artist name — ADAPTIVE SINGLE LINE (NO WRAPPING, NO (...))
-                                RecapAdaptiveSingleLineText(
-                                    text = heroArtist?.artist ?: "—",
-                                    fontFamily = GoogleSansFlexRecapWide,
-                                    fontWeight = FontWeight.Black,
-                                    targetFontSize = 22.sp,
-                                    minFontSize = 13.sp,
-                                    letterSpacing = (-0.5).sp,
-                                    color = onSurf,
-                                    textAlign = TextAlign.Start,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-
-                            // RIGHT: Artist avatar — big Sunny shape (NO BORDER)
-                            Surface(
-                                shape = sunnyShape,
-                                modifier = Modifier.size(116.dp),
-                                color = accent.copy(alpha = 0.12f),
-                                shadowElevation = 0.dp
-                            ) {
-                                if (!heroArtistImage.isNullOrBlank()) {
-                                    SpatialImage(
-                                        model = heroArtistImage,
-                                        contentDescription = heroArtist?.artist,
-                                        size = ImageSemanticSize.ThumbnailMedium,
-                                        shape = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Default.Person, null, tint = accent, modifier = Modifier.size(56.dp))
-                                    }
-                                }
-                            }
-                        }
-
-                        // Solid Tonal Divider (NO GRADIENT)
-                        HorizontalDivider(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            thickness = 1.dp,
-                            color = surfHigh.copy(alpha = 0.6f)
-                        )
-
-                        // ═══ ZONE C: TOP REPLAY — RUNNER-UP ROWS ═══════════
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .displayCutoutPadding()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        // Top Chrome: Segmented Progress Bar + Header Controls
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                .widthIn(max = 520.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            // Header
+                            RecapProgressBar(
+                                segmentCount = timeline.chapters.size,
+                                activeIndex = { timeline.currentIndex },
+                                activeProgress = { timeline.progress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "TOP REPLAY",
-                                    fontFamily = GoogleSansFlexRecapWide,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 16.sp,
-                                    letterSpacing = 1.5.sp,
-                                    color = accent
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = accent
+                                RecapPausedPill(alpha = { if (timeline.isHeld) 1f else 0f })
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Text(
-                                        text = "HEAVY ROTATION",
-                                        fontFamily = GoogleSansFlexRecapTitle,
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 9.sp,
-                                        letterSpacing = 1.sp,
-                                        color = onAccent,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    if (timeline.currentChapter != SpatialRecapChapter.SUMMARY_SHEET) {
+                                        Surface(
+                                            onClick = { timeline.jumpTo(SpatialRecapChapter.SUMMARY_SHEET) },
+                                            shape = CircleShape,
+                                            color = Color.Transparent,
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Text(
+                                                text = "Skip",
+                                                fontFamily = GoogleSansFlexRecapTitle,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                color = Color.White.copy(alpha = 0.72f),
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+
+                                    IconButton(
+                                        onClick = onDismissRequest,
+                                        modifier = Modifier.minimumInteractiveComponentSize(),
+                                        shapes = ExpressiveButtonTokens.iconShapes()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Close Recap",
+                                            tint = Color.White.copy(alpha = 0.88f),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Center Stage: Active Story Chapter
+                        SpatialRecapChapterStage(
+                            chapter = timeline.currentChapter,
+                            recap = recap,
+                            periodLabel = periodLabel,
+                            viewModel = viewModel,
+                            slideTheme = slideTheme,
+                            progress = { timeline.progress },
+                            sway = { recapTime.sway },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+
+                        // Bottom Action Bar: available on every Recap page so each page is savable & shareable
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 520.dp)
+                                .padding(top = 6.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                onClick = { showDestinationPicker = true },
+                                shape = sunnyShape,
+                                color = if (isPlaylistSaved) accent else sec,
+                                shadowElevation = 0.dp,
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .minimumInteractiveComponentSize()
+                            ) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isPlaylistSaved) Icons.Default.Check else Icons.Default.BookmarkBorder,
+                                        contentDescription = "Save Top Playlist",
+                                        tint = if (isPlaylistSaved) onAccent else onSec,
+                                        modifier = Modifier.size(24.dp)
                                     )
                                 }
                             }
 
-                            if (runnersUpSongs.isNotEmpty()) {
-                                runnersUpSongs.forEachIndexed { i, song ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        // Rank number
-                                        Text(
-                                            text = "0${i + 2}",
-                                            fontFamily = GoogleSansFlexRecapWide,
-                                            fontWeight = FontWeight.Black,
-                                            fontSize = 28.sp,
-                                            letterSpacing = (-0.8).sp,
-                                            color = if (i == 0) accent else onSec,
-                                            modifier = Modifier.width(42.dp)
-                                        )
+                            FilledTonalButton(
+                                onClick = {
+                                    val host = offscreenHost
+                                    if (host == null) {
+                                        SnackbarController.showMessage("Export host not ready")
+                                        return@FilledTonalButton
+                                    }
+                                    scope.launch {
+                                        try {
+                                            isSavingToGallery = true
+                                            val bmp = RecapExporter.exportRecapImage(
+                                                context = context,
+                                                offscreenHost = host,
+                                                recap = recap,
+                                                timeRangeLabel = timeRangeLabel,
+                                                viewModel = viewModel,
+                                                slideTheme = slideTheme,
+                                                fluidPalette = fluidPalette,
+                                                chapter = timeline.currentChapter
+                                            )
+                                            ComposeToImage.saveBitmapAsFile(
+                                                context = context,
+                                                bitmap = bmp,
+                                                fileName = "SpatialFlow_Recap_${System.currentTimeMillis()}"
+                                            )
+                                            SnackbarController.showMessage("Saved to Gallery (Pictures/SpatialFlow)")
+                                        } catch (c: CancellationException) {
+                                            throw c
+                                        } catch (e: Exception) {
+                                            SnackbarController.showMessage("Failed to save: ${e.message}")
+                                        } finally {
+                                            isSavingToGallery = false
+                                        }
+                                    }
+                                },
+                                enabled = !isSavingToGallery && !isSharingRecap,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(54.dp),
+                                shapes = ExpressiveButtonTokens.shapes(),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = sec,
+                                    contentColor = onSec
+                                )
+                            ) {
+                                if (isSavingToGallery) {
+                                    LoadingIndicator(modifier = Modifier.size(20.dp), color = onSec)
+                                } else {
+                                    Icon(Icons.Default.Download, null, modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Save",
+                                        fontFamily = GoogleSansFlexRecapTitle,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 15.sp
+                                    )
+                                }
+                            }
 
-                                        // Album art (NO BORDER)
-                                        Surface(
-                                            shape = if (i % 2 == 0) topTrackShape else sunnyShape,
-                                            modifier = Modifier.size(58.dp),
-                                            color = accent.copy(alpha = 0.12f),
-                                            shadowElevation = 0.dp
-                                        ) {
-                                            if (!song.thumbnailUrl.isNullOrBlank()) {
-                                                SpatialImage(
-                                                    model = song.thumbnailUrl,
-                                                    contentDescription = song.title,
-                                                    size = ImageSemanticSize.ThumbnailSmall,
-                                                    shape = null,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                            } else {
-                                                Box(Modifier.fillMaxSize().background(surfHigh), contentAlignment = Alignment.Center) {
-                                                    Icon(Icons.Default.MusicNote, null, tint = accent, modifier = Modifier.size(28.dp))
-                                                }
+                            Button(
+                                onClick = {
+                                    val host = offscreenHost
+                                    if (host == null) {
+                                        SnackbarController.showMessage("Export host not ready")
+                                        return@Button
+                                    }
+                                    scope.launch {
+                                        try {
+                                            isSharingRecap = true
+                                            val bmp = RecapExporter.exportRecapImage(
+                                                context = context,
+                                                offscreenHost = host,
+                                                recap = recap,
+                                                timeRangeLabel = timeRangeLabel,
+                                                viewModel = viewModel,
+                                                slideTheme = slideTheme,
+                                                fluidPalette = fluidPalette,
+                                                chapter = timeline.currentChapter
+                                            )
+                                            val uri = ComposeToImage.saveBitmapAsFile(
+                                                context = context,
+                                                bitmap = bmp,
+                                                fileName = "SpatialFlow_Recap_${System.currentTimeMillis()}"
+                                            )
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "image/png"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                putExtra(Intent.EXTRA_TEXT, "✨ Check out my Listening Recap on SpatialFlow!")
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                             }
-                                        }
-
-                                        // Title + Artist — ADAPTIVE SINGLE LINE (NO WRAPPING, NO (...))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            RecapAdaptiveSingleLineText(
-                                                text = song.title,
-                                                fontFamily = GoogleSansFlexRecapWide,
-                                                fontWeight = FontWeight.Black,
-                                                targetFontSize = 15.sp,
-                                                minFontSize = 11.sp,
-                                                color = onSurf,
-                                                textAlign = TextAlign.Start,
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                            RecapAdaptiveSingleLineText(
-                                                text = song.artist,
-                                                fontFamily = GoogleSansFlexRecapTitle,
-                                                fontWeight = FontWeight.Bold,
-                                                targetFontSize = 13.sp,
-                                                minFontSize = 10.sp,
-                                                color = onSurf.copy(alpha = 0.65f),
-                                                textAlign = TextAlign.Start,
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                        }
-
-                                        // Play count badge (NO BORDER)
-                                        Surface(
-                                            shape = RoundedCornerShape(50),
-                                            color = if (i == 0) accent else sec
-                                        ) {
-                                            Text(
-                                                text = "${song.count}",
-                                                fontFamily = GoogleSansFlexRecapTitle,
-                                                fontWeight = FontWeight.Black,
-                                                fontSize = 11.sp,
-                                                color = if (i == 0) onAccent else onSec,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                            )
+                                            context.startActivity(Intent.createChooser(shareIntent, "My SpatialFlow Recap"))
+                                        } catch (c: CancellationException) {
+                                            throw c
+                                        } catch (e: Exception) {
+                                            SnackbarController.showMessage("Failed to share: ${e.message}")
+                                        } finally {
+                                            isSharingRecap = false
                                         }
                                     }
-                                }
-                            } else {
-                                // No runners-up: show personality archetype (NO BORDER)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Surface(
-                                        shape = cloverId,
-                                        modifier = Modifier.size(64.dp),
-                                        color = accent.copy(alpha = 0.12f),
-                                        shadowElevation = 0.dp
-                                    ) {
-                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Default.AutoAwesome, null, tint = accent, modifier = Modifier.size(32.dp))
-                                        }
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        RecapAdaptiveSingleLineText(
-                                            text = recap.personality.title.uppercase(Locale.ROOT),
-                                            fontFamily = GoogleSansFlexRecapWide,
-                                            fontWeight = FontWeight.Black,
-                                            targetFontSize = 20.sp,
-                                            minFontSize = 13.sp,
-                                            color = onSurf,
-                                            textAlign = TextAlign.Start,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Text(
-                                            text = recap.surpriseStat ?: "${recap.totalPlayCount} TOTAL TRACKS",
-                                            fontFamily = GoogleSansFlexRecapTitle,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 13.sp,
-                                            color = onSurf.copy(alpha = 0.65f)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // ═══ ACTION BAR (Material 3 Expressive Connected Controls — NO BORDERS) ══════════════════
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp, bottom = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // 1. Bookmark Playlist (Tonal Surface)
-                        Surface(
-                            onClick = { showDestinationPicker = true },
-                            shape = sunnyShape,
-                            color = if (isPlaylistSaved) accent else sec,
-                            shadowElevation = 0.dp,
-                            modifier = Modifier.size(54.dp)
-                        ) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (isPlaylistSaved) Icons.Default.Check else Icons.Default.BookmarkBorder,
-                                    contentDescription = "Save Playlist",
-                                    tint = if (isPlaylistSaved) onAccent else onSec,
-                                    modifier = Modifier.size(24.dp)
+                                },
+                                enabled = !isSharingRecap && !isSavingToGallery,
+                                modifier = Modifier
+                                    .weight(1.2f)
+                                    .height(54.dp),
+                                shapes = ExpressiveButtonTokens.shapes(),
+                                elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = accent,
+                                    contentColor = onAccent
                                 )
-                            }
-                        }
-
-                        // 2. Save Image Directly to Gallery (Pictures/SpatialFlow)
-                        FilledTonalButton(
-                            onClick = {
-                                scope.launch {
-                                    try {
-                                        isSavingToGallery = true
-                                        val bmp = RecapImageComposer.createRecapImage(
-                                            context = context,
-                                            recap = recap,
-                                            timeRangeLabel = timeRangeLabel,
-                                            slideType = StorySlideType.GRAND_SUMMARY,
-                                            viewModel = viewModel
-                                        )
-
-                                        ComposeToImage.saveBitmapAsFile(
-                                            context = context,
-                                            bitmap = bmp,
-                                            fileName = "SpatialFlow_Recap_${System.currentTimeMillis()}"
-                                        )
-                                        Toast.makeText(context, "Saved to Gallery (Pictures/SpatialFlow)", Toast.LENGTH_SHORT).show()
-                                    } catch (e: Exception) {
-                                        Toast.makeText(context, "Failed to save: ${e.message}", Toast.LENGTH_SHORT).show()
-                                    } finally {
-                                        isSavingToGallery = false
-                                    }
+                            ) {
+                                if (isSharingRecap) {
+                                    LoadingIndicator(modifier = Modifier.size(20.dp), color = onAccent)
+                                } else {
+                                    Icon(Icons.Default.Share, null, modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Share",
+                                        fontFamily = GoogleSansFlexRecapTitle,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 15.sp,
+                                        letterSpacing = 0.5.sp
+                                    )
                                 }
-                            },
-                            enabled = !isSavingToGallery && !isSharingRecap,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(54.dp),
-                            shape = RoundedCornerShape(18.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = sec,
-                                contentColor = onSec
-                            )
-                        ) {
-                            if (isSavingToGallery) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = onSec)
-                            } else {
-                                Icon(Icons.Default.Download, null, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Save",
-                                    fontFamily = GoogleSansFlexRecapTitle,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 15.sp
-                                )
-                            }
-                        }
-
-                        // 3. Share Recap (Composes high-res image and shares via Intent, zero screenshotting)
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    try {
-                                        isSharingRecap = true
-                                        val bmp = RecapImageComposer.createRecapImage(
-                                            context = context,
-                                            recap = recap,
-                                            timeRangeLabel = timeRangeLabel,
-                                            slideType = StorySlideType.GRAND_SUMMARY,
-                                            viewModel = viewModel
-                                        )
-
-                                        val uri = ComposeToImage.saveBitmapAsFile(
-                                            context = context,
-                                            bitmap = bmp,
-                                            fileName = "SpatialFlow_Recap_${System.currentTimeMillis()}"
-                                        )
-                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                             type = "image/png"
-                                             putExtra(Intent.EXTRA_STREAM, uri)
-                                             putExtra(Intent.EXTRA_TEXT, "✨ Check out my Listening Recap on SpatialFlow!")
-                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        context.startActivity(Intent.createChooser(shareIntent, "My SpatialFlow Recap"))
-                                    } catch (e: Exception) {
-                                        Toast.makeText(context, "Failed to share: ${e.message}", Toast.LENGTH_SHORT).show()
-                                    } finally {
-                                        isSharingRecap = false
-                                    }
-                                }
-                            },
-                            enabled = !isSharingRecap && !isSavingToGallery,
-                            modifier = Modifier
-                                .weight(1.2f)
-                                .height(54.dp),
-                            shape = RoundedCornerShape(18.dp),
-                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = accent,
-                                contentColor = onAccent
-                            )
-                        ) {
-                            if (isSharingRecap) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = onAccent)
-                            } else {
-                                Icon(Icons.Default.Share, null, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Share",
-                                    fontFamily = GoogleSansFlexRecapTitle,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 15.sp,
-                                    letterSpacing = 0.5.sp
-                                )
                             }
                         }
                     }
@@ -969,7 +729,8 @@ fun RecapSaveDestinationDialog(
                                 onDismissRequest()
                             }
                         },
-                        enabled = !isSaving
+                        enabled = !isSaving,
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -1015,7 +776,7 @@ fun RecapSaveDestinationDialog(
                                 )
                             } else {
                                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = primarySolid)
+                                    LoadingIndicator(modifier = Modifier.size(24.dp), color = primarySolid)
                                 }
                             }
                         }
@@ -1050,7 +811,7 @@ fun RecapSaveDestinationDialog(
                             .padding(vertical = 20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        CircularProgressIndicator(color = primarySolid)
+                        LoadingIndicator(color = primarySolid)
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
                             text = savingStatusText,
@@ -1076,7 +837,7 @@ fun RecapSaveDestinationDialog(
                                 onPlaylistSaved()
                                 isSaving = false
                                 onDismissRequest()
-                                Toast.makeText(context, "Saved to Local Library with custom cover art!", Toast.LENGTH_LONG).show()
+                                SnackbarController.showMessage("Saved to Local Library with custom cover art!")
                             }
                         },
                         shape = RoundedCornerShape(16.dp),
@@ -1137,17 +898,9 @@ fun RecapSaveDestinationDialog(
                                     onDismissRequest()
                                     if (success) {
                                         onPlaylistSaved()
-                                        Toast.makeText(
-                                            context,
-                                            "Playlist created on YouTube Music! Cover art saved to Pictures/SpatialFlow.",
-                                            Toast.LENGTH_LONG
-                                        ).show()
+                                        SnackbarController.showMessage("Playlist created on YouTube Music! Cover art saved to Pictures/SpatialFlow.")
                                     } else {
-                                        Toast.makeText(
-                                            context,
-                                            "Cover art saved to Gallery. YouTube sync completed.",
-                                            Toast.LENGTH_LONG
-                                        ).show()
+                                        SnackbarController.showMessage("Cover art saved to Gallery. YouTube sync completed.")
                                     }
                                 }
                             }
@@ -1210,11 +963,7 @@ fun RecapSaveDestinationDialog(
                                 onPlaylistSaved()
                                 isSaving = false
                                 onDismissRequest()
-                                Toast.makeText(
-                                    context,
-                                    "Saved to Local Library & YouTube Music! Cover art saved to Gallery.",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                SnackbarController.showMessage("Saved to Local Library & YouTube Music! Cover art saved to Gallery.")
                             }
                         },
                         shape = RoundedCornerShape(16.dp),

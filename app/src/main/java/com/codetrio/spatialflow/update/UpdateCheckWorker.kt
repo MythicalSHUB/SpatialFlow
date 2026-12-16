@@ -21,11 +21,6 @@ class UpdateCheckWorker(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val prefs = applicationContext.getSharedPreferences("update_prefs", Context.MODE_PRIVATE)
-        val updateManager = UpdateManager(applicationContext)
-        if (updateManager.isInstalledFromFdroid()) {
-            Log.d(TAG, "Periodic update check skipped (managed by F-Droid)")
-            return@withContext Result.success()
-        }
 
         if (prefs.getBoolean("update_check_disabled", false)) {
             Log.d(TAG, "Periodic update check skipped (disabled by user)")

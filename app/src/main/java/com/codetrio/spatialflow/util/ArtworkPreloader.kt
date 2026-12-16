@@ -1,8 +1,11 @@
 package com.codetrio.spatialflow.util
 
 import android.content.Context
+import android.graphics.drawable.BitmapDrawable
 import android.util.Log
-import com.bumptech.glide.Glide
+import androidx.core.graphics.drawable.toBitmap
+import coil.imageLoader
+import coil.request.ImageRequest
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.ui.player.PlayerColorExtractor
 import kotlinx.coroutines.CoroutineScope
@@ -13,7 +16,7 @@ import kotlinx.coroutines.launch
 
 /**
  * 3-Tier Lookahead Artwork & Palette Preloader.
- * Pre-fetches high-res album art for queue tracks (N-1, N+1, N+2, N+3) into Glide's LRU cache,
+ * Pre-fetches high-res album art for queue tracks (N-1, N+1, N+2, N+3) into Coil's memory/disk cache,
  * and extracts palette colors off-thread on Dispatchers.Default for 0ms player transitions.
  */
 class ArtworkPreloader(
@@ -58,7 +61,7 @@ class ArtworkPreloader(
         }
     }
 
-    private fun preloadSingleArtwork(song: SongItem) {
+    private suspend fun preloadSingleArtwork(song: SongItem) {
         val rawUri = song.getAlbumArtUri()
         val videoId = song.videoId
         val artworkUrl = when {
@@ -73,8 +76,8 @@ class ArtworkPreloader(
 
         // 1. Check if palette is already cached
         if (PlayerColorExtractor.getCached(cacheKey) != null) {
-            // Palette already cached, just warm Glide cache
-            withContextGlidePreload(artworkUrl)
+            // Palette already cached, just warm Coil cache
+            warmCoilCache(artworkUrl)
             return
         }
 
@@ -83,11 +86,13 @@ class ArtworkPreloader(
             val bitmap = if (rawUri != null && AudioArtworkFetcher.isAudioUri(rawUri)) {
                 AudioArtworkFetcher.extractArtworkBitmap(context, rawUri, targetWidth = 160, targetHeight = 160)
             } else {
-                Glide.with(context.applicationContext)
-                    .asBitmap()
-                    .load(artworkUrl)
-                    .submit(160, 160) // Downscaled thumbnail size for rapid load
-                    .get()
+                val req = ImageRequest.Builder(context.applicationContext)
+                    .data(artworkUrl)
+                    .size(160, 160)
+                    .allowHardware(false)
+                    .build()
+                val res = context.applicationContext.imageLoader.execute(req)
+                res.drawable?.let { d -> (d as? BitmapDrawable)?.bitmap ?: d.toBitmap() }
             }
 
             if (bitmap != null) {
@@ -100,13 +105,13 @@ class ArtworkPreloader(
         }
     }
 
-    private fun withContextGlidePreload(url: String) {
+    private fun warmCoilCache(url: String) {
         try {
             if (url.startsWith("http://") || url.startsWith("https://")) {
-                Glide.with(context.applicationContext)
-                    .downloadOnly()
-                    .load(url)
-                    .submit()
+                val req = ImageRequest.Builder(context.applicationContext)
+                    .data(url)
+                    .build()
+                context.applicationContext.imageLoader.enqueue(req)
             }
         } catch (_: Exception) {}
     }

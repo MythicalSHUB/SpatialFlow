@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 
 enum class AudioOutputType {
     SPEAKER,
@@ -49,7 +50,8 @@ fun getActiveAudioOutput(context: Context): AudioOutputInfo? {
 
     // 1. USB DAC / USB Audio Device (External DAC/Amps, Type-C dongles)
     val usbDevice = devices.firstOrNull { dev ->
-        dev.type == AudioDeviceInfo.TYPE_USB_DEVICE || dev.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        dev.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && dev.type == AudioDeviceInfo.TYPE_USB_HEADSET)
     }
     if (usbDevice != null) {
         val dacStats = com.codetrio.spatialflow.service.dac.UsbDacManager.liveDacStats.value
@@ -78,9 +80,10 @@ fun getActiveAudioOutput(context: Context): AudioOutputInfo? {
         dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
         (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (
             dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-            dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
-            dev.type == AudioDeviceInfo.TYPE_BLE_BROADCAST
-        ))
+            dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+        )) ||
+        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            dev.type == AudioDeviceInfo.TYPE_BLE_BROADCAST)
     }
     if (btDevice != null) {
         val rawName = btDevice.productName?.toString()?.trim().orEmpty()
@@ -159,7 +162,12 @@ fun rememberAudioOutputDevice(): AudioOutputInfo? {
         }
 
         try {
-            context.registerReceiver(broadcastReceiver, filter)
+            ContextCompat.registerReceiver(
+                context,
+                broadcastReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
         } catch (e: Exception) {
             // Ignored on restricted configurations
         }

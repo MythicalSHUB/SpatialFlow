@@ -19,16 +19,27 @@ class FixedLineOutVolumeManager(
         private const val TAG = "FixedLineOutVolume"
     }
 
+    @Volatile
+    private var hasAppliedMaxForSession: Boolean = false
+
     /**
-     * Applies fixed line-out volume: locks digital stream to 1.0f and maximizes system media volume.
+     * Applies fixed line-out volume: locks digital stream to 1.0f and maximizes system media volume
+     * once per engagement so manual hardware volume adjustments afterward are respected.
      * Saves previous system volume to SharedPreferences if not already stored.
      */
     fun applyFixedVolume(onPlayerMaxVolume: () -> Unit = {}) {
         onPlayerMaxVolume()
+        if (hasAppliedMaxForSession) return
+        hasAppliedMaxForSession = true
+
         val maxVol = getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         val currentVol = getStreamVolume(AudioManager.STREAM_MUSIC)
         val savedVol = prefs.getInt(PREF_KEY_PRE_LINE_OUT_VOLUME, -1)
-        if (savedVol == -1 && currentVol < maxVol) {
+
+        // Persist the pre-line-out volume whenever it is not already captured.
+        // The previous guard skipped the save when the system was already at max,
+        // which silently broke restoreSavedVolume() on disconnect.
+        if (savedVol == -1) {
             prefs.edit().putInt(PREF_KEY_PRE_LINE_OUT_VOLUME, currentVol).apply()
         }
         try {
@@ -43,10 +54,13 @@ class FixedLineOutVolumeManager(
      * Returns true if volume was restored, false otherwise.
      */
     fun restoreSavedVolume(): Boolean {
+        hasAppliedMaxForSession = false
         val savedVol = prefs.getInt(PREF_KEY_PRE_LINE_OUT_VOLUME, -1)
         if (savedVol != -1) {
+            val maxVol = getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val clampedVol = savedVol.coerceIn(0, maxVol)
             try {
-                setStreamVolume(AudioManager.STREAM_MUSIC, savedVol, 0)
+                setStreamVolume(AudioManager.STREAM_MUSIC, clampedVol, 0)
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to restore pre-line-out volume: ${e.message}", e)
             }

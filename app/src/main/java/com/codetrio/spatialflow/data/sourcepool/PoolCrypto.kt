@@ -25,6 +25,14 @@ object PoolCrypto {
         return SecretKeySpec(bytes, "AES")
     }
 
+    private fun decodeBase64(str: String): ByteArray {
+        return try {
+            Base64.decode(str, Base64.DEFAULT)
+        } catch (_: Throwable) {
+            java.util.Base64.getDecoder().decode(str)
+        }
+    }
+
     fun decryptWith(
         blob: String,
         secret: SecretKeySpec?
@@ -35,8 +43,8 @@ object PoolCrypto {
             val body = blob.substring(PREFIX.length)
             val parts = body.split(":")
             if (parts.size != 2) return null
-            val iv = Base64.decode(parts[0], Base64.DEFAULT)
-            val data = Base64.decode(parts[1], Base64.DEFAULT)
+            val iv = decodeBase64(parts[0])
+            val data = decodeBase64(parts[1])
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(GCM_TAG_BITS, iv))
             String(cipher.doFinal(data), Charsets.UTF_8)

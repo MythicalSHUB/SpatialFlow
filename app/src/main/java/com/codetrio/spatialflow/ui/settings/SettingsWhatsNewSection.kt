@@ -5,6 +5,8 @@
 
 package com.codetrio.spatialflow.ui.settings
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,18 +15,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -44,8 +46,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,12 +63,111 @@ import com.codetrio.spatialflow.update.GitHubReleaseClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private val MARKDOWN_IMAGE_REGEX = Regex("!\\s*\\[.*?]\\s*\\((.*?)\\)")
+private val HTML_IMG_REGEX = Regex("<img.*?src=[\"'](.*?)[\"'].*?>", RegexOption.IGNORE_CASE)
+private val IMAGE_EXT_REGEX = Regex("\\.(gif|png|jpe?g|webp)", RegexOption.IGNORE_CASE)
+private val BOLD_ASTERISK_REGEX = Regex("\\*\\*(.*?)\\*\\*")
+private val BOLD_UNDERSCORE_REGEX = Regex("__(.*?)__")
+private val HEADER_HASH_REGEX = Regex("^#+\\s*")
+
+internal sealed interface ChangelogLine {
+    data class Image(val url: String) : ChangelogLine
+    data class Header(val text: String) : ChangelogLine
+    data class Callout(val text: String) : ChangelogLine
+    data class Bullet(val text: String) : ChangelogLine
+    data object Divider : ChangelogLine
+    data class Paragraph(val text: String) : ChangelogLine
+}
+
+internal fun parseChangelogLines(raw: String): List<ChangelogLine> {
+    if (raw.isBlank()) return emptyList()
+    val rawLines = raw.split("\n")
+    val parsed = ArrayList<ChangelogLine>(rawLines.size)
+    for (line in rawLines) {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) continue
+
+        val imgUrl = when {
+            trimmed.startsWith("![") -> {
+                MARKDOWN_IMAGE_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+            }
+            trimmed.startsWith("<img", ignoreCase = true) -> {
+                HTML_IMG_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+            }
+            trimmed.startsWith("http") && IMAGE_EXT_REGEX.containsMatchIn(trimmed) -> {
+                trimmed
+            }
+            else -> null
+        }
+
+        if (imgUrl != null) {
+            parsed.add(ChangelogLine.Image(imgUrl.trim()))
+            continue
+        }
+
+        val cleanLine = trimmed
+            .replace(BOLD_ASTERISK_REGEX, "$1")
+            .replace(BOLD_UNDERSCORE_REGEX, "$1")
+
+        when {
+            cleanLine.startsWith("#") -> {
+                parsed.add(ChangelogLine.Header(cleanLine.replace(HEADER_HASH_REGEX, "")))
+            }
+            cleanLine.startsWith("Important:", ignoreCase = true) ||
+                cleanLine.startsWith("Note:", ignoreCase = true) ||
+                cleanLine.startsWith("Warning:", ignoreCase = true) -> {
+                parsed.add(ChangelogLine.Callout(cleanLine))
+            }
+            cleanLine == "---" -> {
+                parsed.add(ChangelogLine.Divider)
+            }
+            cleanLine.startsWith("•") || cleanLine.startsWith("-") || cleanLine.startsWith("*") -> {
+                val cleanBullet = cleanLine
+                    .removePrefix("•")
+                    .removePrefix("-")
+                    .removePrefix("*")
+                    .trim()
+                parsed.add(ChangelogLine.Bullet(cleanBullet))
+            }
+            else -> {
+                parsed.add(ChangelogLine.Paragraph(cleanLine))
+            }
+        }
+    }
+    return parsed
+}
+
+private data class ParsedReleaseItem(
+    val tagName: String,
+    val lines: List<ChangelogLine>
+)
+
+private data class ParsedReleaseGroup(
+    val majorVersion: String,
+    val releases: List<ParsedReleaseItem>
+)
+
 @Composable
 fun WhatsNewScreen(navController: NavController) {
-    val releases by produceState<List<GitHubReleaseClient.ReleaseInfo>?>(initialValue = null) {
-        withContext(Dispatchers.IO) {
+    val releaseGroups by produceState<List<ParsedReleaseGroup>?>(initialValue = null) {
+        value = withContext(Dispatchers.IO) {
             val client = GitHubReleaseClient("MythicalSHUB", "SpatialFlow")
-            value = client.getAllReleases()
+            val fetched = client.getAllReleases()
+            withContext(Dispatchers.Default) {
+                fetched.groupBy { release ->
+                    release.tagName.removePrefix("v").removePrefix("V").substringBefore('.')
+                }.map { (majorVersion, majorReleases) ->
+                    ParsedReleaseGroup(
+                        majorVersion = majorVersion,
+                        releases = majorReleases.map { release ->
+                            ParsedReleaseItem(
+                                tagName = release.tagName,
+                                lines = parseChangelogLines(release.changelog ?: "")
+                            )
+                        }
+                    )
+                }
+            }
         }
     }
 
@@ -73,7 +179,7 @@ fun WhatsNewScreen(navController: NavController) {
             LargeTopAppBar(
                 title = { Text("What's New") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
+                    IconButton(onClick = { navController.popBackStack() }, shapes = ExpressiveButtonTokens.iconShapes()) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -86,11 +192,12 @@ fun WhatsNewScreen(navController: NavController) {
             )
         }
     ) { paddingValues ->
-        if (releases == null) {
+        val groups = releaseGroups
+        if (groups == null) {
             Box(modifier = Modifier.fillMaxSize().padding(paddingValues), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                LoadingIndicator(modifier = Modifier.size(48.dp))
             }
-        } else if (releases!!.isEmpty()) {
+        } else if (groups.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize().padding(paddingValues), contentAlignment = Alignment.Center) {
                 Text("No releases found.", style = MaterialTheme.typography.bodyLarge)
             }
@@ -113,12 +220,9 @@ fun WhatsNewScreen(navController: NavController) {
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 contentPadding = PaddingValues(top = 24.dp, bottom = 120.dp)
             ) {
-                val groupedReleases = releases!!.groupBy { release ->
-                    release.tagName.removePrefix("v").removePrefix("V").substringBefore('.')
-                }
-
-                groupedReleases.forEach { (majorVersion, majorReleases) ->
-                    item(key = "header_$majorVersion") {
+                groups.forEach { group ->
+                    val majorVersion = group.majorVersion
+                    item(key = "header_$majorVersion", contentType = "version_header") {
                         Text(
                             text = "Version $majorVersion Series",
                             style = MaterialTheme.typography.titleMedium,
@@ -128,7 +232,11 @@ fun WhatsNewScreen(navController: NavController) {
                         )
                     }
 
-                    itemsIndexed(majorReleases, key = { idx, rel -> "rel_${majorVersion}_${idx}_${rel.tagName}" }) { index, release ->
+                    itemsIndexed(
+                        items = group.releases,
+                        key = { _, rel -> "rel_${majorVersion}_${rel.tagName}" },
+                        contentType = { _, _ -> "release_card" }
+                    ) { index, release ->
                         val (containerColor, onContainerColor) = colorRoles[index % colorRoles.size]
 
                         Column(
@@ -164,99 +272,65 @@ fun WhatsNewScreen(navController: NavController) {
                                         .padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    val rawChangelog = release.changelog ?: ""
-                                    val lines = rawChangelog.split("\n")
-                                    
-                                    lines.forEach { line ->
-                                        val trimmed = line.trim()
-                                        if (trimmed.isEmpty()) return@forEach
-                                        
-                                        // Try to parse line as an Image or GIF
-                                        val imgUrl = when {
-                                            trimmed.startsWith("![") -> {
-                                                Regex("!\\s*\\[.*?]\\s*\\((.*?)\\)").find(trimmed)?.groupValues?.getOrNull(1)
-                                            }
-                                            trimmed.startsWith("<img", ignoreCase = true) -> {
-                                                Regex("<img.*?src=[\"'](.*?)[\"'].*?>", RegexOption.IGNORE_CASE).find(trimmed)?.groupValues?.getOrNull(1)
-                                            }
-                                            trimmed.startsWith("http") && trimmed.contains(Regex("\\.(gif|png|jpe?g|webp)", RegexOption.IGNORE_CASE)) -> {
-                                                trimmed
-                                            }
-                                            else -> null
-                                        }
+                                    val primaryColor = MaterialTheme.colorScheme.primary
 
-                                        if (imgUrl != null) {
-                                            SpatialImage(
-                                                model = imgUrl.trim(),
-                                                contentDescription = "Release Image",
-                                                size = ImageSemanticSize.Cover,
-                                                shape = RoundedCornerShape(12.dp),
-                                                contentScale = androidx.compose.ui.layout.ContentScale.FillWidth,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .defaultMinSize(minHeight = 120.dp)
-                                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                                            )
-                                            return@forEach
-                                        }
-
-                                        // Clean bold markdown markers (e.g. **bold**)
-                                        val cleanLine = trimmed
-                                            .replace(Regex("\\*\\*(.*?)\\*\\*"), "$1")
-                                            .replace(Regex("__(.*?)__"), "$1")
-                                        
-                                        val primaryColor = MaterialTheme.colorScheme.primary
-
-                                        when {
-                                            // 1. Headers: #, ##, ###, ####
-                                            cleanLine.startsWith("#") -> {
-                                                val cleanHeader = cleanLine.replace(Regex("^#+\\s*"), "")
+                                    release.lines.forEach { parsedLine ->
+                                        when (parsedLine) {
+                                            is ChangelogLine.Image -> {
+                                                SpatialImage(
+                                                    model = parsedLine.url,
+                                                    contentDescription = "Release Image",
+                                                    size = ImageSemanticSize.Cover,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    contentScale = ContentScale.FillWidth,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .defaultMinSize(minHeight = 120.dp)
+                                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                                )
+                                            }
+                                            is ChangelogLine.Header -> {
                                                 Text(
-                                                    text = cleanHeader,
+                                                    text = parsedLine.text,
                                                     style = MaterialTheme.typography.titleMedium,
                                                     fontWeight = FontWeight.Bold,
                                                     color = primaryColor,
                                                     modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
                                                 )
                                             }
-                                            // 2. Callout Boxes: Important:, Note:, Warning:
-                                            cleanLine.startsWith("Important:", ignoreCase = true) ||
-                                            cleanLine.startsWith("Note:", ignoreCase = true) ||
-                                            cleanLine.startsWith("Warning:", ignoreCase = true) -> {
-                                                Row(
+                                            is ChangelogLine.Callout -> {
+                                                Box(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .height(androidx.compose.foundation.layout.IntrinsicSize.Min)
                                                         .padding(vertical = 4.dp)
                                                         .clip(RoundedCornerShape(4.dp))
                                                         .background(primaryColor.copy(alpha = 0.08f))
-                                                        .padding(vertical = 8.dp, horizontal = 12.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
+                                                        .drawBehind {
+                                                            val barWidth = 4.dp.toPx()
+                                                            val padStart = 12.dp.toPx()
+                                                            val padVert = 8.dp.toPx()
+                                                            val radius = 2.dp.toPx()
+                                                            drawRoundRect(
+                                                                color = primaryColor,
+                                                                topLeft = Offset(padStart, padVert),
+                                                                size = Size(
+                                                                    width = barWidth,
+                                                                    height = (size.height - padVert * 2f).coerceAtLeast(0f)
+                                                                ),
+                                                                cornerRadius = CornerRadius(radius, radius)
+                                                            )
+                                                        }
+                                                        .padding(start = 28.dp, top = 8.dp, end = 12.dp, bottom = 8.dp)
                                                 ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .width(4.dp)
-                                                            .fillMaxHeight()
-                                                            .background(primaryColor, RoundedCornerShape(2.dp))
-                                                    )
-                                                    Spacer(modifier = Modifier.width(12.dp))
                                                     Text(
-                                                        text = cleanLine,
+                                                        text = parsedLine.text,
                                                         style = MaterialTheme.typography.bodyMedium,
                                                         color = MaterialTheme.colorScheme.onSurface,
-                                                        lineHeight = 20.sp,
-                                                        modifier = Modifier.weight(1f)
+                                                        lineHeight = 20.sp
                                                     )
                                                 }
                                             }
-                                            // 3. Bullet points (List items)
-                                            cleanLine.startsWith("•") || cleanLine.startsWith("-") || cleanLine.startsWith("*") -> {
-                                                val cleanBullet = cleanLine
-                                                    .removePrefix("•")
-                                                    .removePrefix("-")
-                                                    .removePrefix("*")
-                                                    .trim()
-                                                
+                                            is ChangelogLine.Bullet -> {
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
                                                     verticalAlignment = Alignment.Top
@@ -268,7 +342,7 @@ fun WhatsNewScreen(navController: NavController) {
                                                         modifier = Modifier.padding(end = 8.dp)
                                                     )
                                                     Text(
-                                                        text = cleanBullet,
+                                                        text = parsedLine.text,
                                                         style = MaterialTheme.typography.bodyMedium,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         modifier = Modifier.weight(1f),
@@ -276,8 +350,7 @@ fun WhatsNewScreen(navController: NavController) {
                                                     )
                                                 }
                                             }
-                                            // 4. Horizontal Dividers: ---
-                                            cleanLine == "---" -> {
+                                            ChangelogLine.Divider -> {
                                                 Box(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
@@ -286,10 +359,9 @@ fun WhatsNewScreen(navController: NavController) {
                                                         .background(MaterialTheme.colorScheme.outlineVariant)
                                                 )
                                             }
-                                            // 5. Standard paragraph text
-                                            else -> {
+                                            is ChangelogLine.Paragraph -> {
                                                 Text(
-                                                    text = cleanLine,
+                                                    text = parsedLine.text,
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     lineHeight = 20.sp

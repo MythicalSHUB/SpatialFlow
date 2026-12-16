@@ -24,15 +24,18 @@ import com.codetrio.spatialflow.data.db.HistoryEventEntity
 import com.codetrio.spatialflow.data.db.PlaylistDao
 import com.codetrio.spatialflow.data.db.PlaylistEntity
 import com.codetrio.spatialflow.data.innertube.AccountManager
-import com.codetrio.spatialflow.data.innertube.InnerTubeClient
-import com.codetrio.spatialflow.data.innertube.NewPipeStreamExtractor
+import com.codetrio.spatialflow.data.innertube.InnerTubeBase
 import com.codetrio.spatialflow.data.innertube.SearchFilter
 import com.codetrio.spatialflow.data.innertube.SearchItem
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
 import com.codetrio.spatialflow.data.innertube.path
+import com.google.gson.JsonParser
+import com.metrolist.innertubex.models.YouTubeClient
+import io.ktor.client.statement.bodyAsText
 import com.codetrio.spatialflow.domain.error.DataError
 import com.codetrio.spatialflow.domain.error.Result
 import com.codetrio.spatialflow.domain.error.onSuccess
+import com.codetrio.spatialflow.domain.error.onFailure
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.model.toPlaylistSongEntity
 import com.codetrio.spatialflow.service.AudioPlaybackService
@@ -58,6 +61,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -98,7 +102,7 @@ class PlayerSharedViewModel @Inject constructor(
     val playbackFormat: StateFlow<String> = _playbackFormat.asStateFlow()
 
     fun updatePlaybackFormat(format: String) {
-        if (format.isNotBlank() && _playbackFormat.value != format) {
+        if (_playbackFormat.value != format) {
             _playbackFormat.value = format
         }
     }
@@ -107,7 +111,7 @@ class PlayerSharedViewModel @Inject constructor(
     val playbackProvider: StateFlow<String> = _playbackProvider.asStateFlow()
 
     fun updatePlaybackProvider(provider: String) {
-        if (provider.isNotBlank() && _playbackProvider.value != provider) {
+        if (_playbackProvider.value != provider) {
             _playbackProvider.value = provider
         }
     }
@@ -422,6 +426,18 @@ class PlayerSharedViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Unquantized, millisecond-accurate audio playback position queried directly from ExoPlayer
+     * on the main thread for high-precision video lip-sync and audio/video alignment.
+     */
+    fun getLivePositionMs(): Long {
+        return try {
+            audioService?.getActivePlaybackPositionMs() ?: _currentPosition.value.toLong()
+        } catch (_: Exception) {
+            _currentPosition.value.toLong()
+        }
+    }
+
     private fun trackHistoryForSong(song: SongItem) {
         trackHistoryJob?.cancel()
         trackHistoryJob = viewModelScope.launch(Dispatchers.IO) {
@@ -459,8 +475,11 @@ class PlayerSharedViewModel @Inject constructor(
                 insertedId = playlistDao.insertHistoryEvent(initialEvent)
                 lastSavedMs = currentPos
 
-                // 2. Periodic 30-second milestone updates (Instruction #10, #11)
+                // 2. Periodic 30-second milestone updates (suspends when paused so idle CPU stays 0%)
                 while (isActive) {
+                    if (!_isPlaying.value) {
+                        _isPlaying.first { it }
+                    }
                     delay(30000L)
                     if (_isPlaying.value) {
                         val realPos = getMedia3PositionSafe()
@@ -757,6 +776,7 @@ class PlayerSharedViewModel @Inject constructor(
             value?.setViewModel(this)
             
             if (value != null) {
+                val activePlayer = value.activeMediaPlayer
                 val serviceSong = value.currentSong
                 if (serviceSong != null) {
                     val activeIdx = findSongIndexById(serviceSong.id)
@@ -766,53 +786,57 @@ class PlayerSharedViewModel @Inject constructor(
                     _currentSong.value = serviceSong
                     _songUri.value = serviceSong.contentUri
                     _isPlaybackReady.value = true
-                    _isPlaying.value = value.player.isPlaying
+                    _isPlaying.value = activePlayer.isPlaying
+                    _currentPosition.value = value.getActivePlaybackPositionMs().toInt()
+                    val durMs = value.getActivePlaybackDurationMs().toInt()
+                    if (durMs > 0) _duration.value = durMs
                     Log.d(TAG, "Restored active service song: ${serviceSong.title} at index $activeIdx")
                 } else {
-                    val activeMediaItem = value.player.currentMediaItem
+                    val activeMediaItem = activePlayer.currentMediaItem
                     if (activeMediaItem != null) {
                         val activeSongId = activeMediaItem.mediaId.toLongOrNull()
-                        if (activeSongId != null) {
-                            val matchedSong = findSongById(activeSongId)
-                            if (matchedSong != null && _currentSong.value != matchedSong) {
-                                Log.d(TAG, "Service is already playing song: ${matchedSong.title}. Restoring view model state.")
-                                _currentSongIndex.value = findSongIndexById(activeSongId)
-                                _currentSong.value = matchedSong
-                                _songUri.value = matchedSong.contentUri
-                                _isPlaybackReady.value = true
-                                _isPlaying.value = value.player.isPlaying
-                            }
+                        val matchedSong = activeSongId?.let { findSongById(it) }
+                        if (matchedSong != null && _currentSong.value != matchedSong) {
+                            Log.d(TAG, "Service is already playing song: ${matchedSong.title}. Restoring view model state.")
+                            _currentSongIndex.value = findSongIndexById(matchedSong.id)
+                            _currentSong.value = matchedSong
+                            _songUri.value = matchedSong.contentUri
                         }
+                        _isPlaybackReady.value = true
+                        _isPlaying.value = activePlayer.isPlaying
+                        _currentPosition.value = value.getActivePlaybackPositionMs().toInt()
+                        val durMs = value.getActivePlaybackDurationMs().toInt()
+                        if (durMs > 0) _duration.value = durMs
                     } else {
-                    // Cold-start warm preloading or pending autoplay: when the service connects
-                    val restoredSong = _currentSong.value
-                    val restoredUri = _songUri.value
-                    val restoredPos = _currentPosition.value.toLong()
-                    if (restoredSong != null && restoredUri != null) {
-                        if (value.getCurrentSourceUri() != restoredUri || pendingAutoPlayOnServiceConnected) {
-                            if (pendingAutoPlayOnServiceConnected) {
-                                pendingAutoPlayOnServiceConnected = false
-                                Log.d(TAG, "Cold-start autoplaying pending song: ${restoredSong.title}")
-                                value.loadAndPlay(restoredUri, restoredPos)
+                        // Cold-start warm preloading or pending autoplay: when the service connects
+                        val restoredSong = _currentSong.value
+                        val restoredUri = _songUri.value
+                        val restoredPos = _currentPosition.value.toLong()
+                        if (restoredSong != null && restoredUri != null) {
+                            if (value.getCurrentSourceUri() != restoredUri || pendingAutoPlayOnServiceConnected) {
+                                if (pendingAutoPlayOnServiceConnected) {
+                                    pendingAutoPlayOnServiceConnected = false
+                                    Log.d(TAG, "Cold-start autoplaying pending song: ${restoredSong.title}")
+                                    value.loadAndPlay(restoredUri, restoredPos)
+                                } else {
+                                    Log.d(TAG, "Cold-start pre-loading restored song: ${restoredSong.title} at pos $restoredPos")
+                                    value.loadAudio(restoredUri, restoredPos)
+                                }
+                                if (restoredSong.thumbnailUrl != null) {
+                                    value.setSongMetadataByUrl(restoredSong.title, restoredSong.thumbnailUrl)
+                                } else {
+                                    value.setSongMetadataForLocalSong(restoredSong)
+                                }
                             } else {
-                                Log.d(TAG, "Cold-start pre-loading restored song: ${restoredSong.title} at pos $restoredPos")
-                                value.loadAudio(restoredUri, restoredPos)
+                                Log.d(TAG, "Skipping cold-start pre-loading: song is already active in service")
                             }
-                            if (restoredSong.thumbnailUrl != null) {
-                                value.setSongMetadataByUrl(restoredSong.title, restoredSong.thumbnailUrl)
-                            } else {
-                                value.setSongMetadataForLocalSong(restoredSong)
-                            }
-                        } else {
-                            Log.d(TAG, "Skipping cold-start pre-loading: song is already active in service")
                         }
                     }
                 }
+                if (value.servicePlaylist.isEmpty() && _songList.value.isNotEmpty()) {
+                    value.setServicePlaylist(_songList.value, _currentSongIndex.value, currentQueue)
+                }
             }
-            if (value.servicePlaylist.isEmpty() && _songList.value.isNotEmpty()) {
-                value.setServicePlaylist(_songList.value, _currentSongIndex.value, currentQueue)
-            }
-        }
     }
 
     fun restoreStateFrom(oldVm: PlayerSharedViewModel) {
@@ -825,11 +849,14 @@ class PlayerSharedViewModel @Inject constructor(
         _isPlaying.value = oldVm._isPlaying.value
         _currentPosition.value = oldVm._currentPosition.value
         _duration.value = oldVm._duration.value
+        _isProcessing.value = oldVm._isProcessing.value
+        _playbackError.value = oldVm._playbackError.value
         _isShuffleEnabled.value = oldVm._isShuffleEnabled.value
         _repeatMode.value = oldVm._repeatMode.value
         _isPlayerExpanded.value = oldVm._isPlayerExpanded.value
         _sleepTimerEndTime.value = oldVm._sleepTimerEndTime.value
         _sleepTimerMode.value = oldVm._sleepTimerMode.value
+        _isSpatialAudioEnabled.value = oldVm._isSpatialAudioEnabled.value
         lyricsController.setLyricsModeEnabled(oldVm.lyricsController.isLyricsModeEnabled.value)
         
         // Preserve any active sleep timer jobs
@@ -857,6 +884,9 @@ class PlayerSharedViewModel @Inject constructor(
     private val _isProcessing = MutableStateFlow(false)
     val isProcessing: StateFlow<Boolean> = _isProcessing.asStateFlow()
 
+    private val _playbackError = MutableStateFlow<String?>(null)
+    val playbackError: StateFlow<String?> = _playbackError.asStateFlow()
+
     private val _processingProgress = MutableStateFlow(0)
     val processingProgress: StateFlow<Int> = _processingProgress.asStateFlow()
 
@@ -868,6 +898,22 @@ class PlayerSharedViewModel @Inject constructor(
     val isQueueExpanded: StateFlow<Boolean> = _isQueueExpanded.asStateFlow()
     fun setQueueExpanded(expanded: Boolean) {
         _isQueueExpanded.value = expanded
+    }
+
+    private val _isQueuePeeking = MutableStateFlow(false)
+    val isQueuePeeking: StateFlow<Boolean> = _isQueuePeeking.asStateFlow()
+    fun setQueuePeeking(peeking: Boolean) {
+        if (_isQueuePeeking.value != peeking) {
+            _isQueuePeeking.value = peeking
+        }
+    }
+
+    private val _isMiniPlayerVisible = MutableStateFlow(false)
+    val isMiniPlayerVisible: StateFlow<Boolean> = _isMiniPlayerVisible.asStateFlow()
+    fun setMiniPlayerVisible(visible: Boolean) {
+        if (_isMiniPlayerVisible.value != visible) {
+            _isMiniPlayerVisible.value = visible
+        }
     }
 
     private val _localSongs = MutableStateFlow<List<SongItem>>(emptyList())
@@ -909,11 +955,34 @@ class PlayerSharedViewModel @Inject constructor(
     private val _canvasArtwork = MutableStateFlow<com.codetrio.spatialflow.ui.player.canvas.CanvasArtwork?>(null)
     val canvasArtwork: StateFlow<com.codetrio.spatialflow.ui.player.canvas.CanvasArtwork?> = _canvasArtwork.asStateFlow()
 
+    private val _isVideoModeEnabled = MutableStateFlow(false)
+    val isVideoModeEnabled: StateFlow<Boolean> = _isVideoModeEnabled.asStateFlow()
+
+    fun setVideoModeEnabled(enabled: Boolean) {
+        val song = _currentSong.value
+        val hasVideo = song?.hasRealVideo == true
+        if (enabled && !hasVideo) {
+            _isVideoModeEnabled.value = false
+            audioService?.onCastVideoModeChanged(false)
+            return
+        }
+        _isVideoModeEnabled.value = enabled
+        audioService?.onCastVideoModeChanged(enabled)
+    }
+
     private val _canvasRefreshTrigger = MutableStateFlow(0L)
+
+    private val _isForegroundCanvasReady = MutableStateFlow(false)
+    val isForegroundCanvasReady: StateFlow<Boolean> = _isForegroundCanvasReady.asStateFlow()
+
+    fun setForegroundCanvasReady(ready: Boolean) {
+        _isForegroundCanvasReady.value = ready
+    }
 
     fun refreshCanvasArtwork() {
         com.codetrio.spatialflow.ui.player.canvas.CanvasArtworkPlaybackCache.clear()
         com.codetrio.spatialflow.ui.player.canvas.SongCanvasProvider.clearCache()
+        _isForegroundCanvasReady.value = false
         _canvasArtwork.value = null
         _canvasRefreshTrigger.value = System.currentTimeMillis()
     }
@@ -929,6 +998,11 @@ class PlayerSharedViewModel @Inject constructor(
     // Effects settings
     private val _is8DEnabled = MutableStateFlow(false)
     val is8DEnabled: StateFlow<Boolean> = _is8DEnabled.asStateFlow()
+
+    private val _isSpatialAudioEnabled = MutableStateFlow(
+        appSettings.getBoolean("spatial_audio_enabled", false)
+    )
+    val isSpatialAudioEnabled: StateFlow<Boolean> = _isSpatialAudioEnabled.asStateFlow()
 
     private val _isReverbEnabled = MutableStateFlow(false)
     val isReverbEnabled: StateFlow<Boolean> = _isReverbEnabled.asStateFlow()
@@ -1184,20 +1258,17 @@ class PlayerSharedViewModel @Inject constructor(
                 _likesCount.value = "Like"
                 baseLikesCountInt = 0
 
-                // Fetch player info for likes count and animated thumbnail directly from WebRemix
-                val playerJson = InnerTubeClient.playerWebRemix(videoId)
+                // Fetch engagement/likes via InnerTubeX WEB_REMIX + WEB + ANDROID
                 if (_currentSong.value?.videoId != videoId) return@launch
-                val playerResult = com.codetrio.spatialflow.data.innertube.InnerTubeParser.parsePlayerResponse(playerJson, parseStreams = false)
 
                 val vId = song.videoId
                 if (vId != null && vId.length == 11) {
-                    // Fallback Chain for Real Likes Count
-                    var likesCountStr = playerResult?.likesCount
+                    var likesCountStr: String? = null
                     var remoteLikeStatus: Boolean? = null
 
-                    // Always try nextYoutubeWeb endpoint (highly reliable for authenticated like status and guest likes)
                     try {
-                        val nextYoutubeWebJson = InnerTubeClient.nextYoutubeWeb(videoId)
+                        val nextYoutubeWebText = InnerTubeBase.innerTube.next(YouTubeClient.WEB, videoId = videoId).bodyAsText()
+                        val nextYoutubeWebJson = JsonParser.parseString(nextYoutubeWebText).asJsonObject
                         if (_currentSong.value?.videoId == videoId) {
                             remoteLikeStatus = parseLikeStatusFromNextResponse(nextYoutubeWebJson)
                             if (likesCountStr.isNullOrBlank()) {
@@ -1211,23 +1282,23 @@ class PlayerSharedViewModel @Inject constructor(
                             }
                         }
                     } catch (e: Exception) {
-                        Log.w("LikesFix", "nextYoutubeWeb failed: ${e.message}")
+                        Log.w("LikesFix", "next(WEB) failed: ${e.message}")
                     }
 
-                    // Fallback 2: Try nextAndroid endpoint (extremely reliable for mobile engagement/exact likes)
                     if (likesCountStr.isNullOrBlank() && _currentSong.value?.videoId == videoId) {
                         try {
-                            val nextAndroidJson = InnerTubeClient.nextAndroid(song.videoId)
+                            val nextAndroidText = InnerTubeBase.innerTube.next(YouTubeClient.ANDROID, videoId = song.videoId).bodyAsText()
+                            val nextAndroidJson = JsonParser.parseString(nextAndroidText).asJsonObject
                             likesCountStr = parseLikesFromNextResponse(nextAndroidJson)
                         } catch (e: Exception) {
-                            Log.w("LikesFix", "nextAndroid failed: ${e.message}")
+                            Log.w("LikesFix", "next(ANDROID) failed: ${e.message}")
                         }
                     }
 
-                    // Fallback 3: Try next web remix endpoint
                     if (likesCountStr.isNullOrBlank() && _currentSong.value?.videoId == videoId) {
                         try {
-                            val nextJson = InnerTubeClient.next(song.videoId)
+                            val nextText = InnerTubeBase.innerTube.next(YouTubeClient.WEB_REMIX, videoId = song.videoId).bodyAsText()
+                            val nextJson = JsonParser.parseString(nextText).asJsonObject
                             likesCountStr = parseLikesFromNextResponse(nextJson)
                         } catch (e: Exception) {
                             Log.w("LikesFix", "next(WEB_REMIX) failed: ${e.message}")
@@ -1456,6 +1527,12 @@ class PlayerSharedViewModel @Inject constructor(
             _streamingQuality.value = if (isDataSaver) "Data Saver" else quality
         } else if (key == "canvas_provider_order") {
             refreshCanvasArtwork()
+        } else if (key == PlayerHapticManager.KEY_HAPTICS_ENABLED) {
+            val enabled = sharedPreferences.getBoolean(PlayerHapticManager.KEY_HAPTICS_ENABLED, false)
+            if (_isHapticsEnabled.value != enabled) {
+                _isHapticsEnabled.value = enabled
+            }
+            hapticManager?.setHapticsEnabled(enabled)
         }
     }
 
@@ -1464,6 +1541,17 @@ class PlayerSharedViewModel @Inject constructor(
         initFavorites(appContext)
         loadLastPlaybackState()
         appSettings.registerOnSharedPreferenceChangeListener(appSettingsPrefListener)
+        viewModelScope.launch(Dispatchers.Main) {
+            combine(
+                com.codetrio.spatialflow.data.muzo.MuzoAccountManager.canvasEnabled,
+                com.codetrio.spatialflow.data.muzo.MuzoAccountManager.apiKey
+            ) { enabled, key -> enabled to key }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    refreshCanvasArtwork()
+                }
+        }
 
         viewModelScope.launch(Dispatchers.IO) {
             currentSong
@@ -1472,7 +1560,14 @@ class PlayerSharedViewModel @Inject constructor(
                     kotlinx.coroutines.flow.flow {
                         _likesCount.value = "Like"
                         _isCurrentSongDisliked.value = false
+                        _isForegroundCanvasReady.value = false
                         _canvasArtwork.value = null
+                        _playbackFormat.value = ""
+                        _playbackProvider.value = ""
+                        val hasVideo = song?.hasRealVideo == true
+                        if (!hasVideo) {
+                            _isVideoModeEnabled.value = false
+                        }
                         lyricsController.clearForSongChange(song)
 
                         if (song != null) {
@@ -1528,14 +1623,17 @@ class PlayerSharedViewModel @Inject constructor(
             combine(currentSong, _canvasRefreshTrigger) { song, _ -> song }
                 .flatMapLatest { song ->
                     kotlinx.coroutines.flow.flow {
+                        _isForegroundCanvasReady.value = false
+                        _canvasArtwork.value = null
                         if (song != null) {
-                            val videoId = song.videoId ?: song.id.toString()
+                            val cacheMediaId = song.videoId ?: "local_${song.id}"
                             com.codetrio.spatialflow.ui.player.canvas.resolveCanvasArtworkForPlayback(
-                                mediaId = videoId,
+                                mediaId = cacheMediaId,
                                 songTitleRaw = song.title,
                                 artistNameRaw = song.artist,
                                 albumTitleRaw = song.albumName,
-                                requireVertical = false
+                                requireVertical = false,
+                                youtubeVideoId = song.videoId
                             ).onSuccess { resolved ->
                                 if (_currentSong.value?.id == song.id) {
                                     val url = resolved.preferredVerticalAnimationUrl ?: resolved.preferredAnimationUrl
@@ -1550,6 +1648,10 @@ class PlayerSharedViewModel @Inject constructor(
                                             }
                                         }
                                     }
+                                }
+                            }.onFailure {
+                                if (_currentSong.value?.id == song.id) {
+                                    _canvasArtwork.value = null
                                 }
                             }
                         } else {
@@ -1587,6 +1689,25 @@ class PlayerSharedViewModel @Inject constructor(
                         _currentSongDownloadProgress.value = progress
                     }
                 }
+        }
+
+        viewModelScope.launch {
+            SongDownloader.downloadEvents.collect { event ->
+                when (event) {
+                    is SongDownloader.DownloadEvent.Completed -> {
+                        rescanLocalFiles()
+                    }
+                    is SongDownloader.DownloadEvent.Deleted -> {
+                        _localSongs.value = _localSongs.value.filter {
+                            it.id != event.song.id &&
+                                (event.song.videoId.isNullOrEmpty() || it.videoId != event.song.videoId) &&
+                                (event.song.path.isNullOrEmpty() || it.path != event.song.path)
+                        }
+                        kotlinx.coroutines.delay(350)
+                        rescanLocalFiles()
+                    }
+                }
+            }
         }
     }
 
@@ -1851,13 +1972,13 @@ class PlayerSharedViewModel @Inject constructor(
 
     val isProcessingFlow get() = isProcessing
     val processingProgressFlow get() = processingProgress
-    val isEqualizerEnabledFlow get() = isEqualizerEnabled
     val isReverbEnabledFlow get() = isReverbEnabled
-    val isLoudnessEnabledFlow get() = isLoudnessEnabled
     val is8DEnabledFlow get() = is8DEnabled
     val reverbPresetFlow get() = reverbPreset
     val reverbIntensityFlow get() = reverbIntensity
     val reverbLevelFlow get() = reverbLevel
+    val isEqualizerEnabledFlow get() = isEqualizerEnabled
+    val isLoudnessEnabledFlow get() = isLoudnessEnabled
     val loudnessGainFlow get() = loudnessGain
     val balanceFlow get() = balance
     val playbackSpeedFlow get() = playbackSpeed
@@ -1890,7 +2011,10 @@ class PlayerSharedViewModel @Inject constructor(
         audioService?.pause()
         PlayerHapticManager.triggerInteractionHaptic(appContext, "haptic_play_pause")
     }
-    fun seekTo(position: Int) = audioService?.seekTo(position)
+    fun seekTo(position: Int) {
+        _currentPosition.value = position
+        audioService?.seekTo(position)
+    }
     fun toggleFavorite(songId: Long) = toggleFavorite()
 
     fun toggleFavorite() {
@@ -2018,6 +2142,25 @@ class PlayerSharedViewModel @Inject constructor(
         _isProcessing.value = processing
     }
 
+    fun postPlaybackError(error: String?) {
+        _playbackError.value = error
+    }
+
+    fun retryPlayback() {
+        _playbackError.value = null
+        val service = audioService
+        if (service != null) {
+            service.retryCurrentPlayback()
+            return
+        }
+        val idx = _currentSongIndex.value
+        if (idx in _songList.value.indices) {
+            playSongAtIndex(idx)
+        } else {
+            _currentSong.value?.let { playSong(it) }
+        }
+    }
+
     fun triggerEffectsRefresh() {
         _effectsRefreshTrigger.value = !_effectsRefreshTrigger.value
     }
@@ -2070,6 +2213,12 @@ class PlayerSharedViewModel @Inject constructor(
     }
 
     // ========== AUDIO EFFECTS ==========
+
+    fun setSpatialAudioEnabled(enabled: Boolean) {
+        _isSpatialAudioEnabled.value = enabled
+        appSettings.edit { putBoolean("spatial_audio_enabled", enabled) }
+        audioService?.setSpatialAudioEnabled(enabled)
+    }
 
     fun set8DEnabled(enabled: Boolean) {
         if (enabled && _isReverbEnabled.value) {
@@ -2127,7 +2276,7 @@ class PlayerSharedViewModel @Inject constructor(
         if (audioService != null) {
             audioService?.setEqualizerEnabled(enabled)
             if (enabled && _isLoudnessEnabled.value) {
-                if (_loudnessGain.value > 800) setLoudnessGain(600)
+                if (_loudnessGain.value > 8) setLoudnessGain(6)
             }
         }
     }
@@ -2153,9 +2302,11 @@ class PlayerSharedViewModel @Inject constructor(
         audioService?.setBalance(balanceValue)
     }
 
-    fun setPlaybackSpeed(speed: Float) {
+    fun setPlaybackSpeed(speed: Float, applyToService: Boolean = true) {
         _playbackSpeed.value = speed
-        audioService?.setPlaybackSpeed(speed, _isPitchMatched.value)
+        if (applyToService) {
+            audioService?.setPlaybackSpeed(speed, _isPitchMatched.value)
+        }
     }
 
     fun setPitchMatched(enabled: Boolean) {
@@ -2165,9 +2316,23 @@ class PlayerSharedViewModel @Inject constructor(
 
     // ========== LIBRARY MANAGEMENT ==========
 
-    fun setSongList(songs: List<SongItem>) {
-        _songList.value = songs
-        audioService?.setServicePlaylist(songs, _currentSongIndex.value, currentQueue)
+    fun setSongList(songs: List<SongItem>, startIndex: Int = -1) {
+        if (startIndex in songs.indices) {
+            _currentSongIndex.value = startIndex
+        }
+        if (_isShuffleEnabled.value && songs.size > 1) {
+            originalUnshuffledList = songs
+            val currentIdx = _currentSongIndex.value.coerceIn(0, songs.size - 1)
+            val head = songs.subList(0, currentIdx + 1)
+            val tail = if (currentIdx + 1 < songs.size) songs.subList(currentIdx + 1, songs.size).shuffled() else emptyList()
+            val concreteShuffled = head + tail
+            _songList.value = concreteShuffled
+            audioService?.setServicePlaylist(concreteShuffled, currentIdx, currentQueue)
+        } else {
+            originalUnshuffledList = null
+            _songList.value = songs
+            audioService?.setServicePlaylist(songs, _currentSongIndex.value, currentQueue)
+        }
         Log.d(TAG, "Song list updated: ${songs.size} songs")
     }
 
@@ -2214,6 +2379,10 @@ class PlayerSharedViewModel @Inject constructor(
                         if (path != null && hiddenFolders.any { path.startsWith(it) }) {
                             continue
                         }
+                        if (!path.isNullOrBlank() && !java.io.File(path).exists()) {
+                            com.codetrio.spatialflow.util.AudioFileManager.scanDeletedFile(appContext, java.io.File(path))
+                            continue
+                        }
                         val duration = c.getLong(durCol)
                         if (ignoreShort && duration < minDurationMs) {
                             continue
@@ -2245,6 +2414,9 @@ class PlayerSharedViewModel @Inject constructor(
 
     fun setCurrentSong(song: SongItem?) {
         _currentSong.value = song
+        if (song != null && song.duration > 0) {
+            _duration.value = song.duration.toInt()
+        }
     }
 
     fun playSongAtIndex(index: Int) {
@@ -2262,18 +2434,14 @@ class PlayerSharedViewModel @Inject constructor(
             Log.d(TAG, "Injected lazy resolver URI for: ${song.title}")
         }
 
-        // Auto-reset 8D
-        if (_currentSong.value?.id != song.id) {
-            if (_is8DEnabled.value) {
-                _is8DEnabled.value = false
-                audioService?.set8DEnabled(false)
-            }
-        }
-
         _currentSongIndex.value = index
         _currentSong.value = song
+        if (song.duration > 0) {
+            _duration.value = song.duration.toInt()
+        }
         _songUri.value = song.contentUri
-        
+        _playbackError.value = null
+        _isProcessing.value = true
         _isPlaybackReady.value = false
 
         if (hasActiveEffects()) {
@@ -2358,16 +2526,21 @@ class PlayerSharedViewModel @Inject constructor(
     fun dismissPlayer() {
         _currentSong.value = null
         _songList.value = emptyList()
+        _isProcessing.value = false
+        _playbackError.value = null
         PlaybackStateManager.clear(appContext)
         audioService?.dismissService()
     }
 
     fun playSong(song: SongItem?) {
         if (song == null) return
+        _playbackError.value = null
+        _isProcessing.value = true
         if (!song.videoId.isNullOrEmpty() && _isAutoplayEnabled.value) {
             val radioQueue = com.codetrio.spatialflow.player.queue.YouTubeQueue.radio(song)
             setQueue(radioQueue)
         } else {
+            _currentSong.value = song
             val index = findSongIndexById(song.id)
             if (index != -1) {
                 playSongAtIndex(index)
@@ -2377,6 +2550,10 @@ class PlayerSharedViewModel @Inject constructor(
                 if (newIndex != -1) playSongAtIndex(newIndex)
             }
         }
+    }
+
+    fun upgradeQualityNow() {
+        audioService?.upgradeQualityNow()
     }
 
     fun findSongIndexById(songId: Long): Int = _songList.value.indexOfFirst { it.id == songId }
@@ -2407,8 +2584,10 @@ class PlayerSharedViewModel @Inject constructor(
         if (fromUser) {
             val maxCount = _songList.value.size
             if (maxCount > 0) {
-                skipDebouncer.skipNext(_currentSongIndex.value, maxCount) { _ ->
-                    getNextSongIndex(ignoreRepeatOne = true)
+                val mode = _repeatMode.value
+                skipDebouncer.skipNext(_currentSongIndex.value, maxCount) { baseIdx ->
+                    getNextSongIndexFrom(baseIdx, maxCount, mode, ignoreRepeatOne = true)
+                        .takeIf { it >= 0 } ?: baseIdx
                 }
                 return
             }
@@ -2469,32 +2648,45 @@ class PlayerSharedViewModel @Inject constructor(
         }
     }
 
+    private var lastPreviousClickTime = 0L
+
     fun playPreviousSong() {
         val songs = _songList.value
         if (songs.isEmpty()) return
 
-        // If current position is > 3 seconds, just restart the song
+        val now = android.os.SystemClock.elapsedRealtime()
+        val isDoubleTap = (now - lastPreviousClickTime) < 1500L
+        lastPreviousClickTime = now
+
+        // If current position is > 3 seconds, just restart the song (unless double tapped within 1500ms)
         val pos = _currentPosition.value
-        if (pos > 3000) {
+        if (!isDoubleTap && pos > 3000L) {
+            _currentPosition.value = 0
             audioService?.seekTo(0)
             return
         }
 
         skipDebouncer.skipPrevious(_currentSongIndex.value, songs.size) { currentIdx ->
             val mode = _repeatMode.value
-            val shuffle = _isShuffleEnabled.value
-
-            if (shuffle && songs.size > 1) {
-                var prev = currentIdx
-                while (prev == currentIdx) prev = shuffleRandom.nextInt(songs.size)
-                prev
-            } else {
-                val prevIndex = currentIdx - 1
-                if (prevIndex < 0) {
-                    if (mode == REPEAT_ALL) songs.size - 1 else 0
-                } else prevIndex
-            }
+            val prevIndex = currentIdx - 1
+            if (prevIndex < 0) {
+                if (mode == REPEAT_ALL) songs.size - 1 else 0
+            } else prevIndex
         }
+    }
+
+    private fun getNextSongIndexFrom(
+        baseIndex: Int,
+        listSize: Int,
+        repeatMode: Int,
+        ignoreRepeatOne: Boolean = false
+    ): Int {
+        if (listSize <= 0) return -1
+        if (!ignoreRepeatOne && repeatMode == REPEAT_ONE) return if (baseIndex in 0 until listSize) baseIndex else 0
+        val next = baseIndex + 1
+        return if (next >= listSize) {
+            if (repeatMode == REPEAT_ALL || (ignoreRepeatOne && repeatMode == REPEAT_ONE)) 0 else -1
+        } else next
     }
 
     fun getNextSongIndex(ignoreRepeatOne: Boolean = false): Int {
@@ -2503,38 +2695,12 @@ class PlayerSharedViewModel @Inject constructor(
             return serviceNext
         }
 
-        val songs = _songList.value
-        if (songs.isEmpty()) return -1
-        
-        val currentIdx = _currentSongIndex.value
-        val mode = _repeatMode.value
-        val shuffle = _isShuffleEnabled.value
-
-        if (!ignoreRepeatOne && mode == REPEAT_ONE) return if (currentIdx >= 0) currentIdx else 0
-        if (shuffle && songs.size > 1) {
-            val unplayed = songs.filter { it.id !in playedShuffledIds && it.id != _currentSong.value?.id }
-            if (unplayed.isNotEmpty()) {
-                val nextSong = unplayed[shuffleRandom.nextInt(unplayed.size)]
-                return songs.indexOfFirst { it.id == nextSong.id }
-            } else {
-                // All songs played!
-                playedShuffledIds.clear()
-                _currentSong.value?.id?.let { playedShuffledIds.add(it) }
-                if (mode == REPEAT_ALL) {
-                    val pool = songs.filter { it.id != _currentSong.value?.id }
-                    if (pool.isNotEmpty()) {
-                        val nextSong = pool[shuffleRandom.nextInt(pool.size)]
-                        return songs.indexOfFirst { it.id == nextSong.id }
-                    }
-                }
-                return -1
-            }
-        }
-
-        val next = currentIdx + 1
-        return if (next >= songs.size) {
-            if (mode == REPEAT_ALL || (ignoreRepeatOne && mode == REPEAT_ONE)) 0 else -1
-        } else next
+        return getNextSongIndexFrom(
+            baseIndex = _currentSongIndex.value,
+            listSize = _songList.value.size,
+            repeatMode = _repeatMode.value,
+            ignoreRepeatOne = ignoreRepeatOne
+        )
     }
 
     private fun prefetchNextPredictedSongs() {
@@ -2649,6 +2815,9 @@ class PlayerSharedViewModel @Inject constructor(
             newList.add(song)
             _songList.value = newList
             audioService?.refreshNativeQueue()
+            song.videoId?.takeIf { it.isNotBlank() }?.let {
+                com.codetrio.spatialflow.data.sourcepool.MlsLosslessProvider.enqueueTracks(listOf(it))
+            }
         }
     }
 
@@ -2662,7 +2831,11 @@ class PlayerSharedViewModel @Inject constructor(
         
         _songList.value = newList
         _currentSongIndex.value = findSongIndexById(_currentSong.value?.id ?: -1)
+        audioService?.setServicePlaylist(newList, _currentSongIndex.value, currentQueue)
         audioService?.refreshNativeQueue()
+        song.videoId?.takeIf { it.isNotBlank() }?.let {
+            com.codetrio.spatialflow.data.sourcepool.MlsLosslessProvider.enqueueTracks(listOf(it))
+        }
     }
 
     fun addSongsToQueueEnd(songs: List<SongItem>) {
@@ -2675,6 +2848,10 @@ class PlayerSharedViewModel @Inject constructor(
         }
         _songList.value = newList
         audioService?.refreshNativeQueue()
+        val vids = songs.mapNotNull { it.videoId?.takeIf { id -> id.isNotBlank() } }
+        if (vids.isNotEmpty()) {
+            com.codetrio.spatialflow.data.sourcepool.MlsLosslessProvider.enqueueTracks(vids)
+        }
     }
 
     fun addSongsToQueueNext(songs: List<SongItem>) {
@@ -2691,6 +2868,11 @@ class PlayerSharedViewModel @Inject constructor(
         }
         _songList.value = newList
         _currentSongIndex.value = findSongIndexById(_currentSong.value?.id ?: -1)
+        audioService?.setServicePlaylist(newList, _currentSongIndex.value, currentQueue)
+        val vids = songs.mapNotNull { it.videoId?.takeIf { id -> id.isNotBlank() } }
+        if (vids.isNotEmpty()) {
+            com.codetrio.spatialflow.data.sourcepool.MlsLosslessProvider.enqueueTracks(vids)
+        }
         audioService?.refreshNativeQueue()
     }
 
@@ -2706,7 +2888,8 @@ class PlayerSharedViewModel @Inject constructor(
 
     fun hasActiveEffects(): Boolean {
         return _is8DEnabled.value || _isEqualizerEnabled.value || 
-               _isLoudnessEnabled.value || _isReverbEnabled.value
+               _isLoudnessEnabled.value || _isReverbEnabled.value ||
+               _isSpatialAudioEnabled.value
     }
 
     fun setIsProcessing(processing: Boolean) { _isProcessing.value = processing }
@@ -2718,13 +2901,45 @@ class PlayerSharedViewModel @Inject constructor(
         }
         hapticManager?.setHapticsEnabled(enabled)
     }
+
+    private var originalUnshuffledList: List<SongItem>? = null
+
     fun setShuffleEnabled(enabled: Boolean) {
         if (_isShuffleEnabled.value != enabled) {
             _isShuffleEnabled.value = enabled
             audioService?.setShuffleModeEnabled(enabled)
-            if (enabled) {
-                playedShuffledIds.clear()
-                _currentSong.value?.let { playedShuffledIds.add(it.id) }
+            val currentList = _songList.value
+            if (currentList.isNotEmpty()) {
+                val currentIdx = _currentSongIndex.value.coerceIn(0, currentList.size - 1)
+                val currentSong = currentList.getOrNull(currentIdx) ?: _currentSong.value
+
+                if (enabled) {
+                    if (originalUnshuffledList == null) {
+                        originalUnshuffledList = currentList
+                    }
+                    val head = currentList.subList(0, currentIdx + 1)
+                    val tail = if (currentIdx + 1 < currentList.size) {
+                        currentList.subList(currentIdx + 1, currentList.size).shuffled()
+                    } else {
+                        emptyList()
+                    }
+                    val concreteShuffled = head + tail
+                    _songList.value = concreteShuffled
+                    audioService?.setServicePlaylist(concreteShuffled, currentIdx, currentQueue)
+                    playedShuffledIds.clear()
+                    currentSong?.let { playedShuffledIds.add(it.id) }
+                } else {
+                    val original = originalUnshuffledList
+                    if (original != null) {
+                        val restoredIdx = if (currentSong != null) {
+                            original.indexOfFirst { it.id == currentSong.id }.takeIf { it >= 0 } ?: currentIdx
+                        } else currentIdx
+                        _currentSongIndex.value = restoredIdx
+                        _songList.value = original
+                        audioService?.setServicePlaylist(original, restoredIdx, currentQueue)
+                        originalUnshuffledList = null
+                    }
+                }
             }
         }
     }
@@ -2779,6 +2994,10 @@ class PlayerSharedViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val status = queue.getInitialStatus()
+                val queueVids = status.items.mapNotNull { it.videoId?.takeIf { id -> id.isNotBlank() } }
+                if (queueVids.isNotEmpty()) {
+                    com.codetrio.spatialflow.data.sourcepool.MlsLosslessProvider.enqueueTracks(queueVids)
+                }
                 withContext(Dispatchers.Main) {
                     val prevPlayingId = _currentSong.value?.id
                     if (!_isAutoplayEnabled.value && queue is com.codetrio.spatialflow.player.queue.YouTubeQueue) {
@@ -2822,6 +3041,7 @@ class PlayerSharedViewModel @Inject constructor(
                         if (matchedIndex in status.items.indices) {
                             if ((preload != null && status.items[matchedIndex].id == preload.id) || prevPlayingId == status.items[matchedIndex].id) {
                                 updateSongIndexOnly(matchedIndex)
+                                audioService?.setServicePlaylist(status.items, matchedIndex, currentQueue)
                                 if (status.position > 0) {
                                     audioService?.seekTo(status.position.toInt())
                                 }
@@ -2972,7 +3192,11 @@ class PlayerSharedViewModel @Inject constructor(
         songs: List<SongItem>,
         currentIndex: Int,
         currentSong: SongItem?,
-        isPlaying: Boolean
+        isPlaying: Boolean,
+        positionMs: Int = -1,
+        durationMs: Int = -1,
+        isProcessing: Boolean = false,
+        playbackError: String? = null
     ) {
         if (songs.isNotEmpty()) {
             _songList.value = songs
@@ -2984,8 +3208,16 @@ class PlayerSharedViewModel @Inject constructor(
             _currentSong.value = currentSong
             _songUri.value = currentSong.contentUri
         }
+        if (positionMs >= 0) {
+            _currentPosition.value = positionMs
+        }
+        if (durationMs > 0) {
+            _duration.value = durationMs
+        }
+        _isProcessing.value = isProcessing
         _isPlaying.value = isPlaying
         _isPlaybackReady.value = true
+        _playbackError.value = playbackError
     }
 
     override fun onCleared() {

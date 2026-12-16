@@ -2,6 +2,7 @@
 
 package com.codetrio.spatialflow.ui.settings.tidal
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.Context
@@ -75,11 +76,15 @@ fun TidalSignInScreen(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var showManualTokenSheet by remember { mutableStateOf(false) }
     var hasCompletedAuth by remember { mutableStateOf(false) }
+    var pkce by remember { mutableStateOf<TidalAccountManager.PkceChallenge?>(null) }
 
-    val pkce = remember { TidalAccountManager.buildPkceChallenge() }
-    val initialLoginUrl = remember(pkce) { pkce.authUrl }
+    LaunchedEffect(Unit) {
+        pkce = withContext(Dispatchers.Default) {
+            TidalAccountManager.buildPkceChallenge()
+        }
+    }
 
-    val animatedProgress by animateFloatAsState(
+    val animatedProgressState = animateFloatAsState(
         targetValue = (webProgress / 100f).coerceIn(0f, 1f),
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -89,13 +94,14 @@ fun TidalSignInScreen(
     )
 
     fun handleCodeExchange(code: String) {
+        val activePkce = pkce ?: return
         if (hasCompletedAuth) return
         hasCompletedAuth = true
         isLoading = true
 
         scope.launch {
             val tokenResult = withContext(Dispatchers.IO) {
-                TidalAccountManager.exchangePkceCode(code, pkce.verifier, pkce.uniqueKey)
+                TidalAccountManager.exchangePkceCode(code, activePkce.verifier, activePkce.uniqueKey)
             }
 
             if (tokenResult != null) {
@@ -103,15 +109,17 @@ fun TidalSignInScreen(
                     TidalAccountManager.fetchSubscription(tokenResult.accessToken, tokenResult.userId ?: 0L)
                 }
 
-                QualityModeSelector.setTidalAccount(
-                    context = context,
-                    accessToken = tokenResult.accessToken,
-                    refreshToken = tokenResult.refreshToken,
-                    accountName = tokenResult.username,
-                    subscription = if (subscription == TidalAccountManager.Subscription.PREMIUM) "PREMIUM" else "FREE",
-                    userId = tokenResult.userId,
-                    countryCode = tokenResult.countryCode
-                )
+                withContext(Dispatchers.IO) {
+                    QualityModeSelector.setTidalAccount(
+                        context = context,
+                        accessToken = tokenResult.accessToken,
+                        refreshToken = tokenResult.refreshToken,
+                        accountName = tokenResult.username,
+                        subscription = if (subscription == TidalAccountManager.Subscription.PREMIUM) "PREMIUM" else "FREE",
+                        userId = tokenResult.userId,
+                        countryCode = tokenResult.countryCode
+                    )
+                }
 
                 isLoading = false
                 val subLabel = if (subscription == TidalAccountManager.Subscription.PREMIUM) "Hi-Fi FLAC" else "Standard"
@@ -127,8 +135,13 @@ fun TidalSignInScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            webViewRef?.stopLoading()
-            webViewRef?.destroy()
+            webViewRef?.apply {
+                stopLoading()
+                loadUrl("about:blank")
+                clearHistory()
+                removeAllViews()
+                destroy()
+            }
             webViewRef = null
         }
     }
@@ -170,25 +183,28 @@ fun TidalSignInScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateUp) {
+                    IconButton(onClick = onNavigateUp, shapes = ExpressiveButtonTokens.iconShapes()) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showManualTokenSheet = true }) {
+                    IconButton(onClick = { showManualTokenSheet = true }, shapes = ExpressiveButtonTokens.iconShapes()) {
                         Icon(Icons.Default.Key, contentDescription = "Manual Token Entry", tint = TidalCyan)
                     }
-                    IconButton(onClick = { webViewRef?.reload() }) {
+                    IconButton(onClick = { webViewRef?.reload() }, shapes = ExpressiveButtonTokens.iconShapes()) {
                         Icon(Icons.Default.Refresh, contentDescription = "Reload Page")
                     }
                     IconButton(onClick = {
                         hasCompletedAuth = false
                         isLoading = false
-                        QualityModeSelector.clearTidalAccount(context)
+                        scope.launch(Dispatchers.IO) {
+                            QualityModeSelector.clearTidalAccount(context)
+                        }
                         CookieManager.getInstance().removeAllCookies(null)
-                        webViewRef?.loadUrl(initialLoginUrl)
+                        pkce?.authUrl?.let { url -> webViewRef?.loadUrl(url) }
                         SnackbarController.showMessage("Session reset. Reloading Tidal login...")
-                    }) {
+                    },
+    shapes = ExpressiveButtonTokens.iconShapes()) {
                         Icon(Icons.Default.Delete, contentDescription = "Clear Session")
                     }
                 },
@@ -202,11 +218,13 @@ fun TidalSignInScreen(
             modifier = modifier
                 .fillMaxSize()
                 .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
                 .background(MaterialTheme.colorScheme.background)
         ) {
             if (webProgress in 1..99 && !isLoading) {
                 LinearProgressIndicator(
-                    progress = { animatedProgress },
+                    progress = { animatedProgressState.value },
                     modifier = Modifier.fillMaxWidth(),
                     color = MaterialTheme.colorScheme.primary,
                     trackColor = MaterialTheme.colorScheme.primaryContainer
@@ -230,109 +248,122 @@ fun TidalSignInScreen(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    AndroidView(
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                webViewRef = this
-                                layoutParams = android.view.ViewGroup.LayoutParams(
-                                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                                    android.view.ViewGroup.LayoutParams.MATCH_PARENT
-                                )
-                                setBackgroundColor(android.graphics.Color.parseColor("#000000"))
+                    val loginUrl = pkce?.authUrl
+                    if (loginUrl == null) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            LoadingIndicator(color = TidalCyan)
+                        }
+                    } else {
+                        AndroidView(
+                            factory = { ctx ->
+                                WebView(ctx).apply {
+                                    webViewRef = this
+                                    layoutParams = android.view.ViewGroup.LayoutParams(
+                                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                        android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                    setBackgroundColor(android.graphics.Color.parseColor("#000000"))
 
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.setSupportMultipleWindows(true)
-                                settings.javaScriptCanOpenWindowsAutomatically = true
-                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                settings.useWideViewPort = true
-                                settings.loadWithOverviewMode = true
-                                settings.userAgentString =
-                                    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    settings.setSupportMultipleWindows(true)
+                                    settings.javaScriptCanOpenWindowsAutomatically = true
+                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                    settings.useWideViewPort = true
+                                    settings.loadWithOverviewMode = true
+                                    settings.userAgentString =
+                                        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
-                                try {
-                                    if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
-                                        androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+                                    disableRequestedWithHeader(settings)
+
+                                    val cookieManager = CookieManager.getInstance()
+                                    cookieManager.setAcceptCookie(true)
+                                    cookieManager.setAcceptThirdPartyCookies(this, true)
+
+                                    webChromeClient = object : WebChromeClient() {
+                                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                            super.onProgressChanged(view, newProgress)
+                                            webProgress = newProgress
+                                        }
+
+                                        override fun onCreateWindow(
+                                            view: WebView?,
+                                            isDialog: Boolean,
+                                            isUserGesture: Boolean,
+                                            resultMsg: android.os.Message?
+                                        ): Boolean {
+                                            val mainWebView = this@apply
+                                            val popupWebView = WebView(ctx).apply {
+                                                settings.javaScriptEnabled = true
+                                                settings.domStorageEnabled = true
+                                                settings.userAgentString = mainWebView.settings.userAgentString
+                                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                                webViewClient = object : WebViewClient() {
+                                                    override fun shouldOverrideUrlLoading(
+                                                        targetView: WebView?,
+                                                        request: WebResourceRequest?
+                                                    ): Boolean {
+                                                        val popupUrl = request?.url?.toString() ?: return false
+                                                        mainWebView.loadUrl(popupUrl)
+                                                        return true
+                                                    }
+                                                }
+                                            }
+                                            val transport = resultMsg?.obj as? WebView.WebViewTransport
+                                            transport?.webView = popupWebView
+                                            resultMsg?.sendToTarget()
+                                            return true
+                                        }
                                     }
-                                } catch (e: Throwable) {
-                                    android.util.Log.w("TidalWebView", "Header allowlist not supported: ${e.message}")
-                                }
 
-                                val cookieManager = CookieManager.getInstance()
-                                cookieManager.setAcceptCookie(true)
-                                cookieManager.setAcceptThirdPartyCookies(this, true)
-
-                                webChromeClient = object : WebChromeClient() {
-                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                        super.onProgressChanged(view, newProgress)
-                                        webProgress = newProgress
-                                    }
-
-                                    override fun onCreateWindow(
-                                        view: WebView?,
-                                        isDialog: Boolean,
-                                        isUserGesture: Boolean,
-                                        resultMsg: android.os.Message?
-                                    ): Boolean {
-                                        val mainWebView = this@apply
-                                        val popupWebView = WebView(ctx).apply {
-                                            settings.javaScriptEnabled = true
-                                            settings.domStorageEnabled = true
-                                            settings.userAgentString = mainWebView.settings.userAgentString
-                                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                                            webViewClient = object : WebViewClient() {
-                                                override fun shouldOverrideUrlLoading(
-                                                    targetView: WebView?,
-                                                    request: WebResourceRequest?
-                                                ): Boolean {
-                                                    val popupUrl = request?.url?.toString() ?: return false
-                                                    mainWebView.loadUrl(popupUrl)
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            view: WebView?,
+                                            request: WebResourceRequest?
+                                        ): Boolean {
+                                            val url = request?.url?.toString().orEmpty()
+                                            if (url.startsWith("https://tidal.com/android/login/auth") || url.startsWith("tidal://login/auth")) {
+                                                val uri = Uri.parse(url)
+                                                val code = uri.getQueryParameter("code")
+                                                if (!code.isNullOrBlank()) {
+                                                    handleCodeExchange(code)
                                                     return true
                                                 }
                                             }
+                                            return super.shouldOverrideUrlLoading(view, request)
                                         }
-                                        val transport = resultMsg?.obj as? WebView.WebViewTransport
-                                        transport?.webView = popupWebView
-                                        resultMsg?.sendToTarget()
-                                        return true
-                                    }
-                                }
 
-                                webViewClient = object : WebViewClient() {
-                                    override fun shouldOverrideUrlLoading(
-                                        view: WebView?,
-                                        request: WebResourceRequest?
-                                    ): Boolean {
-                                        val url = request?.url?.toString().orEmpty()
-                                        if (url.startsWith("https://tidal.com/android/login/auth") || url.startsWith("tidal://login/auth")) {
-                                            val uri = Uri.parse(url)
-                                            val code = uri.getQueryParameter("code")
-                                            if (!code.isNullOrBlank()) {
-                                                handleCodeExchange(code)
-                                                return true
-                                            }
+                                        override fun onReceivedSslError(
+                                            view: WebView?,
+                                            handler: android.webkit.SslErrorHandler?,
+                                            error: android.net.http.SslError?
+                                        ) {
+                                            handler?.cancel()
+                                            SnackbarController.showMessage("SSL certificate verification failed. Connection blocked for your security.")
                                         }
-                                        return super.shouldOverrideUrlLoading(view, request)
-                                    }
 
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        super.onPageFinished(view, url)
-                                        val current = url.orEmpty()
-                                        if (current.startsWith("https://tidal.com/android/login/auth") || current.startsWith("tidal://login/auth")) {
-                                            val uri = Uri.parse(current)
-                                            val code = uri.getQueryParameter("code")
-                                            if (!code.isNullOrBlank()) {
-                                                handleCodeExchange(code)
+                                        override fun onPageFinished(view: WebView?, url: String?) {
+                                            super.onPageFinished(view, url)
+                                            val current = url.orEmpty()
+                                            if (current.startsWith("https://tidal.com/android/login/auth") || current.startsWith("tidal://login/auth")) {
+                                                val uri = Uri.parse(current)
+                                                val code = uri.getQueryParameter("code")
+                                                if (!code.isNullOrBlank()) {
+                                                    handleCodeExchange(code)
+                                                }
                                             }
                                         }
                                     }
-                                }
 
-                                loadUrl(initialLoginUrl)
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                                    loadUrl(loginUrl)
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
         }
@@ -354,15 +385,17 @@ fun TidalSignInScreen(
                         }
                     } else TidalAccountManager.Subscription.PREMIUM
 
-                    QualityModeSelector.setTidalAccount(
-                        context = context,
-                        accessToken = token,
-                        refreshToken = null,
-                        accountName = session?.username,
-                        subscription = if (sub == TidalAccountManager.Subscription.PREMIUM) "PREMIUM" else "FREE",
-                        userId = session?.userId,
-                        countryCode = session?.countryCode
-                    )
+                    withContext(Dispatchers.IO) {
+                        QualityModeSelector.setTidalAccount(
+                            context = context,
+                            accessToken = token,
+                            refreshToken = null,
+                            accountName = session?.username,
+                            subscription = if (sub == TidalAccountManager.Subscription.PREMIUM) "PREMIUM" else "FREE",
+                            userId = session?.userId,
+                            countryCode = session?.countryCode
+                        )
+                    }
                     isLoading = false
                     SnackbarController.showMessage("Tidal Bearer token connected!")
                     onSignInSuccess()
@@ -378,19 +411,23 @@ private fun ManualTidalTokenSheet(
     onConnect: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var tokenInput by remember { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp)
-                .verticalScroll(rememberScrollState())
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -465,7 +502,8 @@ private fun ManualTidalTokenSheet(
                         if (!clip.isNullOrBlank()) {
                             tokenInput = clip.trim()
                         }
-                    }) {
+                    },
+    shapes = ExpressiveButtonTokens.iconShapes()) {
                         Icon(Icons.Default.ContentPaste, contentDescription = "Paste")
                     }
                 },
@@ -488,7 +526,8 @@ private fun ManualTidalTokenSheet(
                 enabled = tokenInput.length >= 10,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .height(50.dp),
+                shapes = ExpressiveButtonTokens.shapes()
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -499,5 +538,16 @@ private fun ManualTidalTokenSheet(
                 }
             }
         }
+    }
+}
+
+@SuppressLint("RestrictedApi")
+private fun disableRequestedWithHeader(settings: WebSettings) {
+    try {
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+            androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+        }
+    } catch (e: Throwable) {
+        android.util.Log.w("TidalWebView", "Header allowlist not supported: ${e.message}")
     }
 }

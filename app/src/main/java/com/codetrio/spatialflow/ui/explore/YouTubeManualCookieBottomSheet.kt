@@ -2,16 +2,28 @@
 
 package com.codetrio.spatialflow.ui.explore
 
-import android.content.ClipData
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.IconButtonDefaults
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,18 +38,36 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.innertube.AccountManager
 import com.codetrio.spatialflow.ui.SnackbarController
@@ -48,6 +78,7 @@ import kotlinx.coroutines.launch
  * Material 3 Expressive Modal Bottom Sheet for manual YouTube Music cookie authentication.
  * Allows users to paste their browser session cookies (containing SAPISID) to authenticate without WebView.
  */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun YouTubeManualCookieBottomSheet(
     onDismissRequest: () -> Unit,
@@ -98,6 +129,7 @@ fun YouTubeManualCookieBottomSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp)
+                .imePadding()
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -294,12 +326,12 @@ fun YouTubeManualCookieBottomSheet(
                             modifier = Modifier.padding(end = 4.dp)
                         ) {
                             if (cookieInput.isNotEmpty()) {
-                                IconButton(onClick = { cookieInput = "" }, modifier = Modifier.size(28.dp)) {
-                                    Icon(Icons.Default.Clear, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                                IconButton(onClick = { cookieInput = "" }, modifier = Modifier.size(44.dp), shapes = ExpressiveButtonTokens.iconShapes()) {
+                                    Icon(Icons.Default.Clear, contentDescription = "Clear", modifier = Modifier.size(18.dp))
                                 }
                             }
-                            IconButton(onClick = { pasteFromClipboard() }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.ContentPaste, contentDescription = "Paste", modifier = Modifier.size(16.dp))
+                            IconButton(onClick = { pasteFromClipboard() }, modifier = Modifier.size(44.dp), shapes = ExpressiveButtonTokens.iconShapes()) {
+                                Icon(Icons.Default.ContentPaste, contentDescription = "Paste", modifier = Modifier.size(18.dp))
                             }
                         }
                     },
@@ -385,7 +417,7 @@ fun YouTubeManualCookieBottomSheet(
                         }
                     },
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(16.dp),
+                    shapes = ExpressiveButtonTokens.shapes(),
                     enabled = !isLoading
                 ) {
                     Text("Cancel")
@@ -419,7 +451,7 @@ fun YouTubeManualCookieBottomSheet(
                         }
                     },
                     modifier = Modifier.weight(1.5f),
-                    shape = RoundedCornerShape(16.dp),
+                    shapes = ExpressiveButtonTokens.shapes(),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = youtubeRed,
                         contentColor = Color.White
@@ -427,10 +459,9 @@ fun YouTubeManualCookieBottomSheet(
                     enabled = !isLoading && cookieInput.isNotBlank()
                 ) {
                     if (isLoading) {
-                        CircularProgressIndicator(
+                        LoadingIndicator(
                             modifier = Modifier.size(18.dp),
-                            color = Color.White,
-                            strokeWidth = 2.dp
+                            color = Color.White
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Verifying...", fontWeight = FontWeight.Bold)

@@ -25,11 +25,13 @@ object LastFmAuth {
 
     // Default working API credentials for SpatialFlow
     // (Users can also provide their own Custom API Key in LastFmPrefs)
-    private const val DEFAULT_API_KEY = "e8296080c4c5062169c19c4fc21ab69d"
-    private const val DEFAULT_API_SECRET = "0480a303d513b7b5dc159d7c9fb5e8fa"
+    private val DEFAULT_API_KEY: String
+        get() = BuildConfig.LASTFM_API_KEY.trim()
+    private val DEFAULT_API_SECRET: String
+        get() = BuildConfig.LASTFM_API_SECRET.trim()
 
     val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        com.codetrio.spatialflow.data.network.NetworkHub.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

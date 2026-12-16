@@ -5,22 +5,19 @@
 
 package com.codetrio.spatialflow.ui.settings
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.ui.res.painterResource
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -36,90 +33,388 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.rounded.Android
-import androidx.compose.material.icons.rounded.AutoMode
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DataSaverOn
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.SmartDisplay
-import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Usb
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavController
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.ui.SettingsRoute
+import com.codetrio.spatialflow.ui.SettingsViewModel
+import com.codetrio.spatialflow.ui.SnackbarController
 import com.codetrio.spatialflow.ui.player.SleepTimerBottomSheet
 import com.codetrio.spatialflow.util.QualityModeSelector
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
-import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
+import com.codetrio.spatialflow.crossmix.CrossmixLength
+import com.codetrio.spatialflow.crossmix.CrossmixMode
+import com.codetrio.spatialflow.crossmix.CrossmixTempoMatch
+import com.codetrio.spatialflow.crossmix.TransportEffect
+import kotlin.math.roundToInt
 
 @Composable
 fun PlaybackScreen(
     navController: NavController,
-    crossfadeEnabled: Boolean,
-    onCrossfadeToggle: (Boolean) -> Unit,
+    viewModel: SettingsViewModel,
+    playerSharedViewModel: PlayerSharedViewModel
+) {
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            QualityModeSelector.init(context)
+        }
+    }
+
+    SettingsScaffold(
+        title = "Playback",
+        onBack = { navController.popBackStack() }
+    ) { paddingValues ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 120.dp)
+        ) {
+            item(key = "header_quality", contentType = "header") {
+                SettingsHeader("Audio Quality & Processing")
+            }
+            item(key = "group_quality", contentType = "group_quality") {
+                SettingsGroupCard(listOf(
+                    {
+                        val losslessStreamPool by viewModel.losslessStreamPool.collectAsStateWithLifecycle()
+                        LosslessSettingsRow(
+                            losslessStreamPool = losslessStreamPool,
+                            onClick = { navController.navigate(SettingsRoute.LosslessSettings.route) }
+                        )
+                    },
+                    {
+                        val audioQuality by viewModel.audioQuality.collectAsStateWithLifecycle()
+                        AudioQualityRow(audioQuality) { viewModel.setAudioQuality(it) }
+                    },
+                    {
+                        val forceOpus by viewModel.forceOpus.collectAsStateWithLifecycle()
+                        ForceOpusRow(forceOpus) { viewModel.setForceOpus(it) }
+                    },
+                    {
+                        val volumeNormalizationEnabled by viewModel.volumeNormalizationEnabled.collectAsStateWithLifecycle()
+                        val targetLufs by viewModel.targetLufs.collectAsStateWithLifecycle()
+                        VolumeNormalizationRow(
+                            enabled = volumeNormalizationEnabled,
+                            onToggle = { viewModel.setVolumeNormalizationEnabled(it) },
+                            targetLufs = targetLufs,
+                            onTargetLufsChange = { viewModel.setTargetLufs(it) }
+                        )
+                    }
+                ))
+            }
+
+            item(key = "header_spatial", contentType = "header") {
+                SettingsHeader("Spatial Audio & ${stringResource(R.string.transition_title)}")
+            }
+            item(key = "group_spatial", contentType = "group_spatial") {
+                SettingsGroupCard(listOf(
+                    { DolbyAtmosStatusRow() },
+                    { DolbyAtmosToggleRow() },
+                    {
+                        val spatialAudioEnabled by playerSharedViewModel.isSpatialAudioEnabled.collectAsStateWithLifecycle()
+                        val isDacConnected by com.codetrio.spatialflow.service.dac.UsbDacManager.isDacConnected.collectAsStateWithLifecycle()
+                        val dacBitPerfect by viewModel.dacBitPerfect.collectAsStateWithLifecycle()
+                        val dacDirectMode by viewModel.dacDirectMode.collectAsStateWithLifecycle()
+                        val selectorBitPerfect by QualityModeSelector.dacBitPerfectFlow.collectAsStateWithLifecycle()
+                        val isBitPerfect = isDacConnected && ((dacBitPerfect && dacDirectMode) || selectorBitPerfect)
+                        SpatialAudioToggleRow(
+                            enabled = spatialAudioEnabled,
+                            onToggle = { playerSharedViewModel.setSpatialAudioEnabled(it) },
+                            isBitPerfect = isBitPerfect
+                        )
+                    },
+                    {
+                        val transitionMode by viewModel.transitionMode.collectAsStateWithLifecycle()
+                        val crossfadeDuration by viewModel.crossfadeDuration.collectAsStateWithLifecycle()
+                        val crossmixStyle by viewModel.crossmixStyle.collectAsStateWithLifecycle()
+                        val isDacConnected by com.codetrio.spatialflow.service.dac.UsbDacManager.isDacConnected.collectAsStateWithLifecycle()
+                        val dacBitPerfect by viewModel.dacBitPerfect.collectAsStateWithLifecycle()
+                        val dacDirectMode by viewModel.dacDirectMode.collectAsStateWithLifecycle()
+                        val selectorBitPerfect by QualityModeSelector.dacBitPerfectFlow.collectAsStateWithLifecycle()
+                        val isBitPerfect = isDacConnected && ((dacBitPerfect && dacDirectMode) || selectorBitPerfect)
+                        TransitionSettingsRow(
+                            transitionMode = transitionMode,
+                            crossfadeDuration = crossfadeDuration,
+                            crossmixStyle = crossmixStyle,
+                            isBitPerfect = isBitPerfect,
+                            onClick = { navController.navigate(SettingsRoute.CrossmixSettings.route) }
+                        )
+                    }
+                ))
+            }
+
+            item(key = "header_behavior", contentType = "header") {
+                SettingsHeader("Playback Behavior & Devices")
+            }
+            item(key = "group_behavior", contentType = "group_behavior") {
+                SettingsGroupCard(listOf(
+                    {
+                        val autoplayEnabled by viewModel.autoplayEnabled.collectAsStateWithLifecycle()
+                        AutoplayRow(autoplayEnabled) { viewModel.setAutoplayEnabled(it) }
+                    },
+                    {
+                        val audioFocus by viewModel.audioFocus.collectAsStateWithLifecycle()
+                        AudioFocusRow(audioFocus) { viewModel.setAudioFocus(it) }
+                    },
+                    {
+                        val disconnectAction by viewModel.disconnectAction.collectAsStateWithLifecycle()
+                        DisconnectActionRow(disconnectAction) { viewModel.setDisconnectAction(it) }
+                    },
+                    {
+                        val resumeOnConnect by viewModel.resumeOnConnect.collectAsStateWithLifecycle()
+                        ResumeOnConnectRow(resumeOnConnect) { viewModel.setResumeOnConnect(it) }
+                    },
+                    {
+                        val sleepTimerEndTime by playerSharedViewModel.sleepTimerEndTime.collectAsStateWithLifecycle()
+                        val sleepTimerMode by playerSharedViewModel.sleepTimerMode.collectAsStateWithLifecycle()
+                        SleepTimerSection(
+                            endTime = sleepTimerEndTime,
+                            mode = sleepTimerMode,
+                            onStart = { playerSharedViewModel.startCustomSleepTimer(it) },
+                            onCancel = { playerSharedViewModel.cancelSleepTimer() },
+                            onSetEndOfSong = { enable ->
+                                if (enable) playerSharedViewModel.setSleepTimerMode(PlayerSharedViewModel.SleepTimerMode.END_OF_SONG)
+                                else playerSharedViewModel.cancelSleepTimer()
+                            },
+                            onSetSleepTimerMode = { playerSharedViewModel.setSleepTimerMode(it) }
+                        )
+                    }
+                ))
+            }
+
+            item(key = "header_lyrics", contentType = "header") {
+                SettingsHeader("Lyrics")
+            }
+            item(key = "group_lyrics", contentType = "group_lyrics") {
+                SettingsGroupCard(listOf(
+                    { CollapsibleLyricsRomanizationRow() }
+                ))
+            }
+
+            item(key = "header_network", contentType = "header") {
+                SettingsHeader("Network & Connection")
+            }
+            item(key = "group_network", contentType = "group_network") {
+                NetworkSectionGroup(navController = navController)
+            }
+
+            item(key = "header_reset", contentType = "header") {
+                SettingsHeader("Reset & Maintenance")
+            }
+            item(key = "group_reset", contentType = "group_reset") {
+                PlaybackResetGroup(
+                    onResetAllPlaybackSettings = {
+                        viewModel.resetAllPlaybackSettings()
+                        SnackbarController.showMessage("Playback settings reset to defaults")
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaybackResetGroup(
+    onResetAllPlaybackSettings: () -> Unit
+) {
+    var showResetConfirmDialog by remember { mutableStateOf(false) }
+
+    if (showResetConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirmDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(28.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = "Reset Playback Settings?",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "This will restore all playback options (crossfade, auto-mix, audio quality, volume normalization, DAC flags, lossless priority pipeline) to default settings, clear all pinned song providers, flush stream caches, and reinitialize the audio engine.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetConfirmDialog = false
+                        onResetAllPlaybackSettings()
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    shapes = ExpressiveButtonTokens.shapes()
+                ) {
+                    Text("Reset Everything", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showResetConfirmDialog = false },
+                    shapes = ExpressiveButtonTokens.shapes()
+                ) {
+                    Text("Cancel")
+                }
+            },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(24.dp)
+        )
+    }
+
+    SettingsGroupCard(listOf(
+        {
+            ListItem(
+                headlineContent = {
+                    Text(
+                        text = "Reset Playback Settings",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                },
+                supportingContent = {
+                    Text(
+                        text = "Restore all streaming, audio focus, DAC, crossfade, and provider overrides to defaults and reset the playback engine.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                leadingContent = {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.RestartAlt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                },
+                trailingContent = {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showResetConfirmDialog = true },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            )
+        }
+    ))
+}
+
+@Composable
+fun PlaybackScreen(
+    navController: NavController,
+    transitionMode: CrossmixMode = CrossmixMode.OFF,
+    onTransitionModeChange: (CrossmixMode) -> Unit = {},
     crossfadeDuration: Float,
     onCrossfadeDurationChange: (Float) -> Unit,
-    crossfadeMode: String,
-    onCrossfadeModeChange: (String) -> Unit,
+    crossmixStyle: String = "auto",
+    onCrossmixStyleChange: (String) -> Unit = {},
+    crossmixLength: CrossmixLength = CrossmixLength.MEDIUM,
+    onCrossmixLengthChange: (CrossmixLength) -> Unit = {},
+    crossmixTempoMatch: CrossmixTempoMatch = CrossmixTempoMatch.OFF,
+    onCrossmixTempoMatchChange: (CrossmixTempoMatch) -> Unit = {},
+    crossmixAlwaysMix: Boolean = false,
+    onCrossmixAlwaysMixChange: (Boolean) -> Unit = {},
+    crossmixStunts: Boolean = false,
+    onCrossmixStuntsChange: (Boolean) -> Unit = {},
+    crossfadeGapless: Boolean = true,
+    onCrossfadeGaplessChange: (Boolean) -> Unit = {},
+    transportEffect: TransportEffect = TransportEffect.OFF,
+    onTransportEffectChange: (TransportEffect) -> Unit = {},
+    crossfadeEnabled: Boolean = false,
+    onCrossfadeToggle: (Boolean) -> Unit = {},
+    crossfadeMode: String = "auto",
+    onCrossfadeModeChange: (String) -> Unit = {},
     autoMixEnabled: Boolean = false,
     onAutoMixToggle: (Boolean) -> Unit = {},
-    autoMixPerformanceMode: String = "BALANCED",
-    onAutoMixPerformanceModeChange: (String) -> Unit = {},
     audioFocus: Boolean,
     onAudioFocusToggle: (Boolean) -> Unit,
     disconnectAction: String,
@@ -133,6 +428,7 @@ fun PlaybackScreen(
     onStartSleepTimer: (Int) -> Unit,
     onCancelSleepTimer: () -> Unit,
     onSetEndOfSong: (Boolean) -> Unit,
+    onSetSleepTimerMode: ((PlayerSharedViewModel.SleepTimerMode) -> Unit)? = null,
     audioQuality: String,
     onAudioQualityChange: (String) -> Unit,
     forceOpus: Boolean,
@@ -157,123 +453,103 @@ fun PlaybackScreen(
     volumeNormalizationEnabled: Boolean,
     onVolumeNormalizationChange: (Boolean) -> Unit,
     targetLufs: Float,
-    onTargetLufsChange: (Float) -> Unit
+    onTargetLufsChange: (Float) -> Unit,
+    spatialAudioEnabled: Boolean = false,
+    onSpatialAudioToggle: (Boolean) -> Unit = {},
+    onResetAllPlaybackSettings: () -> Unit = {}
 ) {
-    var showDacInspector by remember { mutableStateOf(false) }
-    var showPrioritySheet by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            QualityModeSelector.init(context)
+        }
+    }
     val isDacConnected by com.codetrio.spatialflow.service.dac.UsbDacManager.isDacConnected.collectAsStateWithLifecycle()
-    val isBitPerfect = (dacBitPerfect && dacDirectMode && isDacConnected) || QualityModeSelector.isBitPerfectActive(LocalContext.current)
-
-    if (showDacInspector) {
-        DacCapabilitiesBottomSheet(onDismiss = { showDacInspector = false })
-    }
-
-    if (showPrioritySheet) {
-        LosslessPriorityBottomSheet(
-            priorityOrder = losslessPriorityOrder,
-            disabledProviders = disabledLosslessProviders,
-            onOrderChange = onLosslessPriorityOrderChange,
-            onToggleProvider = onToggleLosslessProvider,
-            onResetDefaults = onResetLosslessPriorityOrder,
-            onDismiss = { showPrioritySheet = false }
-        )
-    }
+    val selectorBitPerfect by QualityModeSelector.dacBitPerfectFlow.collectAsStateWithLifecycle()
+    val isBitPerfect = isDacConnected && ((dacBitPerfect && dacDirectMode) || selectorBitPerfect)
 
     SettingsScaffold(
         title = "Playback",
         onBack = { navController.popBackStack() }
     ) { paddingValues ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 120.dp)
+                .padding(paddingValues),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 120.dp)
         ) {
-            SettingsHeader("Streaming Quality")
-            SettingsGroupCard(buildList {
-                add { LosslessStreamRow(losslessStreamPool, onLosslessStreamPoolChange) }
-                if (losslessStreamPool) {
-                    add {
-                        LosslessPriorityRow(
-                            priorityOrder = losslessPriorityOrder,
-                            disabledProviders = disabledLosslessProviders,
-                            onClick = { showPrioritySheet = true }
+            item(key = "header_quality", contentType = "header") {
+                SettingsHeader("Audio Quality & Processing")
+            }
+            item(key = "group_quality", contentType = "group_quality") {
+                SettingsGroupCard(listOf(
+                    {
+                        LosslessSettingsRow(
+                            losslessStreamPool = losslessStreamPool,
+                            onClick = { navController.navigate(SettingsRoute.LosslessSettings.route) }
+                        )
+                    },
+                    { AudioQualityRow(audioQuality, onAudioQualityChange) },
+                    { ForceOpusRow(forceOpus, onForceOpusChange) },
+                    { VolumeNormalizationRow(volumeNormalizationEnabled, onVolumeNormalizationChange, targetLufs, onTargetLufsChange) }
+                ))
+            }
+
+            item(key = "header_spatial", contentType = "header") {
+                SettingsHeader("Spatial Audio & ${stringResource(R.string.transition_title)}")
+            }
+            item(key = "group_spatial", contentType = "group_spatial") {
+                SettingsGroupCard(listOf(
+                    { DolbyAtmosStatusRow() },
+                    { DolbyAtmosToggleRow() },
+                    { SpatialAudioToggleRow(spatialAudioEnabled, onSpatialAudioToggle, isBitPerfect) },
+                    {
+                        TransitionSettingsRow(
+                            transitionMode = transitionMode,
+                            crossfadeDuration = crossfadeDuration,
+                            crossmixStyle = crossmixStyle,
+                            isBitPerfect = isBitPerfect,
+                            onClick = { navController.navigate(SettingsRoute.CrossmixSettings.route) }
                         )
                     }
-                    add { DeezerAccountRow(onClick = { navController.navigate(SettingsRoute.DeezerSettings.route) }) }
-                    add { TidalAccountRow(onClick = { navController.navigate(SettingsRoute.TidalSettings.route) }) }
-                }
-                add { ForceOpusRow(forceOpus, onForceOpusChange) }
-                add { AudioQualityRow(audioQuality, onAudioQualityChange) }
-                add { SourcePoolStatusRow(onClick = { navController.navigate(SettingsRoute.SourcePool.route) }) }
-            })
+                ))
+            }
 
-            SettingsHeader("USB DAC & Bit-Perfect Audio")
-            SettingsGroupCard(buildList {
-                add { DacStatusRow(onClick = { showDacInspector = true }) }
-                add { DacDirectModeRow(dacDirectMode, onDacDirectModeChange) }
-                if (dacDirectMode) {
-                    add { DacBitPerfectRow(dacBitPerfect, onDacBitPerfectChange) }
-                    if (dacBitPerfect) {
-                        add { DacNativeSampleRateRow(nativeSampleRate, onNativeSampleRateChange) }
-                    }
-                    add { DacFixedVolumeRow(dacFixedVolume, onDacFixedVolumeChange) }
-                }
-                add { DacBannerRow(dacBannerEnabled, onDacBannerChange) }
-            })
+            item(key = "header_behavior", contentType = "header") {
+                SettingsHeader("Playback Behavior & Devices")
+            }
+            item(key = "group_behavior", contentType = "group_behavior") {
+                SettingsGroupCard(listOf(
+                    { AutoplayRow(autoplayEnabled, onAutoplayToggle) },
+                    { AudioFocusRow(audioFocus, onAudioFocusToggle) },
+                    { DisconnectActionRow(disconnectAction, onDisconnectActionChange) },
+                    { ResumeOnConnectRow(resumeOnConnect, onResumeOnConnectChange) },
+                    { SleepTimerSection(sleepTimerEndTime, sleepTimerMode, onStartSleepTimer, onCancelSleepTimer, onSetEndOfSong, onSetSleepTimerMode) }
+                ))
+            }
 
-            SettingsHeader("Dolby Atmos & Spatial Audio")
-            SettingsGroupCard(buildList {
-                add { DolbyAtmosStatusRow() }
-                add { DolbyAtmosToggleRow() }
-            })
+            item(key = "header_lyrics", contentType = "header") {
+                SettingsHeader("Lyrics")
+            }
+            item(key = "group_lyrics", contentType = "group_lyrics") {
+                SettingsGroupCard(listOf(
+                    { CollapsibleLyricsRomanizationRow() }
+                ))
+            }
 
-            SettingsHeader("Crossfade")
-            SettingsGroupCard(listOf(
-                { CrossfadeRow(crossfadeEnabled, onCrossfadeToggle, crossfadeDuration, onCrossfadeDurationChange, crossfadeMode, onCrossfadeModeChange, isBitPerfect = isBitPerfect, autoMixEnabled = autoMixEnabled) }
-            ))
+            item(key = "header_network", contentType = "header") {
+                SettingsHeader("Network & Connection")
+            }
+            item(key = "group_network", contentType = "group_network") {
+                NetworkSectionGroup(navController = navController)
+            }
 
-            SettingsHeader("AutoMix (DJ Transitions)")
-            SettingsGroupCard(listOf(
-                { AutoMixRow(autoMixEnabled, onAutoMixToggle, autoMixPerformanceMode, onAutoMixPerformanceModeChange, isBitPerfect = isBitPerfect) }
-            ))
-            
-            SettingsHeader("Audio Focus")
-            SettingsGroupCard(listOf(
-                { AudioFocusRow(audioFocus, onAudioFocusToggle) }
-            ))
-
-            SettingsHeader("Headphones & Bluetooth")
-            SettingsGroupCard(buildList {
-                add { DisconnectActionRow(disconnectAction, onDisconnectActionChange) }
-                add { ResumeOnConnectRow(resumeOnConnect, onResumeOnConnectChange) }
-            })
-
-            SettingsHeader("Queue & Autoplay")
-            SettingsGroupCard(listOf(
-                { AutoplayRow(autoplayEnabled, onAutoplayToggle) }
-            ))
-
-            SettingsHeader("Sleep Timer")
-            SettingsGroupCard(listOf(
-                { SleepTimerSection(sleepTimerEndTime, sleepTimerMode, onStartSleepTimer, onCancelSleepTimer, onSetEndOfSong) }
-            ))
-
-            SettingsHeader("Volume Normalization")
-            SettingsGroupCard(listOf(
-                { VolumeNormalizationRow(volumeNormalizationEnabled, onVolumeNormalizationChange, targetLufs, onTargetLufsChange) }
-            ))
-
-            SettingsHeader("Lyrics Romanization")
-            SettingsGroupCard(buildList {
-                add { RomanizeJapaneseRow() }
-                add { RomanizeKoreanRow() }
-                add { RomanizeChineseRow() }
-                add { RomanizeHindiRow() }
-                add { RomanizeOtherLanguagesRow() }
-            })
+            item(key = "header_reset", contentType = "header") {
+                SettingsHeader("Reset & Maintenance")
+            }
+            item(key = "group_reset", contentType = "group_reset") {
+                PlaybackResetGroup(onResetAllPlaybackSettings = onResetAllPlaybackSettings)
+            }
         }
     }
 }
@@ -319,88 +595,49 @@ fun AudioQualityRow(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        ButtonGroup(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-            expandedRatio = 0.25f,
-            overflowIndicator = {}
-        ) {
-            val scope = this
-            options.forEachIndexed { index, option ->
-                val checked = option.id.equals(currentQuality, ignoreCase = true)
-                customItem(
-                    buttonGroupContent = {
-                        val interactionSource = remember { MutableInteractionSource() }
-                        val isPressed by interactionSource.collectIsPressedAsState()
-                        val cornerRadius by animateDpAsState(
-                            targetValue = if (isPressed) 6.dp else if (checked) 20.dp else 10.dp,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            ),
-                            label = "QualityCorner"
-                        )
+        val selectedOption = options.firstOrNull { it.id.equals(currentQuality, ignoreCase = true) } ?: options[0]
 
-                        Button(
-                            onClick = {
-                                if (!checked) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onQualityChange(option.id)
-                                }
-                            },
-                            modifier = with(scope) {
-                                Modifier
-                                    .animateWidth(interactionSource)
-                                    .weight(1f)
-                                    .height(62.dp)
-                            },
-                            interactionSource = interactionSource,
-                            shape = RoundedCornerShape(cornerRadius),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                contentColor = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                            ),
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.fillMaxSize(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
-                                ) {
-                                    Icon(
-                                        imageVector = option.icon,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        text = option.title,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = option.bitrate,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (checked) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
+        ExpressiveConnectedButtonGroup(
+            items = options,
+            selectedItem = selectedOption,
+            onItemSelected = { onQualityChange(it.id) },
+            buttonHeight = 62.dp,
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+        ) { option, checked ->
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = option.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = option.title,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = option.bitrate,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (checked) {
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                     },
-                    menuContent = {}
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -458,72 +695,34 @@ fun VolumeNormalizationRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                ButtonGroup(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                    expandedRatio = 0.25f,
-                    overflowIndicator = {}
-                ) {
-                    val scope = this
-                    options.forEachIndexed { index, (label, lufs, subtitle) ->
-                        val checked = lufs == targetLufs
-                        customItem(
-                            buttonGroupContent = {
-                                val interactionSource = remember { MutableInteractionSource() }
-                                val isPressed by interactionSource.collectIsPressedAsState()
-                                val cornerRadius by animateDpAsState(
-                                    targetValue = if (isPressed) 6.dp else if (checked) 20.dp else 10.dp,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMedium
-                                    ),
-                                    label = "LoudnessCorner"
-                                )
 
-                                Button(
-                                    onClick = {
-                                        if (!checked) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onTargetLufsChange(lufs)
-                                        }
-                                    },
-                                    modifier = with(scope) {
-                                        Modifier
-                                            .animateWidth(interactionSource)
-                                            .weight(1f)
-                                            .height(54.dp)
-                                    },
-                                    interactionSource = interactionSource,
-                                    shape = RoundedCornerShape(cornerRadius),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        contentColor = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
-                                ) {
-                                    Column(
-                                        modifier = Modifier.fillMaxSize(),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium
-                                        )
-                                        Text(
-                                            text = subtitle,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (checked) {
-                                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                                            }
-                                        )
-                                    }
-                                }
-                            },
-                            menuContent = {}
+                val selectedOption = options.firstOrNull { it.second == targetLufs } ?: options[1]
+
+                ExpressiveConnectedButtonGroup(
+                    items = options,
+                    selectedItem = selectedOption,
+                    onItemSelected = { onTargetLufsChange(it.second) },
+                    buttonHeight = 54.dp,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                ) { (label, _, subtitle), checked ->
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium
+                        )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (checked) {
+                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                            }
                         )
                     }
                 }
@@ -532,7 +731,35 @@ fun VolumeNormalizationRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun TransitionAndAutoMixSection(
+    transitionMode: CrossmixMode,
+    onTransitionModeChange: (CrossmixMode) -> Unit,
+    manualDuration: Float,
+    onManualDurationChange: (Float) -> Unit,
+    crossmixStyle: String,
+    onCrossmixStyleChange: (String) -> Unit,
+    crossmixLength: CrossmixLength,
+    onCrossmixLengthChange: (CrossmixLength) -> Unit,
+    crossmixTempoMatch: CrossmixTempoMatch,
+    onCrossmixTempoMatchChange: (CrossmixTempoMatch) -> Unit,
+    crossmixAlwaysMix: Boolean,
+    onCrossmixAlwaysMixChange: (Boolean) -> Unit,
+    crossmixStunts: Boolean,
+    onCrossmixStuntsChange: (Boolean) -> Unit,
+    crossfadeGapless: Boolean,
+    onCrossfadeGaplessChange: (Boolean) -> Unit,
+    transportEffect: TransportEffect,
+    onTransportEffectChange: (TransportEffect) -> Unit,
+    isBitPerfect: Boolean = false
+) {
+    // Replaced by CrossmixSettingsScreen; retained for binary compatibility
+}
+
+// Backwards-compatible adapter composables
 @Composable
 fun CrossfadeRow(
     enabled: Boolean,
@@ -541,275 +768,73 @@ fun CrossfadeRow(
     onDurationChange: (Float) -> Unit,
     mode: String,
     onModeChange: (String) -> Unit,
-    isBitPerfect: Boolean = QualityModeSelector.isBitPerfectActive(LocalContext.current),
+    isBitPerfect: Boolean = false,
     autoMixEnabled: Boolean = false
 ) {
-    val haptic = LocalHapticFeedback.current
-    val effectiveEnabled = enabled && !autoMixEnabled
-    Column(modifier = Modifier.fillMaxWidth()) {
-        ListItem(
-            headlineContent = {
-                Text(
-                    text = stringResource(R.string.setting_crossfade),
-                    style = MaterialTheme.typography.bodyLarge
-                )
-            },
-            supportingContent = {
-                val subtitle = if (isBitPerfect) {
-                    "Unavailable in Bit-Perfect mode"
-                } else if (autoMixEnabled) {
-                    "Disabled while AutoMix is active"
-                } else if (!enabled) {
-                    "Off"
-                } else if (mode == "auto") {
-                    "Intelligent (Automatic)"
-                } else {
-                    "${duration.toInt()}s"
-                }
-                AnimatedContent(
-                    targetState = subtitle,
-                    transitionSpec = {
-                        fadeIn(spring(stiffness = Spring.StiffnessMedium)) togetherWith
-                            fadeOut(spring(stiffness = Spring.StiffnessMedium))
-                    },
-                    label = "crossfade_label"
-                ) { label ->
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isBitPerfect) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            trailingContent = {
-                Switch(
-                    checked = effectiveEnabled && !isBitPerfect,
-                    enabled = !isBitPerfect,
-                    onCheckedChange = onToggle
-                )
-            },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-        )
-
-        AnimatedVisibility(visible = effectiveEnabled && !isBitPerfect) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 16.dp)
-            ) {
-                ButtonGroup(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                    expandedRatio = 0.25f,
-                    overflowIndicator = {}
-                ) {
-                    val scope = this
-                    val modes = listOf("auto" to "Intelligent", "custom" to "Custom")
-                    modes.forEachIndexed { index, (key, label) ->
-                        val checked = mode == key
-                        customItem(
-                            buttonGroupContent = {
-                                val interactionSource = remember { MutableInteractionSource() }
-                                val isPressed by interactionSource.collectIsPressedAsState()
-                                val cornerRadius by animateDpAsState(
-                                    targetValue = if (isPressed) 6.dp else if (checked) 20.dp else 10.dp,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMedium
-                                    ),
-                                    label = "CrossfadeCorner"
-                                )
-
-                                Button(
-                                    onClick = {
-                                        if (!checked) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onModeChange(key)
-                                        }
-                                    },
-                                    modifier = with(scope) {
-                                        Modifier
-                                            .animateWidth(interactionSource)
-                                            .weight(1f)
-                                            .height(48.dp)
-                                    },
-                                    interactionSource = interactionSource,
-                                    shape = RoundedCornerShape(cornerRadius),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        contentColor = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                                    )
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                }
-                            },
-                            menuContent = {}
-                        )
-                    }
-                }
-
-                AnimatedVisibility(visible = mode == "custom") {
-                    Column(modifier = Modifier.padding(top = 8.dp)) {
-                        Slider(
-                            value = duration,
-                            onValueChange = onDurationChange,
-                            enabled = enabled,
-                            valueRange = 1f..12f,
-                            steps = 10,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-        }
-    }
+    // Retained for binary API compatibility
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AutoMixRow(
     enabled: Boolean,
     onToggle: (Boolean) -> Unit,
-    performanceMode: String,
-    onPerformanceModeChange: (String) -> Unit,
-    isBitPerfect: Boolean = QualityModeSelector.isBitPerfectActive(LocalContext.current)
+    performanceMode: String = "BALANCED",
+    onPerformanceModeChange: (String) -> Unit = {},
+    isBitPerfect: Boolean = false
+) {
+    // Retained for binary API compatibility
+}
+
+@Composable
+fun SpatialAudioToggleRow(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+    isBitPerfect: Boolean = false
 ) {
     val haptic = LocalHapticFeedback.current
-    Column(modifier = Modifier.fillMaxWidth()) {
-        ListItem(
-            headlineContent = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.setting_automix),
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-                    BetaPill(text = "Experimental")
-                }
-            },
-            supportingContent = {
-                val subtitle = if (isBitPerfect) {
-                    "Unavailable in Bit-Perfect mode"
-                } else if (!enabled) {
-                    "Off"
-                } else {
-                    when (performanceMode.uppercase()) {
-                        "EFFICIENT" -> "Efficient (Fast analysis)"
-                        "PERFORMANCE" -> "Precision (Deep analysis)"
-                        else -> "Balanced (Smart transitions)"
-                    }
-                }
-                AnimatedContent(
-                    targetState = subtitle,
-                    transitionSpec = {
-                        fadeIn(spring(stiffness = Spring.StiffnessMedium)) togetherWith
-                            fadeOut(spring(stiffness = Spring.StiffnessMedium))
-                    },
-                    label = "automix_label"
-                ) { label ->
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isBitPerfect) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            trailingContent = {
-                Switch(
-                    checked = enabled && !isBitPerfect,
-                    enabled = !isBitPerfect,
-                    onCheckedChange = onToggle
-                )
-            },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-        )
+    val isAtmosActive by com.codetrio.spatialflow.audio.dolby.DolbyAtmosManager.isAtmosActive.collectAsStateWithLifecycle()
 
-        AnimatedVisibility(visible = enabled && !isBitPerfect) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 16.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.setting_automix_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
-
-                ButtonGroup(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                    expandedRatio = 0.25f,
-                    overflowIndicator = {}
-                ) {
-                    val scope = this
-                    val modes = listOf(
-                        "EFFICIENT" to "Efficient",
-                        "BALANCED" to "Balanced",
-                        "PERFORMANCE" to "Precision"
-                    )
-                    modes.forEachIndexed { _, (key, label) ->
-                        val checked = performanceMode.equals(key, ignoreCase = true)
-                        customItem(
-                            buttonGroupContent = {
-                                val interactionSource = remember { MutableInteractionSource() }
-                                val isPressed by interactionSource.collectIsPressedAsState()
-                                val cornerRadius by animateDpAsState(
-                                    targetValue = if (isPressed) 6.dp else if (checked) 20.dp else 10.dp,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMedium
-                                    ),
-                                    label = "AutoMixCorner"
-                                )
-
-                                Button(
-                                    onClick = {
-                                        if (!checked) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onPerformanceModeChange(key)
-                                        }
-                                    },
-                                    modifier = with(scope) {
-                                        Modifier
-                                            .animateWidth(interactionSource)
-                                            .weight(1f)
-                                            .height(48.dp)
-                                    },
-                                    interactionSource = interactionSource,
-                                    shape = RoundedCornerShape(cornerRadius),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        contentColor = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                                    )
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                }
-                            },
-                            menuContent = {}
-                        )
-                    }
-                }
+    ListItem(
+        headlineContent = {
+            Text(
+                text = stringResource(R.string.spatial_audio_title),
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        supportingContent = {
+            val subtitle = when {
+                isBitPerfect -> "Unavailable in Bit-Perfect mode"
+                isAtmosActive -> "Bypassed for multichannel Dolby Atmos"
+                enabled -> "Active · 3D binaural soundstage & crossfeed"
+                else -> stringResource(R.string.spatial_audio_subtitle)
             }
-        }
-    }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (isBitPerfect) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        leadingContent = {
+            Icon(
+                imageVector = Icons.Rounded.Headphones,
+                contentDescription = "Spatial Audio",
+                tint = if (enabled && !isBitPerfect && !isAtmosActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(24.dp)
+            )
+        },
+        trailingContent = {
+            Switch(
+                checked = enabled && !isBitPerfect,
+                enabled = !isBitPerfect,
+                onCheckedChange = { checked ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggle(checked)
+                }
+            )
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+    )
 }
 
 @Composable
@@ -891,13 +916,10 @@ fun SleepTimerSection(
     mode: PlayerSharedViewModel.SleepTimerMode,
     onStart: (Int) -> Unit, 
     onCancel: () -> Unit,
-    onSetEndOfSong: (Boolean) -> Unit
+    onSetEndOfSong: (Boolean) -> Unit,
+    onSetSleepTimerMode: ((PlayerSharedViewModel.SleepTimerMode) -> Unit)? = null
 ) {
     var showBottomSheet by remember { mutableStateOf(false) }
-
-    val remaining by remember(endTime) {
-        derivedStateOf { endTime - System.currentTimeMillis() }
-    }
 
     Column {
         ListItem(
@@ -909,20 +931,7 @@ fun SleepTimerSection(
                 )
             },
             supportingContent = {
-                val supportingText = when (mode) {
-                    PlayerSharedViewModel.SleepTimerMode.OFF -> stringResource(R.string.setting_sleep_timer_off)
-                    PlayerSharedViewModel.SleepTimerMode.END_OF_SONG -> "Stop at end of current song"
-                    PlayerSharedViewModel.SleepTimerMode.END_OF_QUEUE -> "Stop at end of queue"
-                    PlayerSharedViewModel.SleepTimerMode.CUSTOM -> {
-                        if (remaining > 0) "${remaining / 60000} min remaining"
-                        else stringResource(R.string.setting_sleep_timer_off)
-                    }
-                }
-                Text(
-                    text = supportingText,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                SleepTimerStatusText(endTime = endTime, mode = mode)
             },
             leadingContent = {
                 Icon(
@@ -955,13 +964,45 @@ fun SleepTimerSection(
                 },
                 onSetEndOfSong = { enable ->
                     onSetEndOfSong(enable)
-                }
+                },
+                onSetSleepTimerMode = onSetSleepTimerMode
             )
         }
     }
 }
 
 
+
+@Composable
+private fun SleepTimerStatusText(
+    endTime: Long,
+    mode: PlayerSharedViewModel.SleepTimerMode
+) {
+    val text = when (mode) {
+        PlayerSharedViewModel.SleepTimerMode.OFF -> stringResource(R.string.setting_sleep_timer_off)
+        PlayerSharedViewModel.SleepTimerMode.END_OF_SONG -> "Stop at end of current song"
+        PlayerSharedViewModel.SleepTimerMode.END_OF_QUEUE -> "Stop at end of queue"
+        PlayerSharedViewModel.SleepTimerMode.CUSTOM -> {
+            val remaining by produceState(
+                initialValue = (endTime - System.currentTimeMillis()).coerceAtLeast(0L),
+                key1 = endTime
+            ) {
+                value = (endTime - System.currentTimeMillis()).coerceAtLeast(0L)
+                while (value > 0L) {
+                    delay(1000L)
+                    value = (endTime - System.currentTimeMillis()).coerceAtLeast(0L)
+                }
+            }
+            if (remaining > 0) "${remaining / 60000} min remaining"
+            else stringResource(R.string.setting_sleep_timer_off)
+        }
+    }
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
 
 @Composable
 fun ForceOpusRow(
@@ -1173,8 +1214,36 @@ fun SourcePoolStatusRow(onClick: () -> Unit) {
 fun DeezerAccountRow(onClick: () -> Unit) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val isLoggedIn = QualityModeSelector.isDeezerLoggedIn(context)
-    val accountName = QualityModeSelector.getDeezerAccountName(context)
+    var accountState by remember { mutableStateOf(false to (null as String?)) }
+
+    suspend fun reloadDeezerState() {
+        val loaded = withContext(Dispatchers.IO) {
+            QualityModeSelector.isDeezerLoggedIn(context) to QualityModeSelector.getDeezerAccountName(context)
+        }
+        accountState = loaded
+    }
+
+    LaunchedEffect(Unit) {
+        reloadDeezerState()
+    }
+
+    val prefs = remember(context) {
+        context.applicationContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+    }
+    DisposableEffect(prefs) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == QualityModeSelector.KEY_DEEZER_ARL || key == QualityModeSelector.KEY_DEEZER_ACCOUNT_NAME) {
+                val loggedIn = !prefs.getString(QualityModeSelector.KEY_DEEZER_ARL, null).isNullOrBlank()
+                val name = prefs.getString(QualityModeSelector.KEY_DEEZER_ACCOUNT_NAME, null)
+                accountState = loggedIn to name
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    val isLoggedIn = accountState.first
+    val accountName = accountState.second
 
     ListItem(
         modifier = Modifier.clickable {
@@ -1225,11 +1294,100 @@ fun DeezerAccountRow(onClick: () -> Unit) {
 }
 
 @Composable
+fun MuzoAccountRow(onClick: () -> Unit) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    LaunchedEffect(Unit) {
+        com.codetrio.spatialflow.data.muzo.MuzoAccountManager.ensureInitialized(context)
+    }
+    val isConfigured by com.codetrio.spatialflow.data.muzo.MuzoAccountManager.isConfigured.collectAsStateWithLifecycle()
+    val quotaLimit by com.codetrio.spatialflow.data.muzo.MuzoAccountManager.quotaLimit.collectAsStateWithLifecycle()
+    val quotaUsed by com.codetrio.spatialflow.data.muzo.MuzoAccountManager.quotaUsed.collectAsStateWithLifecycle()
+    val userAccount by com.codetrio.spatialflow.data.muzo.MuzoAccountManager.userAccount.collectAsStateWithLifecycle()
+
+    ListItem(
+        modifier = Modifier.clickable {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
+        headlineContent = {
+            Text(
+                text = "Muzo Data API",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        supportingContent = {
+            val username = userAccount?.username
+            val supportingText = when {
+                isConfigured && !username.isNullOrBlank() -> "Connected as $username • $quotaUsed/$quotaLimit req used • 24-bit FLAC"
+                isConfigured -> "Active Key • $quotaUsed/$quotaLimit req used • 24-bit FLAC & Canvas"
+                else -> "Create free key (200 req/day) or sign in at data.kouzu.in"
+            }
+            Text(
+                text = supportingText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (isConfigured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        leadingContent = {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_muzo),
+                        contentDescription = "Muzo Data",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        },
+        trailingContent = {
+            Icon(
+                Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+    )
+}
+
+@Composable
 fun TidalAccountRow(onClick: () -> Unit) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val isLoggedIn = QualityModeSelector.isTidalLoggedIn(context)
-    val isPremium = QualityModeSelector.isTidalPremium(context)
+    var accountState by remember { mutableStateOf(false to false) }
+
+    LaunchedEffect(Unit) {
+        accountState = withContext(Dispatchers.IO) {
+            QualityModeSelector.isTidalLoggedIn(context) to QualityModeSelector.isTidalPremium(context)
+        }
+    }
+
+    val prefs = remember(context) {
+        context.applicationContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+    }
+    DisposableEffect(prefs) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == QualityModeSelector.KEY_TIDAL_ACCESS_TOKEN || key == QualityModeSelector.KEY_TIDAL_SUBSCRIPTION) {
+                val loggedIn = !prefs.getString(QualityModeSelector.KEY_TIDAL_ACCESS_TOKEN, null).isNullOrBlank()
+                val sub = prefs.getString(QualityModeSelector.KEY_TIDAL_SUBSCRIPTION, null)?.uppercase()
+                val premium = sub == null || sub.contains("PREMIUM") || sub.contains("HIFI") || sub.contains("PLUS") || sub.contains("LOSSLESS")
+                accountState = loggedIn to premium
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    val isLoggedIn = accountState.first
+    val isPremium = accountState.second
 
     ListItem(
         modifier = Modifier.clickable {
@@ -1490,7 +1648,7 @@ fun DacFixedVolumeRow(
                 )
             },
             dismissButton = {
-                TextButton(onClick = { showConfirmDialog = false }) {
+                TextButton(onClick = { showConfirmDialog = false }, shapes = ExpressiveButtonTokens.shapes()) {
                     Text("Cancel")
                 }
             },
@@ -1499,7 +1657,8 @@ fun DacFixedVolumeRow(
                     onClick = {
                         showConfirmDialog = false
                         onToggle(true)
-                    }
+                    },
+                    shapes = ExpressiveButtonTokens.shapes()
                 ) {
                     Text("Enable")
                 }
@@ -2000,6 +2159,297 @@ private fun RealtimeTelemetryItem(label: String, value: String) {
             color = MaterialTheme.colorScheme.onSurface
         )
     }
+}
+
+@Composable
+private fun CollapsibleLyricsRomanizationRow() {
+    var expanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        ListItem(
+            headlineContent = {
+                Text(
+                    text = "Lyrics Romanization",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            supportingContent = {
+                Text(
+                    text = "Transliterate Japanese, Korean, Chinese, Hindi & more",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            leadingContent = {
+                Icon(
+                    imageVector = Icons.Rounded.Language,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            trailingContent = {
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Collapse" else "Expand",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    expanded = !expanded
+                },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+        )
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+                RomanizeJapaneseRow()
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                )
+                RomanizeKoreanRow()
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                )
+                RomanizeChineseRow()
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                )
+                RomanizeHindiRow()
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                )
+                RomanizeOtherLanguagesRow()
+            }
+        }
+    }
+}
+
+@Composable
+private fun NetworkSectionGroup(navController: NavController) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var fastFallbackEnabled by remember { mutableStateOf(true) }
+    var preWarmEnabled by remember { mutableStateOf(true) }
+    var refreshTick by remember { mutableStateOf(0) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var stats by remember { mutableStateOf(Triple(0, 0, 0L)) }
+
+    LaunchedEffect(Unit) {
+        val (ff, pw) = withContext(Dispatchers.IO) {
+            com.codetrio.spatialflow.data.network.NetworkHub.isFastFallbackDnsEnabled(context) to
+                com.codetrio.spatialflow.data.network.NetworkHub.isPreWarmEnabled(context)
+        }
+        fastFallbackEnabled = ff
+        preWarmEnabled = pw
+    }
+
+    LaunchedEffect(lifecycleOwner, refreshTick) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val next = withContext(Dispatchers.IO) {
+                    val poolConns = com.codetrio.spatialflow.data.network.NetworkHub.activeConnectionCount()
+                    val dnsEntries = com.codetrio.spatialflow.data.network.FastFallbackDns.cachedEntryCount()
+                    val cacheBytes = com.codetrio.spatialflow.data.network.NetworkHub.getHttpCacheSizeBytes()
+                    Triple(poolConns, dnsEntries, cacheBytes)
+                }
+                if (next != stats) {
+                    stats = next
+                }
+                delay(10_000L)
+            }
+        }
+    }
+
+    val cacheMbText = remember(stats.third) {
+        val kb = stats.third / 1024.0
+        if (kb < 1024.0) "${kb.roundToInt()} KB"
+        else String.format(java.util.Locale.US, "%.1f MB", kb / 1024.0)
+    }
+
+    SettingsGroupCard(listOf(
+        {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Public,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Unified Network Engine",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Text(
+                    text = "HTTP/2 + Happy Eyeballs • ${stats.first} pooled sockets • ${stats.second} cached DNS hosts • $cacheMbText API cache",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                statusMessage?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        },
+        {
+            ListItem(
+                headlineContent = {
+                    Text(
+                        text = "FastFallback DNS & DoH",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                },
+                supportingContent = {
+                    Text(
+                        text = "IPv4-first resolution, stale-while-revalidate cache, and Cloudflare/Google DoH fallback.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                trailingContent = {
+                    Switch(
+                        checked = fastFallbackEnabled,
+                        onCheckedChange = { enabled ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            fastFallbackEnabled = enabled
+                            com.codetrio.spatialflow.data.network.NetworkHub.setFastFallbackDnsEnabled(context, enabled)
+                            refreshTick++
+                        }
+                    )
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            )
+        },
+        {
+            ListItem(
+                headlineContent = {
+                    Text(
+                        text = "Startup Connection Pre-Warming",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                },
+                supportingContent = {
+                    Text(
+                        text = "Pre-resolve hot hosts, warm HTTP/2 sockets, and prime InnerTubeX in background.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                trailingContent = {
+                    Switch(
+                        checked = preWarmEnabled,
+                        onCheckedChange = { enabled ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            preWarmEnabled = enabled
+                            com.codetrio.spatialflow.data.network.NetworkHub.setPreWarmEnabled(context, enabled)
+                        }
+                    )
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            )
+        },
+        {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        com.codetrio.spatialflow.data.network.NetworkHub.preWarmHotHosts(force = true)
+                        com.codetrio.spatialflow.data.innertube.InnerTubeBase.warm(0L)
+                        statusMessage = "Warming sockets & InnerTubeX..."
+                        scope.launch {
+                            delay(1500L)
+                            refreshTick++
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    shapes = ExpressiveButtonTokens.shapes()
+                ) {
+                    Text("Warm Now", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                androidx.compose.material3.OutlinedButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        com.codetrio.spatialflow.data.network.FastFallbackDns.clearCache()
+                        com.codetrio.spatialflow.data.network.NetworkHub.clearHttpCache()
+                        statusMessage = "Cleared DNS & HTTP cache"
+                        refreshTick++
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Clear Cache", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        },
+        {
+            ListItem(
+                headlineContent = {
+                    Text(
+                        text = "Check Provider Status",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                },
+                supportingContent = {
+                    Text(
+                        text = "Test live reachability and latency across streaming & lossless backends.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                trailingContent = {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        navController.navigate(SettingsRoute.CheckProviders.route)
+                    },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            )
+        }
+    ))
 }
 
 

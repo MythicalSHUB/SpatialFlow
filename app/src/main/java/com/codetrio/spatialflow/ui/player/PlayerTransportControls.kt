@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -82,8 +84,18 @@ fun PlayerTransportControls(
     modifier: Modifier = Modifier,
     isProcessing: Boolean = false,
     currentPositionFlow: StateFlow<Int>? = null,
-    allowRealtimeUpdates: Boolean = true
+    allowRealtimeUpdates: Boolean = true,
+    controlContainerColor: Color? = null,
+    controlBorderColor: Color? = null,
+    playButtonContentColorOverride: Color? = null,
+    seekbarActiveTrackColor: Color? = null,
+    seekbarInactiveTrackColor: Color? = null,
+    seekbarThumbColor: Color? = null,
+    formatPillContainerColor: Color? = null,
+    formatPillContentColor: Color? = null
 ) {
+    val resolvedControlContainer = controlContainerColor ?: contentColor.copy(alpha = if (isDark) 0.14f else 0.10f)
+
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Spacer(modifier = Modifier.height(if (metrics.isLandscape) 4.dp else metrics.chipGap))
 
@@ -99,7 +111,12 @@ fun PlayerTransportControls(
             isDark = isDark,
             playbackFormat = playbackFormat,
             currentPositionFlow = currentPositionFlow,
-            allowRealtimeUpdates = allowRealtimeUpdates
+            allowRealtimeUpdates = allowRealtimeUpdates,
+            activeTrackColorOverride = seekbarActiveTrackColor,
+            inactiveTrackColorOverride = seekbarInactiveTrackColor,
+            thumbColorOverride = seekbarThumbColor,
+            formatPillContainerColor = formatPillContainerColor,
+            formatPillContentColor = formatPillContentColor
         )
 
     Spacer(modifier = Modifier.height(if (metrics.isLandscape) 6.dp else metrics.seekbarGap))
@@ -122,14 +139,18 @@ fun PlayerTransportControls(
             buttonGroupContent = {
                 val interactionSource = remember { MutableInteractionSource() }
                 val isPressed by interactionSource.collectIsPressedAsState()
-                val cornerRadius by animateDpAsState(
-                    targetValue = if (isPressed) 16.dp else 50.dp,
+                val density = LocalDensity.current
+                val radiusNormalPx = remember(density) { with(density) { 50.dp.toPx() } }
+                val radiusPressedPx = remember(density) { with(density) { 16.dp.toPx() } }
+                val cornerRadiusPx by androidx.compose.animation.core.animateFloatAsState(
+                    targetValue = if (isPressed) radiusPressedPx else radiusNormalPx,
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioLowBouncy,
                         stiffness = Spring.StiffnessLow
                     ),
                     label = "PrevCorner"
                 )
+                val buttonShape = remember { MutableRoundedShape(radiusNormalPx) }
                 androidx.compose.material3.Button(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -140,11 +161,16 @@ fun PlayerTransportControls(
                             .animateWidth(interactionSource)
                             .weight(1f)
                             .height(metrics.buttonHeight)
+                            .graphicsLayer {
+                                buttonShape.radiusPx = cornerRadiusPx
+                                shape = buttonShape
+                                clip = true
+                            }
                     },
                     interactionSource = interactionSource,
-                    shape = RoundedCornerShape(cornerRadius),
+                    shape = buttonShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = contentColor.copy(alpha = if (isDark) 0.08f else 0.06f),
+                        containerColor = resolvedControlContainer,
                         contentColor = contentColor
                     ),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
@@ -167,14 +193,19 @@ fun PlayerTransportControls(
             buttonGroupContent = {
                 val interactionSource = remember { MutableInteractionSource() }
                 val isPressed by interactionSource.collectIsPressedAsState()
-                val cornerRadius by animateDpAsState(
-                    targetValue = if (isPressed) 14.dp else if (isPlaying || isProcessing) 50.dp else 18.dp,
+                val density = LocalDensity.current
+                val radiusPlayingPx = remember(density) { with(density) { 50.dp.toPx() } }
+                val radiusPausedPx = remember(density) { with(density) { 18.dp.toPx() } }
+                val radiusPressedPx = remember(density) { with(density) { 14.dp.toPx() } }
+                val cornerRadiusPx by androidx.compose.animation.core.animateFloatAsState(
+                    targetValue = if (isPressed) radiusPressedPx else if (isPlaying || isProcessing) radiusPlayingPx else radiusPausedPx,
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioLowBouncy,
                         stiffness = Spring.StiffnessLow
                     ),
                     label = "PlayCorner"
                 )
+                val buttonShape = remember { MutableRoundedShape(radiusPausedPx) }
                 val playPauseVisualState = when {
                     isProcessing -> PlayPauseVisualState.PROCESSING
                     isPlaying -> PlayPauseVisualState.PLAYING
@@ -184,11 +215,12 @@ fun PlayerTransportControls(
                 // Calculate perceived luminance of the button container.
                 // If container is bright (e.g. yellow, cyan, lime, white), icon is crisp black.
                 // If container is dark (e.g. purple, navy, dark red, dark gray), icon is pure white.
-                val accentLuminance = remember(dynamicAccentColor) {
-                    androidx.core.graphics.ColorUtils.calculateLuminance(dynamicAccentColor.toArgb())
+                val playBtnContentColor = playButtonContentColorOverride ?: run {
+                    val accentLuminance = remember(dynamicAccentColor) {
+                        androidx.core.graphics.ColorUtils.calculateLuminance(dynamicAccentColor.toArgb())
+                    }
+                    if (accentLuminance > 0.40f) Color(0xFF141218) else Color.White
                 }
-                val playBtnContentColor = if (accentLuminance > 0.40f) Color(0xFF141218) else Color.White
-                val density = LocalDensity.current
                 val wavyStroke = remember(density) {
                     Stroke(
                         width = with(density) { 4.5.dp.toPx() },
@@ -206,9 +238,14 @@ fun PlayerTransportControls(
                             .animateWidth(interactionSource)
                             .weight(1.15f)
                             .height(metrics.buttonHeight)
+                            .graphicsLayer {
+                                buttonShape.radiusPx = cornerRadiusPx
+                                shape = buttonShape
+                                clip = true
+                            }
                     },
                     interactionSource = interactionSource,
-                    shape = RoundedCornerShape(cornerRadius),
+                    shape = buttonShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = dynamicAccentColor,
                         contentColor = playBtnContentColor
@@ -274,14 +311,18 @@ fun PlayerTransportControls(
             buttonGroupContent = {
                 val interactionSource = remember { MutableInteractionSource() }
                 val isPressed by interactionSource.collectIsPressedAsState()
-                val cornerRadius by animateDpAsState(
-                    targetValue = if (isPressed) 16.dp else 50.dp,
+                val density = LocalDensity.current
+                val radiusNormalPx = remember(density) { with(density) { 50.dp.toPx() } }
+                val radiusPressedPx = remember(density) { with(density) { 16.dp.toPx() } }
+                val cornerRadiusPx by androidx.compose.animation.core.animateFloatAsState(
+                    targetValue = if (isPressed) radiusPressedPx else radiusNormalPx,
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioLowBouncy,
                         stiffness = Spring.StiffnessLow
                     ),
                     label = "NextCorner"
                 )
+                val buttonShape = remember { MutableRoundedShape(radiusNormalPx) }
                 androidx.compose.material3.Button(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -292,11 +333,16 @@ fun PlayerTransportControls(
                             .animateWidth(interactionSource)
                             .weight(1f)
                             .height(metrics.buttonHeight)
+                            .graphicsLayer {
+                                buttonShape.radiusPx = cornerRadiusPx
+                                shape = buttonShape
+                                clip = true
+                            }
                     },
                     interactionSource = interactionSource,
-                    shape = RoundedCornerShape(cornerRadius),
+                    shape = buttonShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = contentColor.copy(alpha = if (isDark) 0.08f else 0.06f),
+                        containerColor = resolvedControlContainer,
                         contentColor = contentColor
                     ),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)

@@ -9,6 +9,8 @@ import com.codetrio.spatialflow.data.innertube.OnlineArtist
 import com.codetrio.spatialflow.data.innertube.OnlinePlaylist
 import com.codetrio.spatialflow.data.innertube.OnlineSong
 import com.codetrio.spatialflow.data.innertube.UserProfile
+import com.codetrio.spatialflow.data.innertube.YouTubeChannelAccount
+import com.codetrio.spatialflow.data.innertube.SavedAccount
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -47,6 +49,12 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
     private val _userProfile = MutableStateFlow<UserProfile?>(null)
     val userProfile = _userProfile.asStateFlow()
 
+    private val _availableChannels = MutableStateFlow<List<YouTubeChannelAccount>>(emptyList())
+    val availableChannels = _availableChannels.asStateFlow()
+
+    private val _isLoadingChannels = MutableStateFlow(false)
+    val isLoadingChannels = _isLoadingChannels.asStateFlow()
+
     init {
         refreshAll()
     }
@@ -67,6 +75,10 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
             try {
                 YouTubeMusic.accountProfile().onSuccess { profile ->
                     _userProfile.value = profile
+                    withContext(Dispatchers.IO) {
+                        runCatching { AccountManager.updateActiveAccountProfile(context, profile) }
+                    }
+                    loadAvailableChannels()
                 }.onFailure {
                     android.util.Log.w("AccountViewModel", "Failed to load profile", it)
                 }
@@ -239,6 +251,59 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
                 withContext(Dispatchers.Main) {
                     onResult(Result.failure(err))
                 }
+            }
+        }
+    }
+
+    fun loadAvailableChannels() {
+        val context = getApplication<Application>()
+        if (!AccountManager.isLoggedIn(context)) {
+            _availableChannels.value = emptyList()
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isLoadingChannels.value = true
+            try {
+                val currentPid = AccountManager.getPageId(context)
+                val result = YouTubeMusic.accountsList()
+                val list = result.getOrNull().orEmpty().map { channel ->
+                    val isSel = if (currentPid.isNullOrBlank()) {
+                        channel.pageId.isNullOrBlank() || channel.isSelected
+                    } else {
+                        channel.pageId == currentPid
+                    }
+                    channel.copy(isSelected = isSel)
+                }
+                _availableChannels.value = list
+            } catch (e: Exception) {
+                android.util.Log.w("AccountViewModel", "Failed to load channels", e)
+            } finally {
+                _isLoadingChannels.value = false
+            }
+        }
+    }
+
+    fun switchChannel(channel: YouTubeChannelAccount) {
+        val context = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                AccountManager.switchChannel(context, channel.pageId, channel.name, channel.avatarUrl)
+            }
+            loadProfile()
+            loadLibrary()
+            loadAvailableChannels()
+        }
+    }
+
+    fun switchAccount(accountId: String) {
+        val context = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val switched = runCatching { AccountManager.switchToAccount(context, accountId) }.getOrDefault(false)
+            if (switched) {
+                YouTubeMusic.setCookie(AccountManager.getAuthCookie(context))
+                loadProfile()
+                loadLibrary()
+                loadAvailableChannels()
             }
         }
     }

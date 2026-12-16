@@ -33,7 +33,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codetrio.spatialflow.data.innertube.OnlineSong
+import com.codetrio.spatialflow.data.innertube.SearchFilter
 import com.codetrio.spatialflow.data.innertube.SearchItem
+import com.codetrio.spatialflow.data.innertube.isWidescreenVideo
 import com.codetrio.spatialflow.viewmodel.ExploreViewModel
 
 /**
@@ -51,7 +53,8 @@ fun ExploreSearch(
     onSongMenuClick: (OnlineSong) -> Unit,
     onSearchItemClick: (SearchItem) -> Unit,
     onSearchItemTouchDown: (SearchItem) -> Unit,
-    onLoadMoreResults: () -> Unit
+    onLoadMoreResults: () -> Unit,
+    onItemLongClick: ((SearchItem) -> Unit)? = null
 ) {
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
     val searchQuery = searchState.searchQuery
@@ -65,6 +68,7 @@ fun ExploreSearch(
     ExploreSearchContent(
         searchQuery = searchQuery,
         searchResults = searchResults,
+        searchFilter = searchState.searchFilter,
         isSearching = isSearching,
         currentSongId = currentSongId,
         isLoadingStream = isLoadingStream,
@@ -75,7 +79,8 @@ fun ExploreSearch(
         onSongMenuClick = onSongMenuClick,
         onSearchItemClick = onSearchItemClick,
         onSearchItemTouchDown = onSearchItemTouchDown,
-        onLoadMoreResults = onLoadMoreResults
+        onLoadMoreResults = onLoadMoreResults,
+        onItemLongClick = onItemLongClick
     )
 }
 
@@ -88,6 +93,7 @@ fun ExploreSearch(
 fun ExploreSearchContent(
     searchQuery: String,
     searchResults: List<SearchItem>,
+    searchFilter: SearchFilter? = null,
     isSearching: Boolean,
     currentSongId: String?,
     isLoadingStream: Boolean,
@@ -98,7 +104,8 @@ fun ExploreSearchContent(
     onSongMenuClick: (OnlineSong) -> Unit,
     onSearchItemClick: (SearchItem) -> Unit,
     onSearchItemTouchDown: (SearchItem) -> Unit,
-    onLoadMoreResults: () -> Unit
+    onLoadMoreResults: () -> Unit,
+    onItemLongClick: ((SearchItem) -> Unit)? = null
 ) {
     val rememberedOnSongMenuClick = remember(onSongMenuClick) { onSongMenuClick }
     val rememberedOnSearchItemTouchDown = remember(onSearchItemTouchDown) { onSearchItemTouchDown }
@@ -131,7 +138,18 @@ fun ExploreSearchContent(
                             }
                             "search-${index}-${prefix}"
                         },
-                        contentType = { _, item -> item::class.java.simpleName }
+                        contentType = { _, item ->
+                            when (item) {
+                                is SearchItem.TopResult -> "top_result"
+                                is SearchItem.Header -> "header"
+                                is SearchItem.Song -> {
+                                    if (searchFilter == SearchFilter.VIDEOS || item.isWidescreenVideo) "video_card" else "song"
+                                }
+                                is SearchItem.Album -> "album"
+                                is SearchItem.Artist -> "artist"
+                                is SearchItem.Playlist -> "playlist"
+                            }
+                        }
                     ) { _, item ->
                         when (item) {
                             is SearchItem.TopResult -> {
@@ -149,6 +167,28 @@ fun ExploreSearchContent(
                             is SearchItem.Header -> {
                                 SearchSectionHeader(title = item.title)
                             }
+                            is SearchItem.Song -> {
+                                if (searchFilter == SearchFilter.VIDEOS || item.isWidescreenVideo) {
+                                    YouTubeVideoSearchCard(
+                                        song = item.song,
+                                        isCurrentlyPlaying = item.song.videoId == currentSongId,
+                                        isLoading = isLoadingStream && item.song.videoId == currentSongId,
+                                        onTouchDown = { rememberedOnSearchItemTouchDown(item) },
+                                        onClick = { rememberedOnSearchItemClick(item) },
+                                        onMenuClick = { rememberedOnSongMenuClick(item.song) }
+                                    )
+                                } else {
+                                    SearchResultItem(
+                                        item = item,
+                                        isCurrentlyPlaying = item.song.videoId == currentSongId,
+                                        isLoading = isLoadingStream && item.song.videoId == currentSongId,
+                                        onSongMenuClick = rememberedOnSongMenuClick,
+                                        onItemLongClick = onItemLongClick,
+                                        onTouchDown = { rememberedOnSearchItemTouchDown(item) },
+                                        onClick = { rememberedOnSearchItemClick(item) }
+                                    )
+                                }
+                            }
                             else -> {
                                 SearchResultItem(
                                     item = item,
@@ -161,20 +201,21 @@ fun ExploreSearchContent(
                                         else -> false
                                     },
                                     onSongMenuClick = rememberedOnSongMenuClick,
+                                    onItemLongClick = onItemLongClick,
                                     onTouchDown = { rememberedOnSearchItemTouchDown(item) },
                                     onClick = { rememberedOnSearchItemClick(item) }
                                 )
                             }
                         }
                     }
-                    item(key = "search-load-more") {
+                    item(key = "search-load-more", contentType = "load_more") {
                         if (isSearching) {
                             SearchPaginationSkeleton()
                         }
                     }
                 }
 
-                LaunchedEffect(searchListState, searchResults.size) {
+                LaunchedEffect(searchListState) {
                     snapshotFlow {
                         val lastIndex = searchListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
                         val total = searchListState.layoutInfo.totalItemsCount

@@ -243,28 +243,6 @@ fun UpdateBottomSheetContent(
     var bytesTotal by remember { mutableLongStateOf(0L) }
     var apkPath by remember { mutableStateOf<String?>(null) }
 
-    // Infinite Animations
-    val infiniteTransition = rememberInfiniteTransition(label = "update_animations")
-    
-    // Rotating halo
-
-    // Bouncing icon
-
-    // Pulse scale
-
-    // Glow / border opacity pulse
-
-    // Shimmer translate
-    val shimmerTranslate by infiniteTransition.animateFloat(
-        initialValue = -600f,
-        targetValue = 1200f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shimmer"
-    )
-
     val changelogLines = remember(changelog) {
         changelog.split("\n").filter { line ->
             val trimmed = line.trim()
@@ -286,12 +264,27 @@ fun UpdateBottomSheetContent(
             var polling = true
 
             while (polling) {
-                val cursor = downloadManager.query(query)
-                if (cursor != null && cursor.moveToFirst()) {
-                    val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                    val downloaded = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-                    val total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
-
+                val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val cursor = downloadManager.query(query)
+                    try {
+                        if (cursor != null && cursor.moveToFirst()) {
+                            val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                            val downloaded = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                            val total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                            val uriString = if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                                cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
+                            } else null
+                            Triple(status, downloaded to total, uriString)
+                        } else {
+                            null
+                        }
+                    } finally {
+                        cursor?.close()
+                    }
+                }
+                if (snapshot != null) {
+                    val (status, bytesPair, uriString) = snapshot
+                    val (downloaded, total) = bytesPair
                     bytesDownloaded = downloaded
                     bytesTotal = total
                     progress = if (total > 0) downloaded.toFloat() / total else 0f
@@ -300,7 +293,6 @@ fun UpdateBottomSheetContent(
                         DownloadManager.STATUS_SUCCESSFUL -> {
                             updateState = UpdateState.READY_TO_INSTALL
                             polling = false
-                            val uriString = cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
                             if (uriString != null) {
                                 val path = uriString.toUri().path
                                 if (path != null) {
@@ -321,7 +313,6 @@ fun UpdateBottomSheetContent(
                     updateState = UpdateState.FAILED
                     polling = false
                 }
-                cursor?.close()
                 if (polling) {
                     kotlinx.coroutines.delay(350.milliseconds)
                 }
@@ -690,10 +681,11 @@ fun UpdateBottomSheetContent(
                             ) {
                                 val downloadedMb = bytesDownloaded.toFloat() / (1024 * 1024)
                                 val totalMb = bytesTotal.toFloat() / (1024 * 1024)
+                                val locale = androidx.core.os.ConfigurationCompat.getLocales(androidx.compose.ui.platform.LocalConfiguration.current).get(0) ?: java.util.Locale.US
                                 val sizeText = if (bytesTotal > 0) {
-                                    String.format("%.1f MB / %.1f MB", downloadedMb, totalMb)
+                                    String.format(locale, "%.1f MB / %.1f MB", downloadedMb, totalMb)
                                 } else {
-                                    String.format("%.1f MB", downloadedMb)
+                                    String.format(locale, "%.1f MB", downloadedMb)
                                 }
                                 Text(
                                     text = sizeText,

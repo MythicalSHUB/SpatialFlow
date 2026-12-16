@@ -3,13 +3,14 @@ package com.codetrio.spatialflow.service
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
-import android.media.audiofx.Virtualizer
 import android.net.Uri
 import android.util.Log
+import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +21,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.pow
 
+@OptIn(UnstableApi::class)
 class CrossfadePlayerManager(
     private val service: AudioPlaybackService,
     private val serviceScope: CoroutineScope,
@@ -28,7 +30,8 @@ class CrossfadePlayerManager(
         AudioPlaybackService.ReverbAudioProcessor,
         EightDAudioProcessor,
         com.codetrio.spatialflow.service.dac.AudioTelemetryProcessor,
-        com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor
+        com.codetrio.spatialflow.crossmix.audio.CrossmixTransitionAudioProcessor,
+        SpatialAudioProcessor
     ) -> ExoPlayer
 ) {
     private val TAG = "CrossfadePlayerManager"
@@ -42,10 +45,12 @@ class CrossfadePlayerManager(
         private set
     var mainTelemetryProcessor: com.codetrio.spatialflow.service.dac.AudioTelemetryProcessor = com.codetrio.spatialflow.service.dac.AudioTelemetryProcessor()
         private set
-    var mainTransitionFilter: com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor = com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor()
+    var mainTransitionFilter: com.codetrio.spatialflow.crossmix.audio.CrossmixTransitionAudioProcessor = com.codetrio.spatialflow.crossmix.audio.CrossmixTransitionAudioProcessor()
+        private set
+    var mainSpatialAudioProcessor: SpatialAudioProcessor = SpatialAudioProcessor()
         private set
 
-    var player: ExoPlayer = buildExoPlayer(mainProcessor, mainReverbProcessor, mainEightDProcessor, mainTelemetryProcessor, mainTransitionFilter)
+    var player: ExoPlayer = buildExoPlayer(mainProcessor, mainReverbProcessor, mainEightDProcessor, mainTelemetryProcessor, mainTransitionFilter, mainSpatialAudioProcessor)
         internal set
 
     @Volatile
@@ -56,16 +61,18 @@ class CrossfadePlayerManager(
             nextTelemetryProcessor?.isDspBypassed = value
             mainProcessor.enabled = !value
             nextProcessor?.enabled = !value
+            mainReverbProcessor.enabled = !value && (service.viewModel?.isReverbEnabled?.value == true)
+            nextReverbProcessor?.enabled = !value && (service.viewModel?.isReverbEnabled?.value == true)
+            mainEightDProcessor.enabled = !value && (service.viewModel?.is8DEnabled?.value == true)
+            nextEightDProcessor?.enabled = !value && (service.viewModel?.is8DEnabled?.value == true)
+            mainSpatialAudioProcessor.enabled = !value && (service.viewModel?.isSpatialAudioEnabled?.value == true)
+            nextSpatialAudioProcessor?.enabled = !value && (service.viewModel?.isSpatialAudioEnabled?.value == true)
             mainTransitionFilter.isDspBypassed = value
             nextTransitionFilter?.isDspBypassed = value
             if (value) {
                 // When DSP is bypassed (Bit-Perfect USB DAC), immediately unbind & release all AudioEffects
                 effectsExecutor.execute {
                     releaseAllAudioEffects()
-                    mainReverbProcessor.enabled = false
-                    nextReverbProcessor?.enabled = false
-                    mainEightDProcessor.enabled = false
-                    nextEightDProcessor?.enabled = false
                     mainTransitionFilter.open()
                     nextTransitionFilter?.open()
                 }
@@ -75,7 +82,6 @@ class CrossfadePlayerManager(
     var equalizerEffect: Equalizer? = null
     var bassBoostEffect: BassBoost? = null
     var loudnessEnhancer: LoudnessEnhancer? = null
-    var virtualizerEffect: Virtualizer? = null
     var lastEffectsSessionId = -1
 
     // --- Standby Playback Properties ---
@@ -87,7 +93,9 @@ class CrossfadePlayerManager(
         private set
     var nextTelemetryProcessor: com.codetrio.spatialflow.service.dac.AudioTelemetryProcessor? = null
         private set
-    var nextTransitionFilter: com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor? = null
+    var nextTransitionFilter: com.codetrio.spatialflow.crossmix.audio.CrossmixTransitionAudioProcessor? = null
+        private set
+    var nextSpatialAudioProcessor: SpatialAudioProcessor? = null
         private set
     var nextPlayer: ExoPlayer? = null
         internal set
@@ -95,7 +103,6 @@ class CrossfadePlayerManager(
     var nextEqualizerEffect: Equalizer? = null
     var nextBassBoostEffect: BassBoost? = null
     var nextLoudnessEnhancer: LoudnessEnhancer? = null
-    var nextVirtualizerEffect: Virtualizer? = null
 
     // --- Crossfade States ---
     var isCrossfading = false
@@ -111,6 +118,27 @@ class CrossfadePlayerManager(
     private var crossfadeJob: Job? = null
     private var nextPlayerListener: Player.Listener? = null
     private val effectsExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    @Volatile
+    private var activeAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
+    @Volatile
+    private var nextAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
+
+    private fun getAudioSessionIds(): Pair<Int, Int> {
+        val sId = if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            try { player.audioSessionId } catch (_: Exception) { C.AUDIO_SESSION_ID_UNSET }
+        } else {
+            activeAudioSessionId
+        }
+        val nextSId = if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            try { nextPlayer?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET } catch (_: Exception) { C.AUDIO_SESSION_ID_UNSET }
+        } else {
+            nextAudioSessionId
+        }
+        if (sId != C.AUDIO_SESSION_ID_UNSET) activeAudioSessionId = sId
+        if (nextSId != C.AUDIO_SESSION_ID_UNSET) nextAudioSessionId = nextSId
+        return Pair(sId, nextSId)
+    }
 
     fun set8DEnabled(enabled: Boolean) {
         if (isDspBypassed) {
@@ -132,6 +160,16 @@ class CrossfadePlayerManager(
         if (isDspBypassed) return
         mainEightDProcessor.roomReverbIntensity = reverb
         nextEightDProcessor?.roomReverbIntensity = reverb
+    }
+
+    fun setSpatialAudioEnabled(enabled: Boolean) {
+        if (isDspBypassed) {
+            mainSpatialAudioProcessor.enabled = false
+            nextSpatialAudioProcessor?.enabled = false
+            return
+        }
+        mainSpatialAudioProcessor.enabled = enabled
+        nextSpatialAudioProcessor?.enabled = enabled
     }
 
     private var currentPreparedMediaId: String? = null
@@ -158,20 +196,27 @@ class CrossfadePlayerManager(
 
         if (nextPlayer == null) {
             nextProcessor = service.StereoBalanceProcessor()
-            nextReverbProcessor = AudioPlaybackService.ReverbAudioProcessor()
+            nextReverbProcessor = AudioPlaybackService.ReverbAudioProcessor().apply {
+                enabled = mainReverbProcessor.enabled
+                intensity = mainReverbProcessor.intensity
+                preset = mainReverbProcessor.preset
+            }
             nextEightDProcessor = EightDAudioProcessor().apply {
                 enabled = mainEightDProcessor.enabled
                 rotationSpeedHz = mainEightDProcessor.rotationSpeedHz
                 roomReverbIntensity = mainEightDProcessor.roomReverbIntensity
             }
+            nextSpatialAudioProcessor = SpatialAudioProcessor().apply {
+                enabled = mainSpatialAudioProcessor.enabled
+            }
             nextTelemetryProcessor = com.codetrio.spatialflow.service.dac.AudioTelemetryProcessor().apply {
                 isDspBypassed = mainTelemetryProcessor.isDspBypassed
                 activeDspList = mainTelemetryProcessor.activeDspList
             }
-            nextTransitionFilter = com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor().apply {
+            nextTransitionFilter = com.codetrio.spatialflow.crossmix.audio.CrossmixTransitionAudioProcessor().apply {
                 isDspBypassed = mainTransitionFilter.isDspBypassed
             }
-            nextPlayer = buildExoPlayer(nextProcessor!!, nextReverbProcessor!!, nextEightDProcessor!!, nextTelemetryProcessor!!, nextTransitionFilter!!)
+            nextPlayer = buildExoPlayer(nextProcessor!!, nextReverbProcessor!!, nextEightDProcessor!!, nextTelemetryProcessor!!, nextTransitionFilter!!, nextSpatialAudioProcessor!!)
         }
 
         // Apply safety listener to standby player
@@ -213,22 +258,30 @@ class CrossfadePlayerManager(
 
     // --- Synchronized Effect Handlers ---
     fun setEqualizerEnabled(enabled: Boolean, viewModel: PlayerSharedViewModel?) {
+        val (sId, nextSId) = getAudioSessionIds()
         effectsExecutor.execute {
             if (isDspBypassed) {
-                try { equalizerEffect?.enabled = false } catch (_: Exception) {}
-                try { nextEqualizerEffect?.enabled = false } catch (_: Exception) {}
+                try { equalizerEffect?.enabled = false; equalizerEffect?.release() } catch (_: Exception) {}
+                equalizerEffect = null
+                try { nextEqualizerEffect?.enabled = false; nextEqualizerEffect?.release() } catch (_: Exception) {}
+                nextEqualizerEffect = null
                 releaseAllAudioEffects()
                 return@execute
             }
-            try {
-                equalizerEffect?.enabled = enabled
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to toggle equalizer: ${e.message}")
-            }
-            try {
-                nextEqualizerEffect?.enabled = enabled
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to toggle standby equalizer: ${e.message}")
+            if (enabled) {
+                if (equalizerEffect == null && sId != C.AUDIO_SESSION_ID_UNSET) {
+                    try { equalizerEffect = Equalizer(0, sId) } catch (_: Exception) {}
+                }
+                if (nextEqualizerEffect == null && nextSId != C.AUDIO_SESSION_ID_UNSET) {
+                    try { nextEqualizerEffect = Equalizer(0, nextSId) } catch (_: Exception) {}
+                }
+                try { equalizerEffect?.enabled = true } catch (_: Exception) {}
+                try { nextEqualizerEffect?.enabled = true } catch (_: Exception) {}
+            } else {
+                try { equalizerEffect?.enabled = false; equalizerEffect?.release() } catch (_: Exception) {}
+                equalizerEffect = null
+                try { nextEqualizerEffect?.enabled = false; nextEqualizerEffect?.release() } catch (_: Exception) {}
+                nextEqualizerEffect = null
             }
             applyEffectsFromViewModelAsync(viewModel)
         }
@@ -243,26 +296,47 @@ class CrossfadePlayerManager(
             try {
                 nextEqualizerEffect?.setBandLevel(bandIndex.toShort(), (gainDb * 100).toShort())
             } catch (_: Exception) {}
+            syncTransientHapticMultipliers()
         }
     }
 
     fun setLoudnessEnabled(enabled: Boolean) {
+        val (sId, nextSId) = getAudioSessionIds()
         effectsExecutor.execute {
             if (isDspBypassed) {
-                try { loudnessEnhancer?.enabled = false } catch (_: Exception) {}
-                try { nextLoudnessEnhancer?.enabled = false } catch (_: Exception) {}
+                try { loudnessEnhancer?.enabled = false; loudnessEnhancer?.release() } catch (_: Exception) {}
+                loudnessEnhancer = null
+                try { nextLoudnessEnhancer?.enabled = false; nextLoudnessEnhancer?.release() } catch (_: Exception) {}
+                nextLoudnessEnhancer = null
+                syncTransientHapticMultipliers()
                 return@execute
             }
-            try { loudnessEnhancer?.enabled = enabled } catch (_: Exception) {}
-            try { nextLoudnessEnhancer?.enabled = enabled } catch (_: Exception) {}
+            if (enabled) {
+                if (loudnessEnhancer == null && sId != C.AUDIO_SESSION_ID_UNSET) {
+                    try { loudnessEnhancer = LoudnessEnhancer(sId) } catch (_: Exception) {}
+                }
+                if (nextLoudnessEnhancer == null && nextSId != C.AUDIO_SESSION_ID_UNSET) {
+                    try { nextLoudnessEnhancer = LoudnessEnhancer(nextSId) } catch (_: Exception) {}
+                }
+                try { loudnessEnhancer?.enabled = true } catch (_: Exception) {}
+                try { nextLoudnessEnhancer?.enabled = true } catch (_: Exception) {}
+            } else {
+                try { loudnessEnhancer?.enabled = false; loudnessEnhancer?.release() } catch (_: Exception) {}
+                loudnessEnhancer = null
+                try { nextLoudnessEnhancer?.enabled = false; nextLoudnessEnhancer?.release() } catch (_: Exception) {}
+                nextLoudnessEnhancer = null
+            }
+            syncTransientHapticMultipliers()
         }
     }
 
     fun setLoudnessGain(gainDb: Int) {
         if (isDspBypassed) return
         effectsExecutor.execute {
-            try { loudnessEnhancer?.setTargetGain(gainDb * 1000) } catch (_: Exception) {}
-            try { nextLoudnessEnhancer?.setTargetGain(gainDb * 1000) } catch (_: Exception) {}
+            val gainMb = gainDb.coerceIn(0, 12) * 100
+            try { loudnessEnhancer?.setTargetGain(gainMb) } catch (_: Exception) {}
+            try { nextLoudnessEnhancer?.setTargetGain(gainMb) } catch (_: Exception) {}
+            syncTransientHapticMultipliers()
         }
     }
 
@@ -286,8 +360,9 @@ class CrossfadePlayerManager(
             }
             return
         }
-        val sessionId = player.audioSessionId
+        val sessionId = try { player.audioSessionId } catch (_: Exception) { C.AUDIO_SESSION_ID_UNSET }
         if (sessionId == C.AUDIO_SESSION_ID_UNSET) return
+        activeAudioSessionId = sessionId
 
         effectsExecutor.execute {
             try {
@@ -295,26 +370,22 @@ class CrossfadePlayerManager(
                     releaseAudioEffectsOnly()
                     return@execute
                 }
-                if (sessionId == lastEffectsSessionId && equalizerEffect != null) {
+                if (sessionId == lastEffectsSessionId && (equalizerEffect != null || loudnessEnhancer != null)) {
+                    applyEffectsFromViewModelAsync(viewModel)
                     return@execute
                 }
                 releaseAudioEffectsOnly()
-
-                equalizerEffect = Equalizer(0, sessionId)
-                bassBoostEffect = BassBoost(0, sessionId)
-                loudnessEnhancer = LoudnessEnhancer(sessionId)
-                try {
-                    val isAtmos = com.codetrio.spatialflow.audio.dolby.DolbyAtmosManager.isAtmosActive.value
-                    virtualizerEffect = Virtualizer(0, sessionId).apply {
-                        if (strengthSupported) {
-                            setStrength(1000.toShort())
-                        }
-                        enabled = isAtmos
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Virtualizer not supported on this device/session: ${e.message}")
-                }
                 lastEffectsSessionId = sessionId
+
+                val vm = viewModel
+                if (vm != null) {
+                    if (vm.isEqualizerEnabled.value) {
+                        try { equalizerEffect = Equalizer(0, sessionId) } catch (_: Exception) {}
+                    }
+                    if (vm.isLoudnessEnabled.value) {
+                        try { loudnessEnhancer = LoudnessEnhancer(sessionId) } catch (_: Exception) {}
+                    }
+                }
 
                 applyEffectsFromViewModelAsync(viewModel)
             } catch (ex: Exception) {
@@ -331,8 +402,9 @@ class CrossfadePlayerManager(
             return
         }
         val nextP = nextPlayer ?: return
-        val sessionId = nextP.audioSessionId
+        val sessionId = try { nextP.audioSessionId } catch (_: Exception) { C.AUDIO_SESSION_ID_UNSET }
         if (sessionId == C.AUDIO_SESSION_ID_UNSET) return
+        nextAudioSessionId = sessionId
 
         effectsExecutor.execute {
             try {
@@ -342,19 +414,14 @@ class CrossfadePlayerManager(
                 }
                 releaseNextAudioEffectsOnly()
 
-                nextEqualizerEffect = Equalizer(0, sessionId)
-                nextBassBoostEffect = BassBoost(0, sessionId)
-                nextLoudnessEnhancer = LoudnessEnhancer(sessionId)
-                try {
-                    val isAtmos = com.codetrio.spatialflow.audio.dolby.DolbyAtmosManager.isAtmosActive.value
-                    nextVirtualizerEffect = Virtualizer(0, sessionId).apply {
-                        if (strengthSupported) {
-                            setStrength(1000.toShort())
-                        }
-                        enabled = isAtmos
+                val vm = viewModel
+                if (vm != null) {
+                    if (vm.isEqualizerEnabled.value) {
+                        try { nextEqualizerEffect = Equalizer(0, sessionId) } catch (_: Exception) {}
                     }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Standby Virtualizer not supported: ${e.message}")
+                    if (vm.isLoudnessEnabled.value) {
+                        try { nextLoudnessEnhancer = LoudnessEnhancer(sessionId) } catch (_: Exception) {}
+                    }
                 }
 
                 applyEffectsFromViewModelAsync(viewModel)
@@ -365,19 +432,23 @@ class CrossfadePlayerManager(
     }
 
     fun applyEffectsFromViewModelAsync(viewModel: PlayerSharedViewModel?) {
+        val (sId, nextSId) = getAudioSessionIds()
         effectsExecutor.execute {
             if (isDspBypassed) {
                 releaseAllAudioEffects()
-                mainReverbProcessor.enabled = false
-                nextReverbProcessor?.enabled = false
-                mainEightDProcessor.enabled = false
-                nextEightDProcessor?.enabled = false
+                syncTransientHapticMultipliers()
                 return@execute
             }
             val vm = viewModel ?: return@execute
             // Apply Equalizer
             try {
                 if (vm.isEqualizerEnabled.value) {
+                    if (equalizerEffect == null && sId != C.AUDIO_SESSION_ID_UNSET) {
+                        try { equalizerEffect = Equalizer(0, sId) } catch (_: Exception) {}
+                    }
+                    if (nextEqualizerEffect == null && nextSId != C.AUDIO_SESSION_ID_UNSET) {
+                        try { nextEqualizerEffect = Equalizer(0, nextSId) } catch (_: Exception) {}
+                    }
                     equalizerEffect?.enabled = true
                     nextEqualizerEffect?.enabled = true
                     setEqBandGain(0, vm.eqBand1.value)
@@ -386,8 +457,10 @@ class CrossfadePlayerManager(
                     setEqBandGain(3, vm.eqBand4.value)
                     setEqBandGain(4, vm.eqBand5.value)
                 } else {
-                    equalizerEffect?.enabled = false
-                    nextEqualizerEffect?.enabled = false
+                    try { equalizerEffect?.enabled = false; equalizerEffect?.release() } catch (_: Exception) {}
+                    equalizerEffect = null
+                    try { nextEqualizerEffect?.enabled = false; nextEqualizerEffect?.release() } catch (_: Exception) {}
+                    nextEqualizerEffect = null
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to apply Equalizer state: ${e.message}")
@@ -412,24 +485,79 @@ class CrossfadePlayerManager(
                 Log.e(TAG, "Failed to apply Reverb state: ${e.message}")
             }
 
+            // Apply 8D Audio
+            try {
+                val is8D = vm.is8DEnabled.value
+                val speed = vm.speed8D.value
+                val reverb = vm.reverb8D.value
+
+                mainEightDProcessor.enabled = is8D
+                mainEightDProcessor.rotationSpeedHz = speed
+                mainEightDProcessor.roomReverbIntensity = reverb
+
+                nextEightDProcessor?.let {
+                    it.enabled = is8D
+                    it.rotationSpeedHz = speed
+                    it.roomReverbIntensity = reverb
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to apply 8D state: ${e.message}")
+            }
+
             // Apply Loudness Enhancer
             try {
                 if (vm.isLoudnessEnabled.value) {
+                    if (loudnessEnhancer == null && sId != C.AUDIO_SESSION_ID_UNSET) {
+                        try { loudnessEnhancer = LoudnessEnhancer(sId) } catch (_: Exception) {}
+                    }
+                    if (nextLoudnessEnhancer == null && nextSId != C.AUDIO_SESSION_ID_UNSET) {
+                        try { nextLoudnessEnhancer = LoudnessEnhancer(nextSId) } catch (_: Exception) {}
+                    }
                     loudnessEnhancer?.enabled = true
                     nextLoudnessEnhancer?.enabled = true
                     setLoudnessGain(vm.loudnessGain.value)
-                } else if (vm.isEqualizerEnabled.value) {
-                    loudnessEnhancer?.enabled = true
-                    nextLoudnessEnhancer?.enabled = true
-                    try { loudnessEnhancer?.setTargetGain(600) } catch (_: Exception) {}
-                    try { nextLoudnessEnhancer?.setTargetGain(600) } catch (_: Exception) {}
                 } else {
-                    loudnessEnhancer?.enabled = false
-                    nextLoudnessEnhancer?.enabled = false
+                    try { loudnessEnhancer?.enabled = false; loudnessEnhancer?.release() } catch (_: Exception) {}
+                    loudnessEnhancer = null
+                    try { nextLoudnessEnhancer?.enabled = false; nextLoudnessEnhancer?.release() } catch (_: Exception) {}
+                    nextLoudnessEnhancer = null
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to apply Loudness state: ${e.message}")
             }
+            syncTransientHapticMultipliers()
+        }
+    }
+
+    private fun syncTransientHapticMultipliers() {
+        val hm = try {
+            service.hapticManager
+        } catch (_: Exception) {
+            return
+        }
+        val vm = service.viewModel
+        if (isDspBypassed || vm == null) {
+            hm.eqBassTransientMultiplier = 1.0f
+            hm.eqMidTransientMultiplier = 1.0f
+            hm.loudnessTransientMultiplier = 1.0f
+            return
+        }
+        hm.eqBassTransientMultiplier = if (vm.isEqualizerEnabled.value) {
+            val avgLowDb = (vm.eqBand1.value + vm.eqBand2.value) * 0.5f
+            10f.pow(avgLowDb.coerceIn(-6f, 12f) / 24f).coerceIn(0.85f, 1.45f)
+        } else {
+            1.0f
+        }
+        hm.eqMidTransientMultiplier = if (vm.isEqualizerEnabled.value) {
+            val avgMidDb = (vm.eqBand3.value + vm.eqBand4.value) * 0.5f
+            10f.pow(avgMidDb.coerceIn(-6f, 12f) / 28f).coerceIn(0.85f, 1.35f)
+        } else {
+            1.0f
+        }
+        hm.loudnessTransientMultiplier = if (vm.isLoudnessEnabled.value) {
+            10f.pow(vm.loudnessGain.value.coerceIn(0, 12) / 36f).coerceIn(1.0f, 1.35f)
+        } else {
+            1.0f
         }
     }
 
@@ -444,8 +572,6 @@ class CrossfadePlayerManager(
             loudnessEnhancer?.release()
         } catch (_: Exception) {}
         loudnessEnhancer = null
-        try { virtualizerEffect?.enabled = false; virtualizerEffect?.release() } catch (_: Exception) {}
-        virtualizerEffect = null
         mainReverbProcessor.clearBuffers()
     }
 
@@ -460,8 +586,6 @@ class CrossfadePlayerManager(
             nextLoudnessEnhancer?.release()
         } catch (_: Exception) {}
         nextLoudnessEnhancer = null
-        try { nextVirtualizerEffect?.enabled = false; nextVirtualizerEffect?.release() } catch (_: Exception) {}
-        nextVirtualizerEffect = null
         nextReverbProcessor?.clearBuffers()
     }
 
@@ -478,32 +602,17 @@ class CrossfadePlayerManager(
             nextReverbProcessor?.enabled = false
             mainEightDProcessor.enabled = false
             nextEightDProcessor?.enabled = false
+            mainSpatialAudioProcessor.enabled = false
+            nextSpatialAudioProcessor?.enabled = false
             mainProcessor.enabled = false
             nextProcessor?.enabled = false
-            try { player.volume = 1.0f } catch (_: Exception) {}
-            try { nextPlayer?.volume = 1.0f } catch (_: Exception) {}
+            syncTransientHapticMultipliers()
         }
-    }
-
-    fun setVirtualizerEnabled(enabled: Boolean) {
-        effectsExecutor.execute {
-            if (isDspBypassed) {
-                try { virtualizerEffect?.enabled = false } catch (_: Exception) {}
-                try { nextVirtualizerEffect?.enabled = false } catch (_: Exception) {}
-                return@execute
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            if (!isCrossfading) {
+                try { player.volume = 1.0f } catch (_: Exception) {}
+                try { nextPlayer?.volume = 1.0f } catch (_: Exception) {}
             }
-            try {
-                virtualizerEffect?.enabled = enabled
-                if (enabled && virtualizerEffect?.strengthSupported == true) {
-                    virtualizerEffect?.setStrength(1000.toShort())
-                }
-            } catch (_: Exception) {}
-            try {
-                nextVirtualizerEffect?.enabled = enabled
-                if (enabled && nextVirtualizerEffect?.strengthSupported == true) {
-                    nextVirtualizerEffect?.setStrength(1000.toShort())
-                }
-            } catch (_: Exception) {}
         }
     }
 
@@ -512,10 +621,9 @@ class CrossfadePlayerManager(
         releaseNextAudioEffectsOnly()
     }
 
-    // --- Coroutine Equal-Power & AutoMix Crossfader Transition ---
+    // --- Coroutine Equal-Power Crossfader Transition ---
     fun startCrossfade(
         viewModel: PlayerSharedViewModel?,
-        plan: com.codetrio.spatialflow.service.automix.AutoMixPlan? = null,
         onSongTransition: (Int) -> Unit,
         onComplete: () -> Unit
     ) {
@@ -525,19 +633,7 @@ class CrossfadePlayerManager(
 
         val incomingPlayer = nextPlayer!!
         incomingPlayer.volume = 0f
-
-        val smartPlan = plan
-        val isSmart = smartPlan != null
-        if (smartPlan != null) {
-            if (smartPlan.incomingCueMs > 0L && incomingPlayer.currentPosition < smartPlan.incomingCueMs - 200L) {
-                incomingPlayer.seekTo(smartPlan.incomingCueMs)
-            }
-            val userSpeed = player.playbackParameters.speed
-            val newSpeed = (userSpeed.toDouble() * smartPlan.incomingPlaybackRate).coerceIn(0.05, 8.0).toFloat()
-            incomingPlayer.playbackParameters = player.playbackParameters.withSpeed(newSpeed)
-        } else {
-            incomingPlayer.playbackParameters = player.playbackParameters
-        }
+        incomingPlayer.playbackParameters = player.playbackParameters
         com.codetrio.spatialflow.service.automix.AutoMixUiState.mixing.value = true
 
         // In Bit-Perfect mode (USB DAC only), software volume must not touch PCM samples.
@@ -552,24 +648,23 @@ class CrossfadePlayerManager(
             return
         }
 
-        // 2. Launch coroutine crossfade loop
+        // Launch coroutine crossfade loop
         crossfadeJob?.cancel()
         crossfadeJob = serviceScope.launch(Dispatchers.Main) {
-            val planFadeMs = plan?.fadeMs ?: crossfadeDurationMs.toLong()
-            var fadeMs = planFadeMs.coerceAtLeast(1000L)
+            var fadeMs = crossfadeDurationMs.toLong().coerceAtLeast(1000L)
 
             // Re-clamp fadeMs if outgoing track has less duration remaining
             val outgoingDuration = player.duration
             if (outgoingDuration != C.TIME_UNSET && outgoingDuration > 0L) {
-                val leftMs = outgoingDuration - player.currentPosition - if (isSmart) 0L else 150L
+                val leftMs = outgoingDuration - player.currentPosition - 150L
                 if (leftMs < fadeMs) {
                     fadeMs = leftMs.coerceAtLeast(500L)
                 }
             }
 
-            // Buffer readiness check (5000ms timeout)
-            val requiredBufferedMs = (fadeMs + 5000L).coerceIn(5000L, 12500L)
-            if (!awaitCrossfadePlayerReady(incomingPlayer, 5000L, requiredBufferedMs)) {
+            // Buffer readiness check (6000ms timeout, 2500ms smooth buffer requirement)
+            val requiredBufferedMs = 2500L.coerceAtMost(fadeMs)
+            if (!awaitCrossfadePlayerReady(incomingPlayer, 6000L, requiredBufferedMs)) {
                 Log.w(TAG, "Standby player not ready in time; aborting crossfade")
                 cancelCrossfade()
                 return@launch
@@ -586,9 +681,11 @@ class CrossfadePlayerManager(
                 return@launch
             }
 
+            // Incoming audio is actively rolling: now safely tell outgoing player to stop at its end
+            player.pauseAtEndOfMediaItems = true
+
             var elapsedMs = 0L
             var lastTickMs = android.os.SystemClock.elapsedRealtime()
-            val blendStartOutgoingPositionMs = if (isSmart) player.currentPosition else 0L
 
             while (isActive && elapsedMs < fadeMs) {
                 val outDur = player.duration
@@ -612,43 +709,17 @@ class CrossfadePlayerManager(
                 }
 
                 val nowMs = android.os.SystemClock.elapsedRealtime()
-                if (isSmart) {
-                    elapsedMs = (player.currentPosition - blendStartOutgoingPositionMs).coerceIn(0L, fadeMs)
-                } else {
-                    elapsedMs = (elapsedMs + (nowMs - lastTickMs)).coerceAtMost(fadeMs)
-                }
+                elapsedMs = (elapsedMs + (nowMs - lastTickMs)).coerceAtMost(fadeMs)
                 lastTickMs = nowMs
 
                 val progress = (elapsedMs.toFloat() / fadeMs.toFloat()).coerceIn(0f, 1f)
 
-                // Gain curves: equal-power cos for outgoing; gentle sin^2 for smart automix, sin for standard crossfade
-                player.volume = com.codetrio.spatialflow.service.automix.CrossfadePolicy.outgoingVolume(progress, currentBaseVolume)
-                incomingPlayer.volume = if (isSmart) {
-                    com.codetrio.spatialflow.service.automix.CrossfadePolicy.gentleIncomingVolume(progress, currentBaseVolume)
-                } else {
-                    com.codetrio.spatialflow.service.automix.CrossfadePolicy.incomingVolume(progress, currentBaseVolume)
-                }
-
-                if (smartPlan != null) {
-                    rideAutoMixFilters(smartPlan, progress)
-                }
+                // Gain curves: equal-power quarter-sine curves
+                val halfPi = (Math.PI / 2.0).toFloat()
+                player.volume = (kotlin.math.cos(progress * halfPi) * currentBaseVolume).coerceIn(0f, 1f)
+                incomingPlayer.volume = (kotlin.math.sin(progress * halfPi) * currentBaseVolume).coerceIn(0f, 1f)
 
                 delay(32L)
-            }
-
-            // AutoMix Outgoing Tail Wait: keep outgoing playing quietly until its natural ending
-            if (isSmart) {
-                val tailDeadlineMs = android.os.SystemClock.elapsedRealtime() + 2000L
-                val outDur = player.duration
-                while (isActive && player.playbackState != Player.STATE_ENDED) {
-                    if (outDur <= 0L || C.TIME_UNSET == outDur) break
-                    if (player.currentPosition >= outDur - 8L) break
-                    if (android.os.SystemClock.elapsedRealtime() >= tailDeadlineMs) break
-
-                    player.volume = 0f
-                    incomingPlayer.volume = currentBaseVolume
-                    delay(32L)
-                }
             }
 
             // Shift viewModel song pointer index and notification at promotion/handoff
@@ -689,18 +760,14 @@ class CrossfadePlayerManager(
     ): Boolean {
         val deadlineMs = android.os.SystemClock.elapsedRealtime() + timeoutMs
         while (serviceScope.isActive && android.os.SystemClock.elapsedRealtime() < deadlineMs) {
-            val snapshot =
-                com.codetrio.spatialflow.service.automix.CrossfadePolicy.ReadinessSnapshot(
-                    isReady = crossfadePlayer.playbackState == Player.STATE_READY,
-                    isIdle = crossfadePlayer.playbackState == Player.STATE_IDLE,
-                    isEnded = crossfadePlayer.playbackState == Player.STATE_ENDED,
-                    hasError = crossfadePlayer.playerError != null,
-                    bufferedEnough = hasBufferedForSmoothStart(crossfadePlayer, minimumBufferedMs),
-                )
-            when {
-                com.codetrio.spatialflow.service.automix.CrossfadePolicy.mustAbortReadiness(snapshot) -> return false
-                com.codetrio.spatialflow.service.automix.CrossfadePolicy.isReadyForFadeStart(snapshot) -> return true
-                snapshot.isIdle -> crossfadePlayer.prepare()
+            val isReady = crossfadePlayer.playbackState == Player.STATE_READY
+            val isEnded = crossfadePlayer.playbackState == Player.STATE_ENDED
+            val hasError = crossfadePlayer.playerError != null
+            val bufferedEnough = hasBufferedForSmoothStart(crossfadePlayer, minimumBufferedMs)
+            if (hasError || isEnded) return false
+            if (isReady && bufferedEnough) return true
+            if (crossfadePlayer.playbackState == Player.STATE_IDLE) {
+                crossfadePlayer.prepare()
             }
             delay(50L)
         }
@@ -719,136 +786,13 @@ class CrossfadePlayerManager(
             if (targetPlayer.playerError != null) return false
             delay(80L)
             val positionMs = targetPlayer.currentPosition
-            if (com.codetrio.spatialflow.service.automix.CrossfadePolicy.hasAudioAdvanced(
-                    com.codetrio.spatialflow.service.automix.CrossfadePolicy.AudioAdvancementSnapshot(
-                        isReady = targetPlayer.playbackState == Player.STATE_READY,
-                        isPlaying = targetPlayer.isPlaying,
-                        hasError = targetPlayer.playerError != null,
-                        positionMs = positionMs,
-                        previousPositionMs = lastPositionMs
-                    )
-                )
-            ) {
+            if (targetPlayer.playbackState == Player.STATE_READY && (targetPlayer.isPlaying || positionMs > lastPositionMs)) {
                 return true
             }
             lastPositionMs = positionMs
         }
         return false
     }
-
-    private fun hasMixChoreography(plan: com.codetrio.spatialflow.service.automix.AutoMixPlan?): Boolean {
-        if (plan == null) return false
-        return plan.style == com.codetrio.spatialflow.service.automix.AutoMixStyle.DJ_BLEND ||
-            plan.style == com.codetrio.spatialflow.service.automix.AutoMixStyle.DJ_FILTER ||
-            plan.incomingCueMs > 0L ||
-            kotlin.math.abs(plan.incomingPlaybackRate - 1.0) > 0.01
-    }
-
-    private fun rideAutoMixFilters(
-        plan: com.codetrio.spatialflow.service.automix.AutoMixPlan,
-        progress: Float
-    ) {
-        val outgoing = mainTransitionFilter
-        val incoming = nextTransitionFilter ?: return
-        when (plan.style) {
-            com.codetrio.spatialflow.service.automix.AutoMixStyle.DJ_FILTER -> rideSweepOut(plan, progress, outgoing, incoming)
-            com.codetrio.spatialflow.service.automix.AutoMixStyle.DJ_BLEND ->
-                if (plan.bassSwap) {
-                    rideBassHandover(plan, progress, outgoing, incoming)
-                } else {
-                    rideClashSeparation(plan, progress, outgoing, incoming)
-                }
-
-            else -> {
-                outgoing.open()
-                incoming.open()
-            }
-        }
-    }
-
-    private fun rideSweepOut(
-        plan: com.codetrio.spatialflow.service.automix.AutoMixPlan,
-        progress: Float,
-        outgoing: com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor,
-        incoming: com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor
-    ) {
-        val sweep = plan.filterSweep.coerceIn(0.0, 1.0)
-        if (sweep <= 0.0) {
-            outgoing.open()
-            incoming.open()
-            return
-        }
-        val open = com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor.OPEN_HZ.toDouble()
-        val floor = automixGlide(open, AUTO_MIX_SWEEP_FLOOR_HZ, sweep)
-        val shaped = progress.toDouble().pow(AUTO_MIX_SWEEP_SHAPE)
-        outgoing.setCutoffs(automixGlide(open, floor, shaped), com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor.OFF_HZ.toDouble())
-
-        val relax = (1.0 - progress / AUTO_MIX_ENTRY_OPEN_BY).coerceIn(0.0, 1.0)
-        val entryTop = automixGlide(open, AUTO_MIX_SWEEP_ENTRY_HIGH_HZ, sweep)
-        incoming.setCutoffs(
-            open,
-            automixGlide(com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor.OFF_HZ.toDouble(), entryTop, sweep * relax)
-        )
-    }
-
-    private fun rideBassHandover(
-        plan: com.codetrio.spatialflow.service.automix.AutoMixPlan,
-        progress: Float,
-        outgoing: com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor,
-        incoming: com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor
-    ) {
-        val swapAt = plan.bassSwapFraction.coerceIn(0.05, 0.95)
-        val handover = ((progress - swapAt) / 0.10 * 0.5 + 0.5).coerceIn(0.0, 1.0)
-        val clash = plan.vocalOverlap.coerceIn(0.0, 1.0)
-
-        val clashTop = automixGlide(AUTO_MIX_HANDOVER_ENTRY_HZ, AUTO_MIX_HANDOVER_CLASH_HZ, clash)
-        val relax = (1.0 - progress / AUTO_MIX_HANDOVER_OPEN_BY).coerceIn(0.0, 1.0)
-        val highEntry = automixGlide(com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor.OFF_HZ.toDouble(), clashTop, relax)
-        val highFloor = automixGlide(com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor.OFF_HZ.toDouble(), AUTO_MIX_BASS_HANDOVER_HZ, 1.0 - handover)
-        incoming.setCutoffs(
-            com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor.OPEN_HZ.toDouble(),
-            maxOf(highEntry, highFloor)
-        )
-
-        val exitFrom = automixGlide(AUTO_MIX_EXIT_FROM_LATE, AUTO_MIX_EXIT_FROM_EARLY, clash)
-        val exitAmount = ((progress - exitFrom) / (1.0 - exitFrom)).coerceIn(0.0, 1.0)
-        val exitFloor = automixGlide(AUTO_MIX_EXIT_LOW_HZ, AUTO_MIX_EXIT_CLASH_LOW_HZ, clash)
-        outgoing.setCutoffs(
-            automixGlide(com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor.OPEN_HZ.toDouble(), exitFloor, exitAmount),
-            automixGlide(com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor.OFF_HZ.toDouble(), AUTO_MIX_BASS_HANDOVER_HZ, handover)
-        )
-    }
-
-    private fun rideClashSeparation(
-        plan: com.codetrio.spatialflow.service.automix.AutoMixPlan,
-        progress: Float,
-        outgoing: com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor,
-        incoming: com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor
-    ) {
-        val amount = plan.vocalOverlap.coerceIn(0.0, 1.0)
-        if (amount <= 0.0) {
-            outgoing.open()
-            incoming.open()
-            return
-        }
-        val open = com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor.OPEN_HZ.toDouble()
-        val floor = automixGlide(open, AUTO_MIX_CLASH_FLOOR_HZ, amount)
-        outgoing.setCutoffs(
-            automixGlide(open, floor, progress.toDouble().pow(AUTO_MIX_SWEEP_SHAPE)),
-            com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor.OFF_HZ.toDouble()
-        )
-        val relax = (1.0 - progress / AUTO_MIX_HANDOVER_OPEN_BY).coerceIn(0.0, 1.0)
-        incoming.setCutoffs(
-            open,
-            automixGlide(com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor.OFF_HZ.toDouble(), AUTO_MIX_CLASH_HIGH_HZ, amount * relax)
-        )
-    }
-
-    private fun automixGlide(
-        from: Double,
-        to: Double,
-        amount: Double
-    ): Double = from * (to / from).pow(amount.coerceIn(0.0, 1.0))
 
     fun completeCrossfadeHandoff(
         viewModel: PlayerSharedViewModel?,
@@ -864,8 +808,9 @@ class CrossfadePlayerManager(
         mainProcessor = nextProcessor ?: service.StereoBalanceProcessor()
         mainReverbProcessor = nextReverbProcessor ?: AudioPlaybackService.ReverbAudioProcessor()
         mainEightDProcessor = nextEightDProcessor ?: EightDAudioProcessor()
+        mainSpatialAudioProcessor = nextSpatialAudioProcessor ?: SpatialAudioProcessor()
         nextTelemetryProcessor?.let { mainTelemetryProcessor = it }
-        mainTransitionFilter = nextTransitionFilter ?: com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor()
+        mainTransitionFilter = nextTransitionFilter ?: com.codetrio.spatialflow.crossmix.audio.CrossmixTransitionAudioProcessor()
         mainTransitionFilter.open()
 
         // Remove safety listener from promoted player
@@ -878,6 +823,9 @@ class CrossfadePlayerManager(
         oldPlayer.stop()
         oldPlayer.release()
 
+        activeAudioSessionId = nextAudioSessionId
+        nextAudioSessionId = C.AUDIO_SESSION_ID_UNSET
+
         // Re-initialize standby player container
         nextProcessor = service.StereoBalanceProcessor()
         nextReverbProcessor = AudioPlaybackService.ReverbAudioProcessor()
@@ -886,20 +834,27 @@ class CrossfadePlayerManager(
             rotationSpeedHz = mainEightDProcessor.rotationSpeedHz
             roomReverbIntensity = mainEightDProcessor.roomReverbIntensity
         }
+        nextSpatialAudioProcessor = SpatialAudioProcessor().apply {
+            enabled = mainSpatialAudioProcessor.enabled
+        }
         nextTelemetryProcessor = com.codetrio.spatialflow.service.dac.AudioTelemetryProcessor().apply {
             isDspBypassed = mainTelemetryProcessor.isDspBypassed
             activeDspList = mainTelemetryProcessor.activeDspList
         }
-        nextTransitionFilter = com.codetrio.spatialflow.service.automix.AutoMixFilterProcessor().apply {
+        nextTransitionFilter = com.codetrio.spatialflow.crossmix.audio.CrossmixTransitionAudioProcessor().apply {
             isDspBypassed = mainTransitionFilter.isDspBypassed
         }
-        nextPlayer = buildExoPlayer(nextProcessor!!, nextReverbProcessor!!, nextEightDProcessor!!, nextTelemetryProcessor!!, nextTransitionFilter!!)
+        nextPlayer = buildExoPlayer(nextProcessor!!, nextReverbProcessor!!, nextEightDProcessor!!, nextTelemetryProcessor!!, nextTransitionFilter!!, nextSpatialAudioProcessor!!)
 
-        // Reset speed to user setting
+        // Reset speed to user setting without unnecessary Sonic filter resets
         viewModel?.let { vm ->
             val speed = vm.playbackSpeed.value
             val matchPitch = vm.isPitchMatched.value
-            player.playbackParameters = PlaybackParameters(speed, if (matchPitch) 1.0f else speed)
+            val targetPitch = if (matchPitch) 1.0f else speed
+            val currentParams = player.playbackParameters
+            if (currentParams.speed != speed || currentParams.pitch != targetPitch) {
+                player.playbackParameters = PlaybackParameters(speed, targetPitch)
+            }
         }
 
         // Apply hardware audio configurations to new active player session ID
@@ -931,6 +886,7 @@ class CrossfadePlayerManager(
         nextProcessor = null
         nextReverbProcessor = null
         nextEightDProcessor = null
+        nextSpatialAudioProcessor = null
         nextTransitionFilter?.open()
         nextTransitionFilter = null
         mainTransitionFilter.open()
@@ -942,23 +898,6 @@ class CrossfadePlayerManager(
         player.volume = currentBaseVolume
         com.codetrio.spatialflow.service.automix.AutoMixUiState.mixing.value = false
         com.codetrio.spatialflow.service.automix.AutoMixUiState.transitionWindow.value = null
-    }
-
-    companion object {
-        private const val AUTO_MIX_SWEEP_SHAPE = 0.75
-        private const val AUTO_MIX_SWEEP_ENTRY_HIGH_HZ = 7_000.0
-        private const val AUTO_MIX_SWEEP_FLOOR_HZ = 300.0
-        private const val AUTO_MIX_ENTRY_OPEN_BY = 0.6
-        private const val AUTO_MIX_HANDOVER_ENTRY_HZ = 520.0
-        private const val AUTO_MIX_HANDOVER_CLASH_HZ = 950.0
-        private const val AUTO_MIX_HANDOVER_OPEN_BY = 0.45
-        private const val AUTO_MIX_BASS_HANDOVER_HZ = 200.0
-        private const val AUTO_MIX_EXIT_FROM_LATE = 0.30
-        private const val AUTO_MIX_EXIT_FROM_EARLY = 0.12
-        private const val AUTO_MIX_EXIT_LOW_HZ = 2_200.0
-        private const val AUTO_MIX_EXIT_CLASH_LOW_HZ = 1_100.0
-        private const val AUTO_MIX_CLASH_FLOOR_HZ = 1_600.0
-        private const val AUTO_MIX_CLASH_HIGH_HZ = 700.0
     }
 
     fun release() {

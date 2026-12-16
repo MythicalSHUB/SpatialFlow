@@ -1,5 +1,10 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.player
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import com.codetrio.spatialflow.data.lyrics.LyricLine
 import com.codetrio.spatialflow.data.lyrics.LyricsResult
 import com.codetrio.spatialflow.model.SongItem
+import com.codetrio.spatialflow.ui.player.share.ShareFlightSource
 
 /**
  * Unified Synced Lyrics Composable.
@@ -39,6 +45,7 @@ internal fun SyncedLyricsCompose(
     isPlayingProvider: () -> Boolean = { true },
     playbackSpeedProvider: () -> Float = { 1.0f },
     onLineLongClick: ((LyricLine) -> Unit)? = null,
+    onShareLine: ((LyricLine, ShareFlightSource?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val currentView = LocalView.current
@@ -59,7 +66,8 @@ internal fun SyncedLyricsCompose(
         accentColor = dynamicAccentColor,
         contentColor = contentColor,
         modifier = modifier,
-        onLineLongClick = onLineLongClick
+        onLineLongClick = onLineLongClick,
+        onShareLine = onShareLine
     ) {
         LyricsMetadataFooter(
             currentSong = currentSong,
@@ -93,7 +101,7 @@ internal fun LyricsErrorState(
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(16.dp))
-        Button(onClick = onRetry) {
+        Button(onClick = onRetry, shapes = ExpressiveButtonTokens.shapes()) {
             Text(text = "Retry")
         }
     }

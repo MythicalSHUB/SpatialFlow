@@ -1,7 +1,11 @@
 @file:OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 
 package com.codetrio.spatialflow.ui.player
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.IconButtonDefaults
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -9,7 +13,7 @@ import android.content.Intent
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.text.format.Formatter
-import android.widget.Toast
+import com.codetrio.spatialflow.ui.SnackbarController
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -29,6 +33,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,12 +44,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.VolumeMute
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Cloud
@@ -52,8 +60,10 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Explicit
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Palette
@@ -66,7 +76,10 @@ import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.Swipe
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Upgrade
 import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -128,6 +141,8 @@ import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
 import com.codetrio.spatialflow.ui.components.SegmentedGroup
 import com.codetrio.spatialflow.ui.components.SegmentedRow
+import com.codetrio.spatialflow.ui.settings.BetaPill
+import com.codetrio.spatialflow.ui.settings.SettingsGroupCard
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import java.text.NumberFormat
 import java.util.Locale
@@ -171,8 +186,10 @@ fun PlayerOptionsBottomSheet(
     onAlbumClick: () -> Unit,
     onOpenEqualizer: () -> Unit,
     onSaveClick: () -> Unit = {},
-    onSleepTimerClick: () -> Unit = {}
+    onSleepTimerClick: () -> Unit = {},
+    onCastClick: () -> Unit = {}
 ) {
+    @Suppress("DEPRECATION")
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -180,6 +197,7 @@ fun PlayerOptionsBottomSheet(
 
     val playerTheme by prefs.observeKey("player_theme", "fluid")
     val isSwipeToSkipEnabled by prefs.observeKey("swipe_to_skip", true)
+    val isVideoModeEnabled by (viewModel?.isVideoModeEnabled?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) })
 
     var currentSheetScreen by remember { mutableStateOf(PlayerOptionsSheetScreen.MAIN) }
     var showArtistPickerSheet by remember { mutableStateOf(false) }
@@ -198,7 +216,9 @@ fun PlayerOptionsBottomSheet(
             try {
                 // 1. Live ExoPlayer format & active source URI safely gathered on Main thread
                 val liveAudioFormat = withContext(Dispatchers.Main) {
-                    try { viewModel?.audioService?.player?.audioFormat } catch (_: Exception) { null }
+                    try {
+                        (viewModel?.audioService?.activeMediaPlayer as? androidx.media3.exoplayer.ExoPlayer)?.audioFormat
+                    } catch (_: Exception) { null }
                 }
                 val liveSourceUri = withContext(Dispatchers.Main) {
                     try { viewModel?.audioService?.getCurrentSourceUri()?.toString() } catch (_: Exception) { null }
@@ -392,9 +412,10 @@ fun PlayerOptionsBottomSheet(
                         authoritativeProvider.contains("Tidal", ignoreCase = true) -> "HTTPS Progressive / DASH (Tidal Audio CDN)"
                         authoritativeProvider.contains("Deezer", ignoreCase = true) -> "HTTPS Direct Stream (Deezer CDN / Blowfish CBC)"
                         authoritativeProvider.contains("Qobuz", ignoreCase = true) -> "HTTPS Progressive Stream (Akamai Edge CDN)"
-                        authoritativeProvider.contains("MLS", ignoreCase = true) || authoritativeProvider.contains("Kouzu", ignoreCase = true) -> "HTTPS Progressive Stream (HuggingFace CDN)"
+                        authoritativeProvider.contains("Muzo", ignoreCase = true) || authoritativeProvider.contains("MLS", ignoreCase = true) || authoritativeProvider.contains("Kouzu", ignoreCase = true) -> "HTTPS Progressive Stream (Muzo Cloudflare CDN)"
                         authoritativeProvider.contains("NewPipe", ignoreCase = true) -> "HTTPS Chunked Stream (Googlevideo CDN • NewPipe Extractor)"
                         authoritativeProvider.contains("InnerTube", ignoreCase = true) || authoritativeProvider.contains("YouTube", ignoreCase = true) -> "HTTPS Chunked Stream (Googlevideo CDN • Native InnerTube)"
+                        authoritativeProvider.contains("Addon", ignoreCase = true) -> "HTTPS Custom Addon Stream (Direct / Proxy CDN)"
                         authoritativeProvider.contains("Local", ignoreCase = true) -> "Direct File System I/O (Local Storage)"
                         else -> "HTTPS Progressive Stream"
                     }
@@ -408,10 +429,15 @@ fun PlayerOptionsBottomSheet(
                             sourceProvider = "Deezer Hi-Fi (Lossless FLAC • Direct CDN)"
                             streamProtocol = "HTTPS Direct Stream (Deezer CDN / Blowfish CBC)"
                         }
-                        activeUri.contains("hf.space", ignoreCase = true) ||
-                        activeUri.contains("kouzu.in", ignoreCase = true) -> {
-                            sourceProvider = "MLS Lossless (HuggingFace FLAC • High Fidelity)"
-                            streamProtocol = "HTTPS Progressive Stream (HuggingFace CDN)"
+                        playbackProvider.contains("Muzo Data", ignoreCase = true) ||
+                        com.codetrio.spatialflow.data.muzo.MuzoAccountManager.isMuzoDataCdnUrl(activeUri) -> {
+                            sourceProvider = "Muzo Data (24-bit Studio Master FLAC • Edge CDN)"
+                            streamProtocol = "HTTPS Progressive Stream (Muzo Cloudflare Edge)"
+                        }
+                        activeUri.contains("muzo", ignoreCase = true) ||
+                        com.codetrio.spatialflow.data.muzo.MuzoAccountManager.isMuzoMediaUrl(activeUri) -> {
+                            sourceProvider = "Muzo Lossless (Studio FLAC • High Fidelity)"
+                            streamProtocol = "HTTPS Progressive Stream (Muzo Cloudflare CDN)"
                         }
                         activeUri.contains("saavncdn.com", ignoreCase = true) ||
                         activeUri.contains("jiosaavn", ignoreCase = true) -> {
@@ -581,10 +607,15 @@ fun PlayerOptionsBottomSheet(
                         onOpenEqualizer = onOpenEqualizer,
                         onSaveClick = onSaveClick,
                         onSleepTimerClick = onSleepTimerClick,
+                        onCastClick = onCastClick,
                         onTrackInfoClick = { currentSheetScreen = PlayerOptionsSheetScreen.TRACK_INFO },
                         onArtistClick = onArtistClick,
                         onAlbumClick = onAlbumClick,
-                        onShowArtistPicker = { showArtistPickerSheet = true }
+                        onShowArtistPicker = { showArtistPickerSheet = true },
+                        isVideoModeEnabled = isVideoModeEnabled,
+                        onVideoModeChanged = { enabled -> viewModel?.setVideoModeEnabled(enabled) },
+                        playbackFormat = playbackFormat,
+                        onUpgradeQuality = { viewModel?.upgradeQualityNow() }
                     )
                 }
 
@@ -629,7 +660,7 @@ fun PlayerOptionsBottomSheet(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { showArtistPickerSheet = false }) {
+                    TextButton(onClick = { showArtistPickerSheet = false }, shapes = ExpressiveButtonTokens.shapes()) {
                         Text("Cancel")
                     }
                 }
@@ -654,10 +685,15 @@ private fun MainOptionsView(
     onOpenEqualizer: () -> Unit,
     onSaveClick: () -> Unit,
     onSleepTimerClick: () -> Unit,
+    onCastClick: () -> Unit = {},
     onTrackInfoClick: () -> Unit,
     onArtistClick: (artistId: String?, artistName: String) -> Unit,
     onAlbumClick: () -> Unit,
-    onShowArtistPicker: () -> Unit
+    onShowArtistPicker: () -> Unit,
+    isVideoModeEnabled: Boolean = false,
+    onVideoModeChanged: ((Boolean) -> Unit)? = null,
+    playbackFormat: String = "",
+    onUpgradeQuality: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -665,26 +701,27 @@ private fun MainOptionsView(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Group Card 1: Track Info + Volume Bar
+        // 1. Compact Expressive Hero Card: Track Header + Inline Info Action + Volume
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                 if (currentSong != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Concentric Corner: Outer (22.dp) - Padding (16.dp) = 6.dp
-                        val thumbCorner = 22.dp.concentricInner(16.dp)
+                        val thumbCorner = 24.dp.concentricInner(14.dp)
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(44.dp)
                                 .clip(RoundedCornerShape(thumbCorner))
                         ) {
                             SpatialImage(
@@ -699,12 +736,6 @@ private fun MainOptionsView(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Now Playing",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
                                 text = currentSong.title,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
@@ -718,45 +749,30 @@ private fun MainOptionsView(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-
-                            // Expressive Real Provider Worked Pill Badge
-                            if (audioSpecs.sourceProvider.isNotBlank()) {
-                                val isLossless = !audioSpecs.sourceProvider.contains("YouTube", ignoreCase = true)
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (isLossless) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                                           else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    modifier = Modifier.padding(top = 5.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (isLossless) Color(0xFF00E676)
-                                                    else MaterialTheme.colorScheme.primary
-                                                )
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "Worked: ${audioSpecs.sourceProvider.substringBefore("(").trim()}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isLossless) MaterialTheme.colorScheme.onPrimaryContainer
-                                                   else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onTrackInfoClick()
                                 }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Info,
+                                    contentDescription = "Track Info",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                 }
 
                 val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
@@ -767,33 +783,14 @@ private fun MainOptionsView(
                 val volPercent = ((currentVol.toFloat() / maxVol.coerceAtLeast(1)) * 100).toInt()
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Volume",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "$volPercent%",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(
                         imageVector = if (currentVol == 0) Icons.AutoMirrored.Rounded.VolumeMute else Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = "Volume Icon",
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Slider(
@@ -803,254 +800,485 @@ private fun MainOptionsView(
                             audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, currentVol, 0)
                         },
                         valueRange = 0f..maxVol.toFloat(),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp),
                         colors = SliderDefaults.colors(
                             thumbColor = MaterialTheme.colorScheme.primary,
                             activeTrackColor = MaterialTheme.colorScheme.primary,
                             inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                         )
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "$volPercent%",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }
 
-        // Group Card 2: Quick Action Grid
-        Surface(
+        // 2. Expressive Connected Quick Actions Bar (EQ, Add Playlist, Sleep Timer)
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer
+            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
         ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OptionGridTile(
-                        icon = Icons.Rounded.Equalizer,
-                        title = "Audio EQ",
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        onClick = {
-                            onDismissRequest()
-                            onOpenEqualizer()
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    OptionGridTile(
-                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                        title = "Add Playlist",
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        onClick = {
-                            onDismissRequest()
-                            onSaveClick()
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    OptionGridTile(
-                        icon = Icons.Rounded.Timer,
-                        title = "Sleep Timer",
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        onClick = {
-                            onDismissRequest()
-                            onSleepTimerClick()
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    OptionGridTile(
-                        icon = Icons.Rounded.Info,
-                        title = "Track Info",
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        onClick = onTrackInfoClick,
-                        modifier = Modifier.weight(1f)
-                    )
+            val quickActions = listOf(
+                Triple(Icons.Rounded.Equalizer, "Audio EQ") {
+                    onDismissRequest()
+                    onOpenEqualizer()
+                },
+                Triple(Icons.AutoMirrored.Rounded.PlaylistAdd, "Playlist") {
+                    onDismissRequest()
+                    onSaveClick()
+                },
+                Triple(Icons.Rounded.Timer, "Sleep") {
+                    onDismissRequest()
+                    onSleepTimerClick()
                 }
-            }
-        }
-
-        // Group Card 3: Navigation Group
-        val hasAlbum = remember(currentSong) {
-            currentSong != null && currentSong.albumId > 0
-        }
-        val hasArtists = remember(parsedArtists) {
-            parsedArtists.isNotEmpty()
-        }
-
-        if (hasArtists || hasAlbum) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer
-            ) {
-                Column {
-                    if (hasArtists) {
-                        ListItem(
-                            headlineContent = {
-                                Text("View Artist", fontWeight = FontWeight.SemiBold)
-                            },
-                            leadingContent = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Person,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            modifier = Modifier
-                                .clip(if (hasAlbum) RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp) else RoundedCornerShape(22.dp))
-                                .clickable {
-                                    if (parsedArtists.size > 1) {
-                                        onShowArtistPicker()
-                                    } else {
-                                        onDismissRequest()
-                                        if (currentSong != null) {
-                                            onArtistClick(currentSong.artistId, currentSong.artist)
-                                        }
-                                    }
-                                }
-                        )
-                    }
-
-                    if (hasArtists && hasAlbum) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                    }
-
-                    if (hasAlbum) {
-                        ListItem(
-                            headlineContent = {
-                                Text("View Album", fontWeight = FontWeight.SemiBold)
-                            },
-                            leadingContent = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Album,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            modifier = Modifier
-                                .clip(if (hasArtists) RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp) else RoundedCornerShape(22.dp))
-                                .clickable {
-                                    onDismissRequest()
-                                    onAlbumClick()
-                                }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Group Card 4: Player Theme & Gesture Controls
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Palette,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Player Theme",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    val themes = listOf("fluid" to "Fluid", "static" to "Static")
-                    themes.forEachIndexed { index, (key, label) ->
-                        val checked = playerTheme == key
-                        val interactionSource = remember { MutableInteractionSource() }
-                        val isPressed by interactionSource.collectIsPressedAsState()
-
-                        ToggleButton(
-                            checked = checked || isPressed,
-                            onCheckedChange = {
-                                if (!checked) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onPlayerThemeChange(key)
-                                }
-                            },
-                            interactionSource = interactionSource,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp),
-                            shapes = when (index) {
-                                0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                                themes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                            },
-                            colors = ToggleButtonDefaults.toggleButtonColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                if (checked) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                }
-                                Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                Spacer(modifier = Modifier.height(10.dp))
-
-                val atmosDiagnostics by com.codetrio.spatialflow.audio.dolby.DolbyAtmosManager.liveDiagnostics.collectAsStateWithLifecycle()
-                val isAtmosUserEnabled by com.codetrio.spatialflow.audio.dolby.DolbyAtmosManager.isAtmosEnabledByUser.collectAsStateWithLifecycle()
-                val isRouteSupported = atmosDiagnostics.capability == com.codetrio.spatialflow.audio.dolby.DolbyAtmosCapability.FULLY_SUPPORTED ||
-                        atmosDiagnostics.canCurrentRouteSpatialize ||
-                        atmosDiagnostics.capability == com.codetrio.spatialflow.audio.dolby.DolbyAtmosCapability.SPATIALIZER_SUPPORTED ||
-                        atmosDiagnostics.capability == com.codetrio.spatialflow.audio.dolby.DolbyAtmosCapability.DECODER_SUPPORTED
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            )
+            quickActions.forEachIndexed { index, (icon, label, action) ->
+                ToggleButton(
+                    checked = false,
+                    onCheckedChange = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        action()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shapes = when (index) {
+                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                        quickActions.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                    },
+                    colors = ToggleButtonDefaults.toggleButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    )
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
+                        horizontalArrangement = Arrangement.Center
                     ) {
                         Icon(
-                            painter = painterResource(id = R.drawable.ic_dolby),
-                            contentDescription = "Dolby Atmos",
-                            tint = if (isRouteSupported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.size(20.dp)
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text("Dolby Atmos", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Material 3 Expressive Segmented Connected List #1: Playback, Source & Navigation
+        val castState by com.codetrio.spatialflow.service.cast.CastManager.liveState.collectAsStateWithLifecycle()
+        val isCastConnected = castState.isConnected
+        val isCastConnecting = castState.isConnecting
+
+        val isLosslessPlayback = remember(playbackFormat) {
+            com.codetrio.spatialflow.service.quality.QualityUpgradeManager.isLosslessFormat(playbackFormat)
+        }
+        val isUpgradingQualityState by com.codetrio.spatialflow.service.quality.QualityUpgradeUiState.isUpgrading.collectAsStateWithLifecycle()
+        val isUpgradedSuccessState by com.codetrio.spatialflow.service.quality.QualityUpgradeUiState.isUpgraded.collectAsStateWithLifecycle()
+        val upgradeAttemptCount by com.codetrio.spatialflow.service.quality.QualityUpgradeUiState.attemptCount.collectAsStateWithLifecycle()
+        val upgradeStatusMsg by com.codetrio.spatialflow.service.quality.QualityUpgradeUiState.currentStatusMessage.collectAsStateWithLifecycle()
+        val lastResolvedProvider by com.codetrio.spatialflow.service.quality.QualityUpgradeUiState.lastResolvedProvider.collectAsStateWithLifecycle()
+
+        val hasVideoOption = currentSong?.hasRealVideo == true && onVideoModeChanged != null
+        val hasAlbum = remember(currentSong) { currentSong != null && currentSong.albumId > 0 }
+        val hasArtists = remember(parsedArtists) { parsedArtists.isNotEmpty() }
+
+        val playbackItems = buildList<@Composable () -> Unit> {
+            add {
+                ListItem(
+                    headlineContent = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (isCastConnected) {
+                                    castState.connectedDeviceName ?: "Google Cast"
+                                } else {
+                                    "Google Cast"
+                                },
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            when {
+                                isCastConnected -> BetaPill(
+                                    text = "CASTING",
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                isCastConnecting -> BetaPill(
+                                    text = "CONNECTING",
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                castState.routes.isNotEmpty() -> BetaPill(
+                                    text = "${castState.routes.size} READY",
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    },
+                    supportingContent = {
+                        Text(
+                            text = when {
+                                isCastConnected -> "Streaming remotely • Tap for volume & devices"
+                                isCastConnecting -> "Connecting to Cast receiver..."
+                                !castState.isCastFrameworkAvailable -> "Unavailable on this system"
+                                else -> "Cast audio to Chromecast, Nest, or TV"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = if (isCastConnected) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
+                            contentDescription = null,
+                            tint = if (isCastConnected || isCastConnecting) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    },
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onDismissRequest()
+                            onCastClick()
+                        }
+                )
+            }
+
+            add {
+                ListItem(
+                    headlineContent = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    isUpgradedSuccessState -> "Upgraded"
+                                    isUpgradingQualityState -> "Upgrading Quality"
+                                    isLosslessPlayback -> "Lossless Quality"
+                                    else -> "Upgrade Quality"
+                                },
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            when {
+                                isUpgradingQualityState -> BetaPill(
+                                    text = if (upgradeAttemptCount > 0) "TRY $upgradeAttemptCount" else "SEARCHING",
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                isUpgradedSuccessState -> BetaPill(
+                                    text = "UPGRADED",
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                isLosslessPlayback -> BetaPill(
+                                    text = "LOSSLESS",
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                upgradeAttemptCount > 0 -> BetaPill(
+                                    text = "TRIED $upgradeAttemptCount",
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    },
+                    supportingContent = {
+                        Text(
+                            text = when {
+                                isUpgradedSuccessState -> {
+                                    val provider = lastResolvedProvider ?: "Lossless Pool"
+                                    "Hot-swapped to $playbackFormat via $provider"
+                                }
+                                isUpgradingQualityState -> upgradeStatusMsg.ifBlank { "Searching lossless sources..." }
+                                isLosslessPlayback -> "Playing verified Lossless ($playbackFormat)"
+                                upgradeStatusMsg.isNotBlank() -> "$upgradeStatusMsg • Tap to retry"
+                                else -> "Hot-swap to Lossless FLAC / Hi-Res stream"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = if (isUpgradedSuccessState) Icons.Rounded.Upgrade else Icons.Rounded.HighQuality,
+                            contentDescription = null,
+                            tint = if (isLosslessPlayback || isUpgradingQualityState || isUpgradedSuccessState) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    },
+                    trailingContent = {
+                        if (!isLosslessPlayback && !isUpgradingQualityState && !isUpgradedSuccessState) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !isLosslessPlayback && !isUpgradingQualityState && !isUpgradedSuccessState) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onUpgradeQuality()
+                            onDismissRequest()
+                        }
+                )
+            }
+
+            if (hasVideoOption) {
+                add {
+                    ListItem(
+                        headlineContent = {
+                            Text("Video Mode", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                        },
+                        supportingContent = {
+                            Text(
+                                text = if (isVideoModeEnabled) "Official music video active" else "Switch to official video stream",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        leadingContent = {
+                            Icon(
+                                imageVector = if (isVideoModeEnabled) Icons.Rounded.Videocam else Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = isVideoModeEnabled,
+                                onCheckedChange = { enabled ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onVideoModeChanged?.invoke(enabled)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                    checkedTrackColor = MaterialTheme.colorScheme.primary
+                                )
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onVideoModeChanged?.invoke(!isVideoModeEnabled)
+                            }
+                    )
+                }
+            }
+
+            if (hasArtists) {
+                add {
+                    ListItem(
+                        headlineContent = { Text("View Artist", fontWeight = FontWeight.SemiBold) },
+                        leadingContent = {
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        trailingContent = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (parsedArtists.size > 1) {
+                                    onShowArtistPicker()
+                                } else {
+                                    onDismissRequest()
+                                    if (currentSong != null) {
+                                        onArtistClick(currentSong.artistId, currentSong.artist)
+                                    }
+                                }
+                            }
+                    )
+                }
+            }
+
+            if (hasAlbum) {
+                add {
+                    ListItem(
+                        headlineContent = { Text("View Album", fontWeight = FontWeight.SemiBold) },
+                        leadingContent = {
+                            Icon(
+                                imageVector = Icons.Rounded.Album,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        trailingContent = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onDismissRequest()
+                                onAlbumClick()
+                            }
+                    )
+                }
+            }
+        }
+
+        SettingsGroupCard(
+            items = playbackItems,
+            containerColors = playbackItems.indices.map { index ->
+                if (index == 0 && isCastConnected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLow
+                }
+            }
+        )
+
+        // 4. Material 3 Expressive Segmented Connected List #2: Appearance, Spatial & Gestures
+        val atmosDiagnostics by com.codetrio.spatialflow.audio.dolby.DolbyAtmosManager.liveDiagnostics.collectAsStateWithLifecycle()
+        val isAtmosUserEnabled by com.codetrio.spatialflow.audio.dolby.DolbyAtmosManager.isAtmosEnabledByUser.collectAsStateWithLifecycle()
+        val isRouteSupported = atmosDiagnostics.capability == com.codetrio.spatialflow.audio.dolby.DolbyAtmosCapability.FULLY_SUPPORTED ||
+                atmosDiagnostics.canCurrentRouteSpatialize ||
+                atmosDiagnostics.capability == com.codetrio.spatialflow.audio.dolby.DolbyAtmosCapability.SPATIALIZER_SUPPORTED ||
+                atmosDiagnostics.capability == com.codetrio.spatialflow.audio.dolby.DolbyAtmosCapability.DECODER_SUPPORTED
+
+        SettingsGroupCard(
+            items = listOf(
+                {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Palette,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "Player Theme",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            val themes = listOf("fluid" to "Fluid", "static" to "Static")
+                            themes.forEachIndexed { index, (key, label) ->
+                                val checked = playerTheme == key
+                                val interactionSource = remember { MutableInteractionSource() }
+                                val isPressed by interactionSource.collectIsPressedAsState()
+
+                                ToggleButton(
+                                    checked = checked || isPressed,
+                                    onCheckedChange = {
+                                        if (!checked) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onPlayerThemeChange(key)
+                                        }
+                                    },
+                                    interactionSource = interactionSource,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp),
+                                    shapes = when (index) {
+                                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                        themes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                                    },
+                                    colors = ToggleButtonDefaults.toggleButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                        checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        if (checked) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                        }
+                                        Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    ListItem(
+                        headlineContent = {
+                            Text("Dolby Atmos", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyLarge)
+                        },
+                        supportingContent = {
                             Text(
                                 text = if (isRouteSupported) {
                                     if (isAtmosUserEnabled) "Active for spatial & multichannel streams" else "Disabled"
@@ -1060,59 +1288,71 @@ private fun MainOptionsView(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        }
-                    }
-                    Switch(
-                        checked = isAtmosUserEnabled && isRouteSupported,
-                        enabled = isRouteSupported,
-                        onCheckedChange = { enabled ->
-                            com.codetrio.spatialflow.audio.dolby.DolbyAtmosManager.setAtmosEnabled(enabled)
                         },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                            checkedTrackColor = MaterialTheme.colorScheme.primary
-                        )
+                        leadingContent = {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_dolby),
+                                contentDescription = null,
+                                tint = if (isRouteSupported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = isAtmosUserEnabled && isRouteSupported,
+                                enabled = isRouteSupported,
+                                onCheckedChange = { enabled ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    com.codetrio.spatialflow.audio.dolby.DolbyAtmosManager.setAtmosEnabled(enabled)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                    checkedTrackColor = MaterialTheme.colorScheme.primary
+                                )
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                },
+                {
+                    ListItem(
+                        headlineContent = {
+                            Text("Artwork Swipe Gestures", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyLarge)
+                        },
+                        supportingContent = {
+                            Text(
+                                text = "Swipe artwork horizontally to change tracks",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        leadingContent = {
+                            Icon(
+                                imageVector = Icons.Rounded.Swipe,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = isSwipeToSkipEnabled,
+                                onCheckedChange = { enabled ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSwipeToSkipChange(enabled)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                    checkedTrackColor = MaterialTheme.colorScheme.primary
+                                )
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                     )
                 }
+            )
+        )
 
-                Spacer(modifier = Modifier.height(10.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Swipe,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text("Artwork Swipe Gestures", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                            Text("Swipe artwork horizontally to change tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    Switch(
-                        checked = isSwipeToSkipEnabled,
-                        onCheckedChange = onSwipeToSkipChange,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                            checkedTrackColor = MaterialTheme.colorScheme.primary
-                        )
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(4.dp))
     }
 }
 
@@ -1135,16 +1375,17 @@ private fun TrackInfoView(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Top Header Bar
+        // Compact Top Header Bar with inline Copy & Share actions
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBackClick) {
+            IconButton(onClick = onBackClick, shapes = ExpressiveButtonTokens.iconShapes()) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Back to Options",
@@ -1154,273 +1395,109 @@ private fun TrackInfoView(
             Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = "Track Info & Specs",
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f)
             )
+            if (currentSong != null) {
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        copyToClipboard(context, "${currentSong.title} - ${currentSong.artist} (${audioSpecs.codec} • ${audioSpecs.bitrate ?: ""})")
+                    },
+                    shapes = ExpressiveButtonTokens.iconShapes()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy Info",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        shareMediaInfo(context, "${currentSong.title} by ${currentSong.artist}\nCodec: ${audioSpecs.codec} • ${audioSpecs.bitrate ?: "Lossless"}\nSample Rate: ${audioSpecs.sampleRate ?: "44.1 kHz"}")
+                    },
+                    shapes = ExpressiveButtonTokens.iconShapes()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = "Share Info",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
 
         if (currentSong != null) {
-            // Hero Artwork Card
+            // Compact Expressive Hero Strip
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    val heroCorner = 24.dp.concentricInner(14.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(heroCorner))
                     ) {
-                        // Concentric Corner: Outer (22.dp) - Padding (16.dp) = 6.dp
-                        val heroCorner = 22.dp.concentricInner(16.dp)
-                        Box(
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(RoundedCornerShape(heroCorner))
+                        SpatialImage(
+                            model = currentSong.getAlbumArtUri() ?: currentSong.thumbnailUrl,
+                            contentDescription = currentSong.title,
+                            size = ImageSemanticSize.ThumbnailMedium,
+                            shape = RoundedCornerShape(heroCorner),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = currentSong.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = currentSong.artist,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            SpatialImage(
-                                model = currentSong.getAlbumArtUri() ?: currentSong.thumbnailUrl,
-                                contentDescription = currentSong.title,
-                                size = ImageSemanticSize.ThumbnailMedium,
-                                shape = RoundedCornerShape(heroCorner),
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxWidth()
+                            val summarySpec = listOfNotNull(
+                                audioSpecs.codec,
+                                audioSpecs.sampleRate?.substringBefore("(")?.trim(),
+                                audioSpecs.bitrate?.substringBefore("(")?.trim()
+                            ).joinToString(" • ")
+                            BetaPill(
+                                text = summarySpec,
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                             )
-                        }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = currentSong.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = currentSong.artist,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (dacLiveState.hardware.isUsbDac) {
+                                BetaPill(
+                                    text = if (dacLiveState.pipeline.isBitPerfectVerified) "BIT-PERFECT" else "USB DAC",
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // Copy & Share Action Buttons Row
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        FilledTonalButton(
-                            onClick = {
-                                copyToClipboard(context, "${currentSong.title} - ${currentSong.artist} (${audioSpecs.codec} • ${audioSpecs.bitrate ?: ""})")
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Copy Info")
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                shareMediaInfo(context, "${currentSong.title} by ${currentSong.artist}\nCodec: ${audioSpecs.codec} • ${audioSpecs.bitrate ?: "Lossless"}\nSample Rate: ${audioSpecs.sampleRate ?: "44.1 kHz"}")
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Share,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Share")
-                        }
-                    }
-                }
-            }
-
-            // Centered Audio Specs Chips Row
-            FlowRow(
-                horizontalArrangement = Arrangement.Center,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (audioSpecs.sourceProvider.isNotBlank()) {
-                    val isLossless = !audioSpecs.sourceProvider.contains("YouTube", ignoreCase = true)
-                    AssistChip(
-                        onClick = { copyToClipboard(context, audioSpecs.sourceProvider) },
-                        label = {
-                            Text(
-                                text = "Worked: ${audioSpecs.sourceProvider.substringBefore("•").substringBefore("(").trim()}",
-                                fontWeight = FontWeight.Bold
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.CloudDone,
-                                contentDescription = null,
-                                tint = if (isLossless) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        colors = AssistChipDefaults.assistChipColors(
-                            containerColor = if (isLossless) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                            labelColor = if (isLossless) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier.padding(horizontal = 3.dp)
-                    )
-                }
-
-                if (dacLiveState.hardware.isUsbDac) {
-                    AssistChip(
-                        onClick = { copyToClipboard(context, "${dacLiveState.hardware.deviceName} • ${dacLiveState.hardware.mixerModeSummary}") },
-                        label = {
-                            Text(
-                                if (dacLiveState.pipeline.isBitPerfectVerified) "BIT-PERFECT • ${dacLiveState.hardware.activeSampleRate ?: "DIRECT"}"
-                                else "USB DAC • ${dacLiveState.hardware.activeSampleRate ?: "DIRECT"}",
-                                fontWeight = FontWeight.Bold
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Usb,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        colors = AssistChipDefaults.assistChipColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            labelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ),
-                        modifier = Modifier.padding(horizontal = 3.dp)
-                    )
-                }
-
-                AssistChip(
-                    onClick = { copyToClipboard(context, audioSpecs.codec) },
-                    label = { Text(audioSpecs.codec, fontWeight = FontWeight.SemiBold) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.AudioFile,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    colors = AssistChipDefaults.assistChipColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        labelColor = MaterialTheme.colorScheme.onSurface
-                    ),
-                    modifier = Modifier.padding(horizontal = 3.dp)
-                )
-
-                AssistChip(
-                    onClick = { copyToClipboard(context, audioSpecs.qualityTier) },
-                    label = { Text(audioSpecs.qualityTier.substringBefore("(").trim(), fontWeight = FontWeight.SemiBold) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Star,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    colors = AssistChipDefaults.assistChipColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        labelColor = MaterialTheme.colorScheme.onSurface
-                    ),
-                    modifier = Modifier.padding(horizontal = 3.dp)
-                )
-
-                if (audioSpecs.bitrate != null) {
-                    AssistChip(
-                        onClick = { copyToClipboard(context, audioSpecs.bitrate) },
-                        label = { Text(audioSpecs.bitrate.substringBefore("(").trim(), fontWeight = FontWeight.SemiBold) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Waves,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        colors = AssistChipDefaults.assistChipColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            labelColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier.padding(horizontal = 3.dp)
-                    )
-                }
-
-                if (audioSpecs.sampleRate != null) {
-                    AssistChip(
-                        onClick = { copyToClipboard(context, audioSpecs.sampleRate) },
-                        label = { Text(audioSpecs.sampleRate.substringBefore("(").trim(), fontWeight = FontWeight.SemiBold) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        colors = AssistChipDefaults.assistChipColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            labelColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier.padding(horizontal = 3.dp)
-                    )
-                }
-
-                if (audioSpecs.bitDepth != null) {
-                    AssistChip(
-                        onClick = { copyToClipboard(context, audioSpecs.bitDepth) },
-                        label = { Text(audioSpecs.bitDepth.substringBefore("(").trim(), fontWeight = FontWeight.SemiBold) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Straighten,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        colors = AssistChipDefaults.assistChipColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            labelColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier.padding(horizontal = 3.dp)
-                    )
-                }
-
-                if (audioSpecs.loudnessLufs != null) {
-                    AssistChip(
-                        onClick = { copyToClipboard(context, audioSpecs.loudnessLufs) },
-                        label = { Text(audioSpecs.loudnessLufs.substringBefore("(").trim(), fontWeight = FontWeight.SemiBold) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        colors = AssistChipDefaults.assistChipColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            labelColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier.padding(horizontal = 3.dp)
-                    )
                 }
             }
 
@@ -1477,13 +1554,12 @@ private fun TrackInfoView(
                 }
             }
 
-            // Tab Content
+            // Tab Content (Compact Segmented Connected Lists)
             if (selectedTab == 0) {
-                // Overview Tab
-                SegmentedGroup(title = "General Metadata", horizontalPadding = 0.dp) {
+                SegmentedGroup(title = "Track Details", horizontalPadding = 0.dp) {
                     item {
                         SpecSegmentedRow(
-                            label = "Song Title",
+                            label = "Title",
                             value = currentSong.title,
                             icon = Icons.Rounded.MusicNote,
                             onCopy = { copyToClipboard(context, currentSong.title) }
@@ -1491,7 +1567,7 @@ private fun TrackInfoView(
                     }
                     item {
                         SpecSegmentedRow(
-                            label = "Song Artist",
+                            label = "Artist",
                             value = currentSong.artist,
                             icon = Icons.Rounded.Person,
                             onCopy = { copyToClipboard(context, currentSong.artist) }
@@ -1500,156 +1576,97 @@ private fun TrackInfoView(
                     item {
                         SpecSegmentedRow(
                             label = "Album",
-                            value = currentSong.albumName ?: "Single / Unknown Album",
+                            value = currentSong.albumName ?: "Single",
                             icon = Icons.Rounded.Album,
                             onCopy = { copyToClipboard(context, currentSong.albumName ?: "Single") }
                         )
                     }
                     item {
+                        val metaSuffix = listOfNotNull(audioSpecs.genre, audioSpecs.year)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" • ")
+                        val durationAndMeta = if (metaSuffix.isNotBlank()) {
+                            "${audioSpecs.durationFormatted ?: "0s"} • $metaSuffix"
+                        } else {
+                            audioSpecs.durationFormatted ?: "0s"
+                        }
                         SpecSegmentedRow(
                             label = "Duration",
-                            value = audioSpecs.durationFormatted ?: "0s",
+                            value = durationAndMeta,
                             icon = Icons.Rounded.Timer,
-                            onCopy = { copyToClipboard(context, audioSpecs.durationFormatted ?: "") }
-                        )
-                    }
-                    if (!audioSpecs.genre.isNullOrBlank()) {
-                        item {
-                            SpecSegmentedRow(
-                                label = "Genre",
-                                value = audioSpecs.genre,
-                                icon = Icons.Rounded.Info,
-                                onCopy = { copyToClipboard(context, audioSpecs.genre) }
-                            )
-                        }
-                    }
-                    if (!audioSpecs.year.isNullOrBlank()) {
-                        item {
-                            SpecSegmentedRow(
-                                label = "Release Date / Year",
-                                value = audioSpecs.year,
-                                icon = Icons.Rounded.Info,
-                                onCopy = { copyToClipboard(context, audioSpecs.year) }
-                            )
-                        }
-                    }
-                    item {
-                        SpecSegmentedRow(
-                            label = "Content Advisory",
-                            value = audioSpecs.contentRating,
-                            icon = Icons.Rounded.Explicit,
-                            onCopy = { copyToClipboard(context, audioSpecs.contentRating) }
+                            onCopy = { copyToClipboard(context, durationAndMeta) }
                         )
                     }
                     item {
                         val pathOrUri = currentSong.path?.takeIf { it.isNotBlank() } ?: currentSong.contentUri.toString()
+                        val isRemoteStream = pathOrUri.startsWith("http://", ignoreCase = true) ||
+                            pathOrUri.startsWith("https://", ignoreCase = true) ||
+                            pathOrUri.startsWith("tidal-dash://", ignoreCase = true) ||
+                            pathOrUri.startsWith("deezer://", ignoreCase = true)
+
+                        val displayValue = if (isRemoteStream) {
+                            "Stream • ${audioSpecs.sourceProvider.substringBefore("•").substringBefore("(").trim()}"
+                        } else {
+                            pathOrUri
+                        }
+
                         SpecSegmentedRow(
-                            label = if (!currentSong.path.isNullOrBlank()) "Storage Path" else "Track URI",
-                            value = pathOrUri,
-                            icon = Icons.Rounded.Storage,
-                            onCopy = { copyToClipboard(context, pathOrUri) }
-                        )
-                    }
-                    item {
-                        val idVal = audioSpecs.trackIdentifier ?: currentSong.id.toString()
-                        SpecSegmentedRow(
-                            label = "Track Identifier",
-                            value = idVal,
-                            icon = Icons.Rounded.Tag,
-                            onCopy = { copyToClipboard(context, idVal) }
+                            label = if (!currentSong.path.isNullOrBlank()) "Path" else "Source",
+                            value = displayValue,
+                            icon = if (isRemoteStream) Icons.Rounded.CloudDone else Icons.Rounded.Storage,
+                            onCopy = {
+                                copyToClipboard(context, if (isRemoteStream) audioSpecs.sourceProvider else pathOrUri)
+                            }
                         )
                     }
                 }
             } else {
-                // Audio Specs Tab - 4 Expressive Segmented Groups
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    // Group 1: Codec
-                    SegmentedGroup(title = "Codec", horizontalPadding = 0.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SegmentedGroup(title = "Format & Signal", horizontalPadding = 0.dp) {
                         item {
+                            val tierShort = audioSpecs.qualityTier.substringBefore("(").trim()
                             SpecSegmentedRow(
                                 label = "Codec",
-                                value = audioSpecs.codec,
+                                value = "${audioSpecs.codec} • $tierShort",
                                 icon = Icons.Rounded.AudioFile,
-                                onCopy = { copyToClipboard(context, audioSpecs.codec) }
+                                onCopy = { copyToClipboard(context, "${audioSpecs.codec} • $tierShort") }
                             )
                         }
-                        if (audioSpecs.codecDetail.isNotBlank()) {
+                        item {
+                            val signalLine = "${audioSpecs.bitDepth ?: "16-bit"} • ${audioSpecs.sampleRate ?: "44.1 kHz"} • ${audioSpecs.bitrate ?: "320 kbps"}"
+                            SpecSegmentedRow(
+                                label = "Signal",
+                                value = signalLine,
+                                icon = Icons.Rounded.GraphicEq,
+                                onCopy = { copyToClipboard(context, signalLine) }
+                            )
+                        }
+                        item {
+                            val chShort = audioSpecs.channels.substringBefore("(").trim()
+                            val lufs = audioSpecs.loudnessLufs ?: "-14.0 LUFS"
+                            SpecSegmentedRow(
+                                label = "Output & Loudness",
+                                value = "$chShort • $lufs",
+                                icon = Icons.Rounded.Headphones,
+                                onCopy = { copyToClipboard(context, "$chShort • $lufs") }
+                            )
+                        }
+                        if (!audioSpecs.fileSize.isNullOrBlank()) {
                             item {
                                 SpecSegmentedRow(
-                                    label = "Detail",
-                                    value = audioSpecs.codecDetail,
-                                    icon = Icons.Rounded.Info,
-                                    onCopy = { copyToClipboard(context, audioSpecs.codecDetail) }
+                                    label = "Size",
+                                    value = audioSpecs.fileSize,
+                                    icon = Icons.Rounded.Storage,
+                                    onCopy = { copyToClipboard(context, audioSpecs.fileSize) }
                                 )
                             }
                         }
-                        item {
-                            SpecSegmentedRow(
-                                label = "Profile",
-                                value = audioSpecs.encodingType,
-                                icon = Icons.Rounded.Bolt,
-                                onCopy = { copyToClipboard(context, audioSpecs.encodingType) }
-                            )
-                        }
-                        item {
-                            SpecSegmentedRow(
-                                label = "Container",
-                                value = audioSpecs.container,
-                                icon = Icons.Rounded.Storage,
-                                onCopy = { copyToClipboard(context, audioSpecs.container) }
-                            )
-                        }
-                        item {
-                            SpecSegmentedRow(
-                                label = "Quality",
-                                value = audioSpecs.qualityTier,
-                                icon = Icons.Rounded.Star,
-                                onCopy = { copyToClipboard(context, audioSpecs.qualityTier) }
-                            )
-                        }
                     }
 
-                    // Group 2: Signal
-                    SegmentedGroup(title = "Signal", horizontalPadding = 0.dp) {
+                    SegmentedGroup(title = "Source & Hardware", horizontalPadding = 0.dp) {
                         item {
                             SpecSegmentedRow(
-                                label = "Bit Depth",
-                                value = audioSpecs.bitDepth ?: "16-bit",
-                                icon = Icons.Rounded.Straighten,
-                                onCopy = { copyToClipboard(context, audioSpecs.bitDepth ?: "16-bit") }
-                            )
-                        }
-                        item {
-                            SpecSegmentedRow(
-                                label = "Sample Rate",
-                                value = audioSpecs.sampleRate ?: "44.1 kHz",
-                                icon = Icons.Rounded.GraphicEq,
-                                onCopy = { copyToClipboard(context, audioSpecs.sampleRate ?: "44.1 kHz") }
-                            )
-                        }
-                        item {
-                            SpecSegmentedRow(
-                                label = "Bitrate",
-                                value = audioSpecs.bitrate ?: "320 kbps",
-                                icon = Icons.Rounded.Waves,
-                                onCopy = { copyToClipboard(context, audioSpecs.bitrate ?: "320 kbps") }
-                            )
-                        }
-                        item {
-                            SpecSegmentedRow(
-                                label = "Channels",
-                                value = audioSpecs.channels,
-                                icon = Icons.Rounded.Headphones,
-                                onCopy = { copyToClipboard(context, audioSpecs.channels) }
-                            )
-                        }
-                    }
-
-                    // Group 3: Source & Active Stream
-                    SegmentedGroup(title = "Source & Active Stream", horizontalPadding = 0.dp) {
-                        item {
-                            SpecSegmentedRow(
-                                label = "Worked Provider",
+                                label = "Provider",
                                 value = audioSpecs.sourceProvider.ifBlank { "Resolving..." },
                                 icon = Icons.Rounded.CloudDone,
                                 highlight = true,
@@ -1658,186 +1675,35 @@ private fun TrackInfoView(
                         }
                         item {
                             SpecSegmentedRow(
-                                label = "Stream Delivery",
-                                value = when {
-                                    audioSpecs.sourceProvider.contains("Worker", ignoreCase = true) || audioSpecs.sourceProvider.contains("Source Pool", ignoreCase = true) -> "Cloudflare Worker Leased Community Account"
-                                    audioSpecs.sourceProvider.contains("Tidal Direct", ignoreCase = true) -> "Personal Authenticated Tidal Session"
-                                    audioSpecs.sourceProvider.contains("Qobuz", ignoreCase = true) -> "Qobuz Studio Direct Akamai CDN"
-                                    audioSpecs.sourceProvider.contains("Deezer", ignoreCase = true) -> "Deezer Hi-Fi CDN"
-                                    audioSpecs.sourceProvider.contains("MLS", ignoreCase = true) -> "MLS Lossless Cluster"
-                                    audioSpecs.sourceProvider.contains("Local", ignoreCase = true) -> "Local Storage Direct File"
-                                    audioSpecs.sourceProvider.contains("YouTube", ignoreCase = true) -> "YouTube Music Fallback Stream"
-                                    else -> "Direct HTTPS Stream"
-                                },
-                                icon = Icons.Rounded.Cloud,
-                                onCopy = { copyToClipboard(context, audioSpecs.sourceProvider) }
-                            )
-                        }
-                        item {
-                            SpecSegmentedRow(
-                                label = "Protocol",
+                                label = "Delivery",
                                 value = audioSpecs.streamProtocol ?: "HTTPS",
                                 icon = Icons.Rounded.Router,
                                 onCopy = { copyToClipboard(context, audioSpecs.streamProtocol ?: "HTTPS") }
                             )
                         }
-                        item {
-                            SpecSegmentedRow(
-                                label = "ID",
-                                value = audioSpecs.trackIdentifier ?: "—",
-                                icon = Icons.Rounded.Tag,
-                                onCopy = { copyToClipboard(context, audioSpecs.trackIdentifier ?: "") }
-                            )
-                        }
-                    }
-
-                    // Group 3b: Real Providers Pipeline
-                    val activeProvider = audioSpecs.sourceProvider
-                    val isTidalWorked = activeProvider.contains("Tidal", ignoreCase = true)
-                    val isQobuzWorked = activeProvider.contains("Qobuz", ignoreCase = true)
-                    val isDeezerWorked = activeProvider.contains("Deezer", ignoreCase = true)
-                    val isMlsWorked = activeProvider.contains("MLS", ignoreCase = true)
-                    val isYtWorked = activeProvider.contains("YouTube", ignoreCase = true)
-                    val isLocalWorked = activeProvider.contains("Local", ignoreCase = true)
-
-                    SegmentedGroup(title = "Real Providers Pipeline", horizontalPadding = 0.dp) {
-                        item {
-                            SpecSegmentedRow(
-                                label = "Tidal (Hi-Fi FLAC)",
-                                value = when {
-                                    isTidalWorked && (activeProvider.contains("Worker", ignoreCase = true) || activeProvider.contains("Source Pool", ignoreCase = true)) -> "WORKED • Cloudflare Worker (Leased Account)"
-                                    isTidalWorked -> "WORKED • Direct Authenticated Session"
-                                    else -> "Standby • SourcePool & Direct API"
-                                },
-                                icon = if (isTidalWorked) Icons.Rounded.CheckCircle else Icons.Rounded.MusicNote,
-                                highlight = isTidalWorked,
-                                onCopy = { copyToClipboard(context, "Tidal: ${if (isTidalWorked) "WORKED" else "Standby"}") }
-                            )
-                        }
-                        item {
-                            SpecSegmentedRow(
-                                label = "Qobuz (Studio FLAC)",
-                                value = if (isQobuzWorked) "WORKED • SourcePool (Akamai Hi-Res)" else "Standby • SourcePool Fallback",
-                                icon = if (isQobuzWorked) Icons.Rounded.CheckCircle else Icons.Rounded.MusicNote,
-                                highlight = isQobuzWorked,
-                                onCopy = { copyToClipboard(context, "Qobuz: ${if (isQobuzWorked) "WORKED" else "Standby"}") }
-                            )
-                        }
-                        item {
-                            SpecSegmentedRow(
-                                label = "Deezer (Lossless FLAC)",
-                                value = if (isDeezerWorked) "WORKED • Direct Hi-Fi CDN" else "Standby • Lossless Resolver",
-                                icon = if (isDeezerWorked) Icons.Rounded.CheckCircle else Icons.Rounded.MusicNote,
-                                highlight = isDeezerWorked,
-                                onCopy = { copyToClipboard(context, "Deezer: ${if (isDeezerWorked) "WORKED" else "Standby"}") }
-                            )
-                        }
-                        item {
-                            SpecSegmentedRow(
-                                label = "MLS Kouzu (HuggingFace)",
-                                value = if (isMlsWorked) "WORKED • Lossless Audio Cluster" else "Standby • Secondary Mirror",
-                                icon = if (isMlsWorked) Icons.Rounded.CheckCircle else Icons.Rounded.MusicNote,
-                                highlight = isMlsWorked,
-                                onCopy = { copyToClipboard(context, "MLS: ${if (isMlsWorked) "WORKED" else "Standby"}") }
-                            )
-                        }
-                        item {
-                            SpecSegmentedRow(
-                                label = "YouTube Music (Standard)",
-                                value = when {
-                                    isYtWorked -> "WORKED • Ultimate Resilient Stream"
-                                    isLocalWorked -> "Standby • Offline Playback Active"
-                                    else -> "Standby • Ultimate Zero-Skip Fallback"
-                                },
-                                icon = if (isYtWorked) Icons.Rounded.CheckCircle else Icons.Rounded.MusicNote,
-                                highlight = isYtWorked,
-                                onCopy = { copyToClipboard(context, "YouTube Music: ${if (isYtWorked) "WORKED" else "Standby"}") }
-                            )
-                        }
-                    }
-
-                    // Group 4: Playback
-                    SegmentedGroup(title = "Playback", horizontalPadding = 0.dp) {
-                        item {
-                            SpecSegmentedRow(
-                                label = "Loudness",
-                                value = audioSpecs.loudnessLufs ?: "-14.0 LUFS",
-                                icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                                onCopy = { copyToClipboard(context, audioSpecs.loudnessLufs ?: "-14.0 LUFS") }
-                            )
-                        }
-                        item {
-                            SpecSegmentedRow(
-                                label = "Duration",
-                                value = audioSpecs.durationFormatted ?: "0s",
-                                icon = Icons.Rounded.Timer,
-                                onCopy = { copyToClipboard(context, audioSpecs.durationFormatted ?: "") }
-                            )
-                        }
-                        item {
-                            SpecSegmentedRow(
-                                label = "Size",
-                                value = audioSpecs.fileSize ?: "—",
-                                icon = Icons.Rounded.Storage,
-                                onCopy = { copyToClipboard(context, audioSpecs.fileSize ?: "") }
-                            )
-                        }
-                        item {
-                            SpecSegmentedRow(
-                                label = "Rating",
-                                value = audioSpecs.contentRating,
-                                icon = Icons.Rounded.Explicit,
-                                onCopy = { copyToClipboard(context, audioSpecs.contentRating) }
-                            )
-                        }
-                    }
-
-                    if (dacLiveState.hardware.isUsbDac) {
-                        // Group 5: Hardware DAC & Output Route
-                        SegmentedGroup(title = "Hardware DAC & Output Route", horizontalPadding = 0.dp) {
+                        if (dacLiveState.hardware.isUsbDac) {
+                            val isBitPerfectVerified = dacLiveState.pipeline.isBitPerfectVerified
                             item {
+                                val dacSummary = "${dacLiveState.hardware.deviceName} • ${dacLiveState.hardware.activeSampleRate ?: dacLiveState.hardware.mixerModeSummary}"
                                 SpecSegmentedRow(
-                                    label = "DAC Device",
-                                    value = dacLiveState.hardware.deviceName,
+                                    label = "USB DAC",
+                                    value = dacSummary,
                                     icon = Icons.Rounded.Usb,
-                                    onCopy = { copyToClipboard(context, dacLiveState.hardware.deviceName) }
+                                    highlight = true,
+                                    onCopy = { copyToClipboard(context, dacSummary) }
                                 )
                             }
                             item {
-                                SpecSegmentedRow(
-                                    label = "Signal Path",
-                                    value = dacLiveState.hardware.mixerModeSummary,
-                                    icon = Icons.Rounded.GraphicEq,
-                                    onCopy = { copyToClipboard(context, dacLiveState.hardware.mixerModeSummary) }
-                                )
-                            }
-                            if (dacLiveState.hardware.activeSampleRate != null) {
-                                item {
-                                    SpecSegmentedRow(
-                                        label = "Hardware Clock",
-                                        value = dacLiveState.hardware.activeSampleRate ?: "",
-                                        icon = Icons.Rounded.Bolt,
-                                        onCopy = { copyToClipboard(context, dacLiveState.hardware.activeSampleRate ?: "") }
-                                    )
+                                val pipelineText = if (isBitPerfectVerified) {
+                                    "Bit-Perfect (DSP Bypassed • 0 dBFS)"
+                                } else {
+                                    "Float PCM (${dacLiveState.pipeline.actualPcmEncoding})"
                                 }
-                            }
-                            if (dacLiveState.hardware.vendorId != null) {
-                                item {
-                                    SpecSegmentedRow(
-                                        label = "USB Hardware ID",
-                                        value = "${dacLiveState.hardware.vendorId}:${dacLiveState.hardware.productId ?: ""}",
-                                        icon = Icons.Rounded.Info,
-                                        onCopy = { copyToClipboard(context, "${dacLiveState.hardware.vendorId}:${dacLiveState.hardware.productId ?: ""}") }
-                                    )
-                                }
-                            }
-                            item {
-                                val isBitPerfectVerified = dacLiveState.hardware.isUsbDac && dacLiveState.pipeline.isBitPerfectVerified
                                 SpecSegmentedRow(
-                                    label = "Pipeline State",
-                                    value = if (isBitPerfectVerified) "Bit-Perfect (DSP Bypassed • 0 dBFS)" else "Float PCM (${dacLiveState.pipeline.actualPcmEncoding})",
+                                    label = "Pipeline",
+                                    value = pipelineText,
                                     icon = Icons.Rounded.Check,
-                                    onCopy = { copyToClipboard(context, if (isBitPerfectVerified) "Bit-Perfect" else "Float PCM") }
+                                    onCopy = { copyToClipboard(context, pipelineText) }
                                 )
                             }
                         }
@@ -1846,7 +1712,7 @@ private fun TrackInfoView(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(6.dp))
     }
 }
 
@@ -1884,7 +1750,7 @@ private fun SpecSegmentedRow(
             )
         },
         trailingContent = {
-            IconButton(onClick = onCopy, modifier = Modifier.size(32.dp)) {
+            IconButton(onClick = onCopy, modifier = Modifier.size(32.dp), shapes = ExpressiveButtonTokens.iconShapes()) {
                 Icon(
                     imageVector = Icons.Rounded.ContentCopy,
                     contentDescription = "Copy",
@@ -1901,7 +1767,7 @@ private fun SpecSegmentedRow(
 private fun copyToClipboard(context: Context, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     clipboard.setPrimaryClip(ClipData.newPlainText("SpatialFlow Track Info", text))
-    Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+    SnackbarController.showMessage("Copied to clipboard")
 }
 
 private fun shareMediaInfo(context: Context, text: String) {
@@ -1912,49 +1778,4 @@ private fun shareMediaInfo(context: Context, text: String) {
     context.startActivity(Intent.createChooser(intent, "Share Track"))
 }
 
-// Option Tile Helper Primitive
-@Composable
-private fun OptionGridTile(
-    icon: ImageVector,
-    title: String,
-    containerColor: Color,
-    contentColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    // Concentric Corner: Outer Card (22.dp) - Card Padding (12.dp) = 10.dp
-    val tileCorner = 22.dp.concentricInner(12.dp)
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-        modifier = modifier
-            .clip(RoundedCornerShape(tileCorner))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f))
-            .clickable(onClick = onClick)
-            .padding(vertical = 12.dp, horizontal = 4.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(46.dp)
-                .background(containerColor, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = title,
-                tint = contentColor,
-                modifier = Modifier.size(26.dp)
-            )
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}

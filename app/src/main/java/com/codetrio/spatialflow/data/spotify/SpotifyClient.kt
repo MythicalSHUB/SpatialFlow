@@ -10,6 +10,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
@@ -66,6 +67,9 @@ object SpotifyClient {
 
     private val gqlClient by lazy {
         HttpClient(OkHttp) {
+            engine {
+                preconfigured = com.codetrio.spatialflow.data.network.NetworkHub.apiClient
+            }
             install(ContentNegotiation) { json(json) }
             defaultRequest {
                 header("User-Agent", randomUserAgent())
@@ -826,6 +830,56 @@ object SpotifyClient {
         }
         null
     }.getOrNull()
+
+    /** Fetches up to the last 50 recently played tracks via the official Spotify Web API. */
+    suspend fun recentlyPlayed(limit: Int = 50): Result<List<SpotifyPlayHistoryItem>> = runCatching {
+        authenticatedGet<SpotifyCursorPaging<SpotifyPlayHistoryItem>>(
+            "https://api.spotify.com/v1/me/player/recently-played"
+        ) {
+            parameter("limit", limit.coerceIn(1, 50))
+        }.items
+    }
+
+    /** Starts or resumes playback of [uris] on an active Spotify Connect device (Premium required). */
+    suspend fun playOnConnectDevice(
+        uris: List<String>,
+        deviceId: String? = null,
+        positionMs: Int = 0,
+    ): Result<Unit> = runCatching {
+        val bodyJson = buildJsonObject {
+            putJsonArray("uris") { uris.forEach { add(it) } }
+            if (positionMs > 0) put("position_ms", positionMs)
+        }.toString()
+
+        var refreshedTokenOnce = false
+        for (attempt in 0 until 3) {
+            val token = accessToken ?: getEffectiveToken() ?: throw SpotifyException(401, "Not authenticated")
+            val response = restClient.put("https://api.spotify.com/v1/me/player/play") {
+                header("Authorization", "Bearer $token")
+                if (!deviceId.isNullOrBlank()) parameter("device_id", deviceId)
+                setBody(TextContent(bodyJson, ContentType.Application.Json))
+            }
+            when {
+                response.status == HttpStatusCode.Unauthorized -> {
+                    if (!refreshedTokenOnce && tokenRefresher?.invoke() == true) {
+                        refreshedTokenOnce = true
+                        continue
+                    }
+                    anonymousToken = null
+                    throw SpotifyException(401, "Token expired")
+                }
+                response.status == HttpStatusCode.TooManyRequests -> {
+                    val retryAfter = response.headers["Retry-After"]?.toLongOrNull() ?: (2L * (attempt + 1))
+                    if (attempt < 2) { delay(retryAfter * 1000); continue }
+                    throw SpotifyException(429, "Rate limited")
+                }
+                response.status.value !in 200..299 ->
+                    throw SpotifyException(response.status.value, "Spotify API error ${response.status.value}")
+                else -> return@runCatching
+            }
+        }
+        throw SpotifyException(429, "Rate limited after 3 retries")
+    }
 }
 
 /** Returns the highest resolution thumbnail URL from a SpotifyPlaylist. */

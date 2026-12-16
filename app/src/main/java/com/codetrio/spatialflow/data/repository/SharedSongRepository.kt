@@ -66,8 +66,13 @@ class SharedSongRepository @Inject constructor() {
             return@withContext Result.Success(cached)
         }
 
+        val baseUrl = BASE_URL
+        if (baseUrl.isBlank()) {
+            return@withContext Result.Error(DataError.Network.UNKNOWN)
+        }
+
         val request = Request.Builder()
-            .url("$BASE_URL/api/share/$trimmedId")
+            .url("$baseUrl/api/share/$trimmedId")
             .get()
             .header("Accept", "application/json")
             .build()
@@ -140,8 +145,13 @@ class SharedSongRepository @Inject constructor() {
         val mediaType = "application/json; charset=utf-8".toMediaType()
         val requestBody = payload.toString().toRequestBody(mediaType)
 
+        val baseUrl = BASE_URL
+        if (baseUrl.isBlank()) {
+            return@withContext Result.Error(DataError.Network.UNKNOWN)
+        }
+
         val request = Request.Builder()
-            .url("$BASE_URL/api/share")
+            .url("$baseUrl/api/share")
             .post(requestBody)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
@@ -189,12 +199,11 @@ class SharedSongRepository @Inject constructor() {
 
     companion object {
         val BASE_URL: String
-            get() = com.codetrio.spatialflow.BuildConfig.SHARE_API_URL.ifBlank { "https://spatialflowshare.vercel.app" }
+            get() = com.codetrio.spatialflow.BuildConfig.SHARE_API_URL.trim().trimEnd('/')
         const val SHARE_HOST = "spatialflowshare.vercel.app"
 
         private val sharedHttpClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
-                .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
+            com.codetrio.spatialflow.data.network.NetworkHub.newApiBuilder()
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
                 .writeTimeout(10, TimeUnit.SECONDS)

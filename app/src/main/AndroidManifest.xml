@@ -9,12 +9,13 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />    
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Required for background activity launches on Android 10+ -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission
@@ -29,6 +30,7 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <!-- Android TV & Google TV Hardware Compatibility Flags -->
     <uses-feature
@@ -70,10 +72,16 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:largeHeap="true"
-        android:theme="@style/Theme.SpatialFlow"
+        android:theme="@style/Theme.SpatialFlow.Splash"
         android:networkSecurityConfig="@xml/network_security_config"
         android:enableOnBackInvokedCallback="true"
         tools:targetApi="31">
+
+        <!-- Google Cast Jetpack Media3 Options Provider -->
+        <meta-data
+            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
+            android:value="androidx.media3.cast.DefaultCastOptionsProvider" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -82,13 +90,13 @@
             android:screenOrientation="fullUser"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density"
             android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
             android:label="@string/app_name"
             android:theme="@style/Theme.SpatialFlow.Splash">
             <!-- Fallback intent filter for direct intent launches without duplicating launcher icon -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
             </intent-filter>
 
             <!-- System Share Sheet Receiver Filter (Text / URLs) -->
@@ -146,6 +154,14 @@
                 <data android:scheme="spatialflow" android:host="song" />
             </intent-filter>
 
+            <!-- Muzo Data Connect OAuth2 PKCE Callback -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="spatialflow" android:host="muzo-connect" />
+            </intent-filter>
+
             <!-- SpatialFlow Custom Scheme Deep Links -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -173,13 +189,13 @@
             android:icon="@mipmap/ic_launcher"
             android:roundIcon="@mipmap/ic_launcher_round"
             android:label="@string/app_name"
+            android:theme="@style/Theme.SpatialFlow.Splash"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
             </intent-filter>
         </activity-alias>
 
@@ -190,6 +206,7 @@
             android:icon="@mipmap/ic_launcher_filled_dark"
             android:roundIcon="@mipmap/ic_launcher_filled_dark"
             android:label="@string/app_name"
+            android:theme="@style/Theme.SpatialFlow.Splash"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -204,6 +221,7 @@
             android:icon="@mipmap/ic_launcher_filled_light"
             android:roundIcon="@mipmap/ic_launcher_filled_light"
             android:label="@string/app_name"
+            android:theme="@style/Theme.SpatialFlow.Splash"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -218,6 +236,7 @@
             android:icon="@mipmap/ic_launcher_nobg"
             android:roundIcon="@mipmap/ic_launcher_nobg"
             android:label="@string/app_name"
+            android:theme="@style/Theme.SpatialFlow.Splash"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -232,6 +251,7 @@
             android:icon="@mipmap/ic_launcher_stroked_dark"
             android:roundIcon="@mipmap/ic_launcher_stroked_dark"
             android:label="@string/app_name"
+            android:theme="@style/Theme.SpatialFlow.Splash"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -246,6 +266,7 @@
             android:icon="@mipmap/ic_launcher_stroked_light"
             android:roundIcon="@mipmap/ic_launcher_stroked_light"
             android:label="@string/app_name"
+            android:theme="@style/Theme.SpatialFlow.Splash"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -312,8 +333,40 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".service.DownloadNotificationReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.codetrio.spatialflow.ACTION_PAUSE_DOWNLOAD" />
+                <action android:name="com.codetrio.spatialflow.ACTION_RESUME_DOWNLOAD" />
+                <action android:name="com.codetrio.spatialflow.ACTION_CANCEL_DOWNLOAD" />
+            </intent-filter>
+        </receiver>
 
-
+        <activity
+            android:name=".discord.DiscordOAuthCallbackActivity"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="${discordRedirectScheme}" />
+                <data android:scheme="discord-oauth" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="${discordRedirectScheme}" android:host="authorize" android:path="/callback" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="discord-oauth" android:host="authorize" android:path="/callback" />
+            </intent-filter>
+        </activity>
 
     </application>
 

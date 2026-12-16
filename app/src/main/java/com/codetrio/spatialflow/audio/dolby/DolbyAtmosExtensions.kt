@@ -19,6 +19,14 @@ object DolbyAtmosExtensions {
     }
 
     /**
+     * Checks if a MIME string represents a Dolby Atmos stream (E-AC-3 JOC or AC-4).
+     */
+    fun isDolbyAtmosMime(mime: String?): Boolean {
+        if (mime == null) return false
+        return isEac3Joc(mime) || isAc4(mime)
+    }
+
+    /**
      * Checks if a MIME string represents E-AC-3 JOC (Dolby Digital Plus with Joint Object Coding).
      */
     fun isEac3Joc(mime: String?): Boolean {

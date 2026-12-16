@@ -14,13 +14,13 @@
         <!-- Navigation Bar -->
 
         <!-- Edge-to-edge -->
-        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="28">shortEdges</item>
         <item name="android:enforceStatusBarContrast" tools:targetApi="29">false</item>
         <item name="android:enforceNavigationBarContrast" tools:targetApi="29">false</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
 
         <!-- Material 3 color scheme -->
         <item name="colorPrimary">@color/md_theme_light_primary</item>
@@ -63,7 +63,9 @@
     <style name="Theme.SpatialFlow.Splash" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/md_theme_light_background</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/splash_logo_static_light</item>
+        <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@drawable/splash_logo_static_light</item>
         <item name="windowSplashScreenAnimationDuration">800</item>
+        <item name="android:windowSplashScreenAnimationDuration" tools:targetApi="31">800</item>
         <item name="postSplashScreenTheme">@style/Theme.SpatialFlow</item>
     </style>
 

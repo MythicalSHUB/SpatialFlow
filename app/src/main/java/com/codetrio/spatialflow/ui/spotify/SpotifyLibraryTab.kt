@@ -1,12 +1,19 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(
+    ExperimentalMaterial3Api::class,
+    ExperimentalMaterial3ExpressiveApi::class
+)
 
 package com.codetrio.spatialflow.ui.spotify
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -20,6 +27,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.codetrio.spatialflow.ui.theme.concentricInner
@@ -32,8 +42,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +59,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,7 +98,7 @@ fun SpotifyLibraryTab(
     val accountAvatarUrl by spotifyViewModel.accountAvatarUrl.collectAsStateWithLifecycle()
     val errorMessage by spotifyViewModel.errorMessage.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var resolvingTrackId by remember { mutableStateOf<String?>(null) }
 
     when (authState) {
@@ -99,7 +111,7 @@ fun SpotifyLibraryTab(
             modifier = modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
         ) {
-            CircularProgressIndicator()
+            LoadingIndicator(modifier = Modifier.size(48.dp))
         }
 
         SpotifyAuthState.ERROR -> SpotifyErrorCard(
@@ -193,7 +205,7 @@ private fun SpotifyConnectCard(modifier: Modifier, onConnect: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color.White.copy(alpha = 0.9f),
             )
-            Button(onClick = onConnect) {
+            Button(onClick = onConnect, shapes = ExpressiveButtonTokens.shapes()) {
                 Text("Connect Spotify")
             }
         }
@@ -216,8 +228,8 @@ private fun SpotifyErrorCard(
             Text("Spotify connection failed", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onRetry) { Text("Retry") }
-                OutlinedButton(onClick = onDismiss) { Text("Disconnect") }
+                Button(onClick = onRetry, shapes = ExpressiveButtonTokens.shapes()) { Text("Retry") }
+                OutlinedButton(onClick = onDismiss, shapes = ExpressiveButtonTokens.shapes()) { Text("Disconnect") }
             }
         }
     }
@@ -253,10 +265,10 @@ private fun SpotifyAccountHeader(
             Text(name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("Spotify", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        IconButton(onClick = onRefresh) {
+        IconButton(onClick = onRefresh, shapes = ExpressiveButtonTokens.iconShapes()) {
             Icon(Icons.Default.Refresh, contentDescription = "Refresh Spotify library")
         }
-        IconButton(onClick = onLogout) {
+        IconButton(onClick = onLogout, shapes = ExpressiveButtonTokens.iconShapes()) {
             Icon(Icons.Default.ExitToApp, contentDescription = "Disconnect Spotify")
         }
     }
@@ -273,12 +285,17 @@ private fun SpotifyPlaylistsGrid(
     }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(150.dp),
+        state = rememberLazyGridState(),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        itemsIndexed(playlists, key = { idx, playlist -> "sp_lib_pl_${idx}_${playlist.id}" }) { _, playlist ->
+        itemsIndexed(
+            items = playlists,
+            key = { idx, playlist -> "sp_lib_pl_${idx}_${playlist.id}" },
+            contentType = { _, _ -> "spotify_playlist_card" }
+        ) { _, playlist ->
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -349,12 +366,20 @@ internal fun SpotifyTracksList(
         SpotifyEmptyState("No tracks found")
         return
     }
-    LazyColumn(modifier = modifier.fillMaxSize()) {
-        items(tracks.size, key = { idx -> "sp_lib_trk_${idx}_${tracks[idx].id}" }) { index ->
+    LazyColumn(
+        state = rememberLazyListState(),
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 120.dp)
+    ) {
+        itemsIndexed(
+            items = tracks,
+            key = { idx, track -> "sp_lib_trk_${idx}_${track.id}" },
+            contentType = { _, _ -> "spotify_track" }
+        ) { _, track ->
             SpotifyTrackRow(
-                track = tracks[index],
-                isResolving = resolvingTrackId == tracks[index].id,
-                onClick = { onTrackClick(tracks[index]) },
+                track = track,
+                isResolving = resolvingTrackId == track.id,
+                onClick = { onTrackClick(track) },
             )
         }
     }
@@ -415,7 +440,7 @@ internal fun SpotifyTrackRow(
         }
         Spacer(Modifier.width(8.dp))
         if (isResolving) {
-            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            LoadingIndicator(modifier = Modifier.size(20.dp))
         } else {
             Text(formatSpotifyDuration(track.durationMs), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -434,5 +459,5 @@ private fun SpotifyEmptyState(message: String) {
 
 internal fun formatSpotifyDuration(durationMs: Int): String {
     val totalSeconds = durationMs.coerceAtLeast(0) / 1_000
-    return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+    return String.format(java.util.Locale.US, "%d:%02d", totalSeconds / 60, totalSeconds % 60)
 }

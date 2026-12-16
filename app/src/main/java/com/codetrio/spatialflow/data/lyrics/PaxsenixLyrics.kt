@@ -24,10 +24,13 @@ import kotlin.math.abs
 object PaxsenixLyrics {
 
     private const val TAG = "PaxsenixLyrics"
-    private const val BASE_URL = "https://lyrics.paxsenix.org"
-    private const val ITUNES_BASE_URL = "https://itunes.apple.com"
+    private val BASE_URL: String
+        get() = com.codetrio.spatialflow.BuildConfig.PAXSENIX_API_URL.trim().trimEnd('/')
+    private val ITUNES_BASE_URL: String
+        get() = com.codetrio.spatialflow.BuildConfig.ITUNES_API_URL.trim().trimEnd('/')
+    fun isConfigured(): Boolean = BASE_URL.isNotBlank()
 
-    private val client = OkHttpClient.Builder()
+    private val client = com.codetrio.spatialflow.data.network.NetworkHub.newApiBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
@@ -43,6 +46,7 @@ object PaxsenixLyrics {
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
     private fun get(context: Context?, path: String): String? {
+        if (!path.startsWith("http") && !isConfigured()) return null
         val url = if (path.startsWith("http")) path else "$BASE_URL$path"
         val officialAgent = if (userAgentHeader.isNotBlank()) userAgentHeader else "SpatialFlow/${com.codetrio.spatialflow.BuildConfig.VERSION_NAME}"
 
@@ -55,7 +59,7 @@ object PaxsenixLyrics {
 
         try {
             client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful && resp.body != null) {
+                if (resp.isSuccessful) {
                     return resp.body.string()
                 }
             }
@@ -73,7 +77,7 @@ object PaxsenixLyrics {
 
         return try {
             client.newCall(reqFallback).execute().use { resp ->
-                if (resp.isSuccessful && resp.body != null) resp.body.string() else null
+                if (resp.isSuccessful) resp.body.string() else null
             }
         } catch (e: Exception) {
             null
@@ -123,7 +127,7 @@ object PaxsenixLyrics {
 
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
-                    val body = resp.body?.string()
+                    val body = resp.body.string()
                     if (!body.isNullOrBlank()) {
                         val root = JsonParser.parseString(body).asJsonObject
                         val songs = root.getAsJsonArray("results")

@@ -1,5 +1,9 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.ButtonDefaults
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
@@ -21,6 +25,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,12 +42,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import com.codetrio.spatialflow.ui.theme.stableStatusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularWavyProgressIndicator
+import androidx.compose.material3.ButtonGroup
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.ToggleButtonShapes
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +67,11 @@ import androidx.compose.material3.WavyProgressIndicatorDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.withFrameNanos
+import com.codetrio.spatialflow.ui.animation.AppMotion
+import com.codetrio.spatialflow.ui.player.ArtworkMorph
+import com.codetrio.spatialflow.ui.player.MutableRoundedShape
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -102,17 +121,21 @@ import com.codetrio.spatialflow.ui.player.ArtworkPager
 import com.codetrio.spatialflow.ui.player.DynamicIslandMiniPlayer
 import com.codetrio.spatialflow.ui.player.FullPlayerScreen
 import com.codetrio.spatialflow.ui.player.PlayerUiState
+import com.codetrio.spatialflow.ui.player.resolveArtworkPresentation
 import com.codetrio.spatialflow.ui.theme.LocalAppBackdrop
 import com.codetrio.spatialflow.ui.theme.LocalAppHazeState
 import com.codetrio.spatialflow.ui.theme.observeKey
 import com.codetrio.spatialflow.ui.theme.rememberSpatialHazeStyle
 import com.codetrio.spatialflow.ui.theme.spatialHazeEffect
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.colorControls
-import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
+import com.codetrio.spatialflow.ui.components.LiquidGlassShaderStyle
+import com.codetrio.spatialflow.ui.components.rememberLiquidGlassSettings
+import com.shashwat.liquidass.drawBackdrop
+import com.shashwat.liquidass.effects.blur
+import com.shashwat.liquidass.effects.colorControls
+import com.shashwat.liquidass.effects.ios27Glass
+import com.shashwat.liquidass.effects.lens
+import com.shashwat.liquidass.effects.vibrancy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -320,6 +343,7 @@ internal fun BoxScope.UnifiedPlayerMiniAndFullLayers(
     onExpand: () -> Unit,
     dragModifier: Modifier,
     lyricsArtworkAnim: Animatable<Float, AnimationVector1D>,
+    isPreparingLyrics: Boolean = false,
     fullPlayerVisualState: com.codetrio.spatialflow.ui.player.FullPlayerVisualState,
     fullPlayerRuntimePolicy: com.codetrio.spatialflow.ui.player.FullPlayerRuntimePolicy,
     activeToast: SnackbarEvent? = null,
@@ -380,7 +404,7 @@ internal fun BoxScope.UnifiedPlayerMiniAndFullLayers(
 
     if (shouldRenderFullPlayer) {
         val isCanvasAllowedForFullPlayer by remember {
-            derivedStateOf { sheetProgress.value >= 0.98f && !sheetProgress.isRunning }
+            derivedStateOf { sheetProgress.value >= 0.05f }
         }
 
         Box(
@@ -408,6 +432,7 @@ internal fun BoxScope.UnifiedPlayerMiniAndFullLayers(
                 onCollapse = onCollapse,
                 dragModifier = dragModifier,
                 lyricsArtworkAnim = lyricsArtworkAnim,
+                isPreparingLyrics = isPreparingLyrics,
                 allowCanvas = isCanvasAllowedForFullPlayer,
                 allowRealtimeUpdates = fullPlayerRuntimePolicy.allowRealtimeUpdates,
                 modifier = Modifier.fillMaxSize()
@@ -541,11 +566,18 @@ fun Modifier.playerSheetVerticalDragGesture(
 ): Modifier {
     if (!enabled) return this
     return this.pointerInput(true, handler) {
+        val bottomExclusionPx = 250.dp.toPx()
         detectVerticalDragGestures(
-            onDragStart = { handler.onDragStart() },
+            onDragStart = { offset ->
+                if (offset.y < (size.height.toFloat() - bottomExclusionPx)) {
+                    handler.onDragStart()
+                }
+            },
             onVerticalDrag = { change, dragAmount ->
-                change.consume()
-                handler.onVerticalDrag(change.uptimeMillis, change.position, dragAmount)
+                if (change.position.y < (size.height.toFloat() - bottomExclusionPx)) {
+                    change.consume()
+                    handler.onVerticalDrag(change.uptimeMillis, change.position, dragAmount)
+                }
             },
             onDragEnd = { handler.onDragEnd() },
             onDragCancel = { handler.onDragEnd() }
@@ -660,7 +692,6 @@ fun Modifier.miniPlayerDismissHorizontalGesture(
 }
 
 @RequiresApi(Build.VERSION_CODES.Q)
-@SuppressLint("ConfigurationScreenWidthHeight")
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun PlayerBottomSheetCompose(
@@ -676,16 +707,20 @@ fun PlayerBottomSheetCompose(
         val appHazeState = LocalAppHazeState.current
         val appBackdrop = LocalAppBackdrop.current
         val prefs = remember(context) { context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
-        val miniPlayerThemeState = prefs.observeKey("mini_player_theme", "blur")
-        val miniPlayerTheme = miniPlayerThemeState.value
-        val isMiniPlayerGlass = (miniPlayerTheme == "liquid" && appBackdrop != null) ||
-            ((miniPlayerTheme == "blur" || miniPlayerTheme == "frosted") && appHazeState != null)
+        val allInOneLiquidGlass by prefs.observeKey("all_in_one_liquid_glass", false)
+        val lgSettings = rememberLiquidGlassSettings()
+        val isBlurEnabled by prefs.observeKey("navigation_blur", true)
+        val miniPlayerTheme by prefs.observeKey("mini_player_theme", "blur")
+        val isMiniPlayerLiquid = (allInOneLiquidGlass || miniPlayerTheme == "liquid") && appBackdrop != null
+        val isMiniPlayerFrosted = !isMiniPlayerLiquid && isBlurEnabled && (miniPlayerTheme == "blur" || miniPlayerTheme == "frosted") && appHazeState != null
+        val isMiniPlayerGlass = isMiniPlayerLiquid || isMiniPlayerFrosted
 
         // Playback state observers combined into stable UI model
         val currentSong by viewModel.currentSong.collectAsStateWithLifecycle()
         val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
         val duration by viewModel.duration.collectAsStateWithLifecycle()
         val isProcessing by viewModel.isProcessing.collectAsStateWithLifecycle()
+        val playbackError by viewModel.playbackError.collectAsStateWithLifecycle()
         val currentSongIndex by viewModel.currentSongIndex.collectAsStateWithLifecycle()
         val isHapticsEnabled by viewModel.isHapticsEnabled.collectAsStateWithLifecycle()
         val miniPlayerBlendColor by viewModel.miniPlayerBlendColor.collectAsStateWithLifecycle()
@@ -730,26 +765,42 @@ fun PlayerBottomSheetCompose(
             )
         }
         val lyricsArtworkAnim = remember { Animatable(0f) }
+        var isPreparingLyrics by remember { mutableStateOf(false) }
         LaunchedEffect(isLyricsModeEnabled) {
-            lyricsArtworkAnim.animateTo(
-                targetValue = if (isLyricsModeEnabled) 1f else 0f,
-                animationSpec = spring(
-                    dampingRatio = 0.82f,
-                    stiffness = 140f
-                )
-            )
+            val target = if (isLyricsModeEnabled) 1f else 0f
+            if (!AppMotion.enabled) {
+                isPreparingLyrics = false
+                lyricsArtworkAnim.snapTo(target)
+                return@LaunchedEffect
+            }
+            if (isLyricsModeEnabled && lyricsArtworkAnim.value < 0.001f) {
+                isPreparingLyrics = true
+                try {
+                    withFrameNanos { }
+                    withFrameNanos { }
+                    lyricsArtworkAnim.animateTo(1f, ArtworkMorph.LyricsOpenSpring)
+                } finally {
+                    isPreparingLyrics = false
+                }
+            } else {
+                isPreparingLyrics = false
+                val spec = if (isLyricsModeEnabled) ArtworkMorph.LyricsOpenSpring else ArtworkMorph.LyricsCloseSpring
+                lyricsArtworkAnim.animateTo(target, spec)
+            }
         }
 
+        val effectiveDuration = duration.takeIf { it > 0 } ?: (currentSong?.duration?.toInt()?.takeIf { it > 0 } ?: 0)
+
         val uiState = remember(
-            currentSong, isPlaying, duration, isProcessing, currentSongIndex,
+            currentSong, isPlaying, effectiveDuration, isProcessing, currentSongIndex,
             isHapticsEnabled, miniPlayerBlendColor, isCurrentSongFavorite, isCurrentSongDisliked, repeatMode, isShuffleEnabled,
             playerBackgroundColor, likesCount, isCurrentSongDownloaded, currentSongDownloadProgress, streamingQuality, playbackFormat,
-            playbackProvider
+            playbackProvider, playbackError
         ) {
             PlayerUiState(
                 currentSong = currentSong,
                 isPlaying = isPlaying,
-                duration = duration,
+                duration = effectiveDuration,
                 isProcessing = isProcessing,
                 currentSongIndex = currentSongIndex,
                 isHapticsEnabled = isHapticsEnabled,
@@ -764,12 +815,17 @@ fun PlayerBottomSheetCompose(
                 currentSongDownloadProgress = currentSongDownloadProgress,
                 streamingQuality = streamingQuality,
                 playbackFormat = playbackFormat,
-                playbackProvider = playbackProvider
+                playbackProvider = playbackProvider,
+                playbackError = playbackError
             )
         }
 
         val songList by viewModel.songList.collectAsStateWithLifecycle()
         val isQueueExpanded by viewModel.isQueueExpanded.collectAsStateWithLifecycle()
+        val isQueuePeeking by viewModel.isQueuePeeking.collectAsStateWithLifecycle()
+        val isQueueActive by remember {
+            derivedStateOf { isQueueExpanded || isQueuePeeking }
+        }
 
         // Sliding Layout States
         val containerHeight = with(density) { maxHeight.toPx().toDp() }.coerceAtLeast(1.dp)
@@ -781,15 +837,23 @@ fun PlayerBottomSheetCompose(
         // Animation States
         val playerContentExpansionFraction = remember { Animatable(0f) }
 
+        var currentSheetContentState by remember { mutableStateOf(PlayerSheetState.COLLAPSED) }
         var activeToastEvent by remember { mutableStateOf<SnackbarEvent?>(null) }
         var toastJob by remember { mutableStateOf<Job?>(null) }
-        LaunchedEffect(Unit) {
-            SnackbarController.events.collect { event ->
-                toastJob?.cancel()
-                activeToastEvent = event
-                toastJob = launch {
-                    delay(event.displayDurationMs)
-                    activeToastEvent = null
+        LaunchedEffect(viewModel) {
+            launch {
+                SnackbarController.events.collect { event ->
+                    toastJob?.cancel()
+                    activeToastEvent = event
+                    toastJob = launch {
+                        delay(event.displayDurationMs)
+                        activeToastEvent = null
+                    }
+                }
+            }
+            launch {
+                viewModel.expandPlayerRequest.collect {
+                    currentSheetContentState = PlayerSheetState.EXPANDED
                 }
             }
         }
@@ -802,7 +866,6 @@ fun PlayerBottomSheetCompose(
 
         val screenWidthPx = with(density) { maxWidth.toPx() }
 
-        var currentSheetContentState by remember { mutableStateOf(PlayerSheetState.COLLAPSED) }
         var isDragging by remember { mutableStateOf(false) }
         var isToastAnimatingOut by remember { mutableStateOf(false) }
 
@@ -818,8 +881,8 @@ fun PlayerBottomSheetCompose(
         )
 
         val artworkAlpha by animateFloatAsState(
-            targetValue = if (isQueueExpanded || isCollapsedToastActive) 0f else 1f,
-            animationSpec = if (activeToastEvent != null) tween(140) else tween(200),
+            targetValue = if (isQueueActive || isCollapsedToastActive) 0f else 1f,
+            animationSpec = if (activeToastEvent != null) tween(140) else tween(180),
             label = "ArtworkAlpha"
         )
 
@@ -848,16 +911,32 @@ fun PlayerBottomSheetCompose(
 
         val showPlayerContentArea = currentSong != null || isToastActive || isToastAnimatingOut
 
-        LaunchedEffect(currentSheetContentState) {
-            viewModel.setPlayerExpanded(currentSheetContentState == PlayerSheetState.EXPANDED)
-            if (currentSheetContentState == PlayerSheetState.COLLAPSED) {
-                viewModel.setQueueExpanded(false)
+        val isActuallyMiniPlayerVisible by remember(showPlayerContentArea, screenHeightPx) {
+            derivedStateOf {
+                showPlayerContentArea &&
+                    sheetHiddenOffset.value < screenHeightPx - 1f &&
+                    currentSheetContentState == PlayerSheetState.COLLAPSED
             }
         }
+        val lastMiniVisible = remember { booleanArrayOf(!isActuallyMiniPlayerVisible) }
+        SideEffect {
+            if (lastMiniVisible[0] != isActuallyMiniPlayerVisible) {
+                lastMiniVisible[0] = isActuallyMiniPlayerVisible
+                viewModel.setMiniPlayerVisible(isActuallyMiniPlayerVisible)
+            }
+        }
+        DisposableEffect(Unit) {
+            onDispose { viewModel.setMiniPlayerVisible(false) }
+        }
 
-        LaunchedEffect(viewModel) {
-            viewModel.expandPlayerRequest.collect {
-                currentSheetContentState = PlayerSheetState.EXPANDED
+        val lastSheetState = remember { arrayOf<PlayerSheetState?>(null) }
+        SideEffect {
+            if (lastSheetState[0] != currentSheetContentState) {
+                lastSheetState[0] = currentSheetContentState
+                viewModel.setPlayerExpanded(currentSheetContentState == PlayerSheetState.EXPANDED)
+                if (currentSheetContentState == PlayerSheetState.COLLAPSED) {
+                    viewModel.setQueueExpanded(false)
+                }
             }
         }
 
@@ -867,9 +946,9 @@ fun PlayerBottomSheetCompose(
             currentSheetContentState = PlayerSheetState.COLLAPSED
         }
 
-        // Auto-expand/collapse sheet when currentSong is changed / ready
-        LaunchedEffect(currentSong, isPlaybackReady) {
-            if (currentSong != null && isPlaybackReady) {
+        // Auto-expand/collapse sheet when currentSong is changed / ready / processing / playing / errored
+        LaunchedEffect(currentSong, isPlaybackReady, isProcessing, isPlaying, playbackError) {
+            if (currentSong != null && (isPlaybackReady || isProcessing || isPlaying || playbackError != null)) {
                 if (sheetHiddenOffset.value > 0f) {
                     sheetHiddenOffset.animateTo(
                         targetValue = 0f,
@@ -1112,8 +1191,8 @@ fun PlayerBottomSheetCompose(
                                     clip = false
                                 )
                                     .background(
-                                        color = if (currentSheetContentState == PlayerSheetState.COLLAPSED && isMiniPlayerThresholdActive && isMiniPlayerGlass) {
-                                            Color.Transparent
+                                        color = if (currentSheetContentState == PlayerSheetState.COLLAPSED && isMiniPlayerThresholdActive) {
+                                            if (isMiniPlayerGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh
                                         } else {
                                             dynamicBgColor
                                         },
@@ -1124,37 +1203,67 @@ fun PlayerBottomSheetCompose(
                                         state = appHazeState,
                                         style = spatialHazeStyle,
                                         shape = playerShadowShape,
-                                        enabled = currentSheetContentState == PlayerSheetState.COLLAPSED && isMiniPlayerThresholdActive && (miniPlayerTheme == "blur" || miniPlayerTheme == "frosted") && appHazeState != null
+                                        enabled = currentSheetContentState == PlayerSheetState.COLLAPSED && isMiniPlayerThresholdActive && isMiniPlayerFrosted
                                     )
                                     .then(
-                                        if (currentSheetContentState == PlayerSheetState.COLLAPSED && isMiniPlayerThresholdActive && miniPlayerTheme == "liquid" && appBackdrop != null) {
+                                        if (currentSheetContentState == PlayerSheetState.COLLAPSED && isMiniPlayerThresholdActive && isMiniPlayerLiquid) {
+                                        val cachedBackdropShape = remember {
+                                            object {
+                                                var lastTop = Float.NaN
+                                                var lastBottom = Float.NaN
+                                                var shape: RoundedCornerShape = RoundedCornerShape(0.dp)
+                                            }
+                                        }
                                         Modifier.drawBackdrop(
                                             backdrop = appBackdrop,
                                             shape = {
-                                                RoundedCornerShape(
-                                                    topStart = sheetVisualState.overallSheetTopCornerRadiusProvider(),
-                                                    topEnd = sheetVisualState.overallSheetTopCornerRadiusProvider(),
-                                                    bottomStart = sheetVisualState.playerContentActualBottomRadiusProvider(),
-                                                    bottomEnd = sheetVisualState.playerContentActualBottomRadiusProvider()
-                                                )
+                                                val top = sheetVisualState.overallSheetTopCornerRadiusProvider()
+                                                val bottom = sheetVisualState.playerContentActualBottomRadiusProvider()
+                                                if (cachedBackdropShape.lastTop != top.value || cachedBackdropShape.lastBottom != bottom.value) {
+                                                    cachedBackdropShape.lastTop = top.value
+                                                    cachedBackdropShape.lastBottom = bottom.value
+                                                    cachedBackdropShape.shape = RoundedCornerShape(
+                                                        topStart = top,
+                                                        topEnd = top,
+                                                        bottomStart = bottom,
+                                                        bottomEnd = bottom
+                                                    )
+                                                }
+                                                cachedBackdropShape.shape
                                             },
+                                            backdropScale = lgSettings.backdropScale,
+                                            fpsLimit = lgSettings.fpsLimit,
                                             effects = {
-                                                vibrancy()
-                                                colorControls(
-                                                    brightness = 0.04f,
-                                                    contrast = 1.16f,
-                                                    saturation = 1.65f
-                                                )
-                                                blur(backdropBlurRadiusPx)
-                                                lens(
-                                                    refractionHeight = backdropLensRadiusPx,
-                                                    refractionAmount = backdropLensDepthPx,
-                                                    depthEffect = true,
-                                                    chromaticAberration = true
-                                                )
+                                                if (lgSettings.shaderStyle == LiquidGlassShaderStyle.IOS27_GLASS) {
+                                                    val scaledBlur = (with(density) { lgSettings.blurRadiusDp.dp.toPx() }) * contentScale
+                                                    if (scaledBlur > 0f) blur(scaledBlur)
+                                                    ios27Glass(
+                                                        glassColor = miniPlayerGlassTint,
+                                                        look = lgSettings.toIos27Look(isDark),
+                                                        isDark = isDark
+                                                    )
+                                                } else {
+                                                    if (lgSettings.vibrancy) vibrancy()
+                                                    colorControls(
+                                                        brightness = lgSettings.brightness,
+                                                        contrast = lgSettings.contrast,
+                                                        saturation = lgSettings.saturation
+                                                    )
+                                                    val scaledBlur = (with(density) { lgSettings.blurRadiusDp.dp.toPx() }) * contentScale
+                                                    if (scaledBlur > 0f) blur(scaledBlur)
+                                                    lens(
+                                                        refractionHeight = (with(density) { lgSettings.refractionHeightDp.dp.toPx() }) * contentScale,
+                                                        refractionAmount = (with(density) { lgSettings.refractionAmountDp.dp.toPx() }) * contentScale,
+                                                        depthEffect = lgSettings.depthEffect,
+                                                        chromaticAberration = lgSettings.chromaticAberration,
+                                                        dispersion = if (lgSettings.chromaticAberration) lgSettings.dispersion else 0f
+                                                    )
+                                                }
                                             },
-                                            onDrawSurface = {
-                                                drawRect(miniPlayerGlassTint)
+                                            onDrawSurface = if (lgSettings.shaderStyle == LiquidGlassShaderStyle.IOS27_GLASS) {
+                                                null
+                                            } else {
+                                                { drawRect(miniPlayerGlassTint) }
                                             }
                                         )
                                     } else {
@@ -1221,6 +1330,7 @@ fun PlayerBottomSheetCompose(
                                 onExpand = { currentSheetContentState = PlayerSheetState.EXPANDED },
                                 dragModifier = verticalDragModifier,
                                 lyricsArtworkAnim = lyricsArtworkAnim,
+                                isPreparingLyrics = isPreparingLyrics,
                                 fullPlayerVisualState = fullPlayerVisualState,
                                 fullPlayerRuntimePolicy = fullPlayerRuntimePolicy,
 
@@ -1241,28 +1351,45 @@ fun PlayerBottomSheetCompose(
                     val metrics = com.codetrio.spatialflow.ui.player.metrics.computeScreenMetrics()
                     val albumArtSizeDp = metrics.albumArtSize
                     val twoPane = metrics.isLandscape
-                    val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+                    val statusBarTopPx = WindowInsets.stableStatusBars.getTop(density).toFloat()
                     val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
 
+                    val isFullyExpanded by remember { derivedStateOf { sheetProgress.value >= 0.95f } }
+                    val isVideoModeEnabled by viewModel.isVideoModeEnabled.collectAsStateWithLifecycle()
                     val canvasArtwork by viewModel.canvasArtwork.collectAsStateWithLifecycle()
-                    val showAnimatedArt = prefs.getBoolean("show_animated_art", true)
+                    val isForegroundCanvasReady by viewModel.isForegroundCanvasReady.collectAsStateWithLifecycle()
+                    val showAnimatedArt by prefs.observeKey("show_animated_art", true)
+                    val artworkDisplayStyle by prefs.observeKey("artwork_display_style", "canvas_only")
                     val isCanvasAllowed = remember(context) { com.codetrio.spatialflow.util.QualityModeSelector.isCanvasVideoAllowed(context) }
-                    val hasCanvas = showAnimatedArt && isCanvasAllowed && canvasArtwork != null &&
-                            (!canvasArtwork!!.preferredVerticalAnimationUrl.isNullOrBlank() || !canvasArtwork!!.preferredAnimationUrl.isNullOrBlank())
-                    val playerTheme = prefs.getString("player_theme", "fluid") ?: "fluid"
+                    val playerTheme by prefs.observeKey("player_theme", "fluid")
+                    val isStaticTheme = playerTheme == "static"
+                    val hasImmersiveArt = remember(
+                        artworkDisplayStyle,
+                        showAnimatedArt,
+                        isStaticTheme,
+                        isCanvasAllowed,
+                        canvasArtwork,
+                        currentSong,
+                        isForegroundCanvasReady,
+                    ) {
+                        resolveArtworkPresentation(
+                            artworkDisplayStyle = artworkDisplayStyle,
+                            showAnimatedArt = showAnimatedArt,
+                            isStaticTheme = isStaticTheme,
+                            isCanvasAllowed = isCanvasAllowed,
+                            canvasArtwork = canvasArtwork,
+                            hasSong = currentSong != null,
+                            isCanvasReady = isForegroundCanvasReady,
+                        ).hasImmersiveArt
+                    }
 
                     val miniSizePx = with(density) { 48.dp.toPx() }
                     val fullSizePx = with(density) { albumArtSizeDp.toPx() }
-                    val appBarThumbSizePx = with(density) { 48.dp.toPx() }
+                    // Lyrics header art target: 60.dp at 36.dp X, statusBarTopPx + 28.dp Y
+                    // at statusBarTopPx + 28.dp while preserving SpatialFlow's parabolic flight animation.
+                    val appBarThumbSizePx = with(density) { 60.dp.toPx() }
                     val appBarScale = appBarThumbSizePx / fullSizePx
-                    // Perfectly align with the 56.dp left icon container in PlayerHeaderBar:
-                    // Header Column has statusBarsPadding() + dimens.smallPadding (8.dp) + Spacer(16.dp).
-                    // In portrait, horizontal padding is dimens.screenMargin (16.dp).
-                    // For a 48.dp thumbnail centered inside the 56.dp container:
-                    // Inset = (56.dp - 48.dp) / 2 = 4.dp
-                    // appBarX = 16.dp + 4.dp = 20.dp
-                    // appBarY = statusBarTopPx + 8.dp + 16.dp + 4.dp = statusBarTopPx + 28.dp
-                    val appBarX = with(density) { 20.dp.toPx() }
+                    val appBarX = with(density) { 36.dp.toPx() }
                     val appBarY = statusBarTopPx + with(density) { 28.dp.toPx() }
                     val xStartOffsetPx = with(density) { 16.dp.toPx() }
                     val yStartPx = with(density) { 16.dp.toPx() }
@@ -1279,7 +1406,7 @@ fun PlayerBottomSheetCompose(
                         }
                     }
 
-                    val yEndPx = remember(twoPane, statusBarTopPx, navBarBottomPx, density, containerHeight, albumArtSizeDp, fullSizePx) {
+                    val yEndPx = remember(twoPane, statusBarTopPx, navBarBottomPx, density, containerHeight, albumArtSizeDp, fullSizePx, metrics.isHeightConstrained) {
                         if (twoPane) {
                             val topOffsetPx = statusBarTopPx + with(density) { 8.dp.toPx() }
                             val bottomOffsetPx = navBarBottomPx + with(density) { 8.dp.toPx() }
@@ -1288,120 +1415,129 @@ fun PlayerBottomSheetCompose(
                             val centerY = topOffsetPx + (availableHeightPx / 2f)
                             centerY - (fullSizePx / 2f)
                         } else {
-                            val minTopOffsetDp = with(density) { statusBarTopPx.toDp() } + 68.dp
-                            val topOffsetDp = ((containerHeight - albumArtSizeDp) / 2f - 130.dp).coerceAtLeast(minTopOffsetDp)
+                            val isHeightConstrained = metrics.isHeightConstrained
+                            val minTopOffsetDp = with(density) { statusBarTopPx.toDp() } + (if (isHeightConstrained) 70.dp else 80.dp)
+                            val topOffsetDp = ((containerHeight - albumArtSizeDp) / 2f - (if (isHeightConstrained) 100.dp else 130.dp)).coerceAtLeast(minTopOffsetDp)
                             with(density) { topOffsetDp.toPx() }
                         }
                     }
-                    val targetAppBarCornerRadiusPx = with(density) { (10.dp / appBarScale).toPx() }
-                    val targetAppBarShadowPx = with(density) { 6.dp.toPx() }
-                    val targetExpandedCornerRadiusPx = with(density) { 12.dp.toPx() }
-                    val parabolicArcBaseXPx = with(density) { 18.dp.toPx() }
-                    val parabolicArcBaseYPx = with(density) { 9.dp.toPx() }
+                    val targetAppBarCornerRadiusPx = with(density) { (ArtworkMorph.LyricsHeaderCornerRadius / appBarScale).toPx() }
+                    val targetAppBarShadowPx = with(density) { ArtworkMorph.HeaderShadowElevation.toPx() }
+                    val targetExpandedCornerRadiusPx = with(density) { ArtworkMorph.ExpandedCornerRadius.toPx() }
 
-                    val isLyricsModeActive by remember(isLyricsModeEnabled, lyricsArtworkAnim.isRunning) {
+                    val isLyricsModeActive by remember(isLyricsModeEnabled, lyricsArtworkAnim) {
                         derivedStateOf { isLyricsModeEnabled || lyricsArtworkAnim.isRunning }
                     }
-                    val isArtworkScrollable by remember(twoPane, isLyricsModeEnabled, isQueueExpanded) {
-                        derivedStateOf { sheetProgress.value > 0.95f && (twoPane || !isLyricsModeEnabled) && !isQueueExpanded }
-                    }
-                    val isArtworkCanvasAllowed by remember {
-                        derivedStateOf { false }
-                    }
-
-                    val dynamicArtworkShape = remember(targetExpandedCornerRadiusPx, targetAppBarCornerRadiusPx, fullSizePx, twoPane) {
-                        object : Shape {
-                            override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-                                val t = sheetProgress.value
-                                // In two-pane the artwork never migrates to the app-bar thumbnail, so keep its
-                                // corner radius on the normal (expanded) track regardless of lyrics mode.
-                                val lyricsT = if (twoPane) 0f else lyricsArtworkAnim.value
-                                val normalCornerRadius = androidx.compose.ui.util.lerp(fullSizePx / 2f, targetExpandedCornerRadiusPx, t)
-                                val cornerRadius = androidx.compose.ui.util.lerp(normalCornerRadius, targetAppBarCornerRadiusPx, lyricsT).coerceAtLeast(0f)
-                                return Outline.Rounded(RoundRect(0f, 0f, size.width, size.height, CornerRadius(cornerRadius, cornerRadius)))
-                            }
+                    val isArtworkScrollable by remember(twoPane, isLyricsModeEnabled, isQueueActive, isVideoModeEnabled, currentSong) {
+                        derivedStateOf {
+                            val song = currentSong
+                            val hasVideo = song?.hasRealVideo == true
+                            sheetProgress.value > 0.95f && (twoPane || !isLyricsModeEnabled) && !isQueueActive && !(isVideoModeEnabled && hasVideo)
                         }
                     }
+                    val isArtworkCanvasAllowed = false
+
+                    val artShape = remember { MutableRoundedShape() }
+
+                    val activeSong = currentSong
+                    val hasActiveVideo = activeSong?.hasRealVideo == true
 
                     Box(
                         modifier = Modifier
                             .size(albumArtSizeDp)
                             .graphicsLayer {
                                 val t = sheetProgress.value
-                                // lyricsActiveT reflects lyrics mode itself (kept live in both orientations so
-                                // canvas-hide stays disabled and the static artwork remains visible). moveT
-                                // drives the migration to the app-bar thumbnail — suppressed in two-pane so the
-                                // artwork stays anchored in the left pane while lyrics render on the right.
                                 val lyricsActiveT = lyricsArtworkAnim.value
                                 val moveT = if (twoPane) 0f else lyricsActiveT
 
-                                val normalScale = androidx.compose.ui.util.lerp(miniSizePx / fullSizePx, 1f, t)
                                 val startPaddingPx = sheetVisualState.currentHorizontalPaddingStartPxProvider()
                                 val xStartPx = startPaddingPx + xStartOffsetPx
-
-                                val normalX = androidx.compose.ui.util.lerp(xStartPx, xEndPx, t)
-                                val normalY = androidx.compose.ui.util.lerp(yStartPx, yEndPx, t)
-                                val normalShadow = androidx.compose.ui.util.lerp(0f, targetAppBarShadowPx, t)
-
                                 val dismissOffsetPx = offsetAnimatable.value * (1f - t)
 
-                                val tClamped = moveT.coerceIn(0f, 1f)
+                                val targetScale = ArtworkMorph.computeScale(
+                                    sheetT = t,
+                                    lyricsT = moveT,
+                                    miniSizePx = miniSizePx,
+                                    fullSizePx = fullSizePx,
+                                    appBarScale = appBarScale,
+                                    artworkScale = artworkScale,
+                                )
+                                scaleX = targetScale
+                                scaleY = targetScale
+                                rotationZ = 0f
 
-                                // Non-linear tensile pull scaling (accelerates scaling down as if reeled by a line)
-                                val pullScaleT = Math.pow(tClamped.toDouble(), 1.25).toFloat()
-                                val targetScale = androidx.compose.ui.util.lerp(normalScale, appBarScale, pullScaleT) * artworkScale
-
-                                // Dynamic tensile stretch/squash & subtle corner tilt along the flight pull vector
-                                val tensionWave = kotlin.math.sin(tClamped * kotlin.math.PI.toFloat())
-                                val tensionSquashX = 1f - 0.02f * tensionWave
-                                val tensionSquashY = 1f + 0.015f * tensionWave
-
-                                scaleX = targetScale * tensionSquashX
-                                scaleY = targetScale * tensionSquashY
-                                rotationZ = -1.8f * tensionWave
-
-                                // Parabolic curved motion trajectory (Apple-style outward sweeping flight arc)
-                                val parabolicFactor = 4f * tClamped * (1f - tClamped)
-                                val arcOffsetX = parabolicArcBaseXPx * parabolicFactor
-                                val arcOffsetY = -parabolicArcBaseYPx * parabolicFactor
-
-                                translationX = androidx.compose.ui.util.lerp(normalX, appBarX, moveT) + arcOffsetX + dismissOffsetPx
-                                translationY = androidx.compose.ui.util.lerp(normalY, appBarY, moveT) + arcOffsetY
+                                translationX = ArtworkMorph.computeTranslationX(
+                                    sheetT = t,
+                                    lyricsT = moveT,
+                                    xStartPx = xStartPx,
+                                    xEndPx = xEndPx,
+                                    appBarX = appBarX,
+                                    dismissOffsetPx = dismissOffsetPx,
+                                )
+                                translationY = ArtworkMorph.computeTranslationY(
+                                    sheetT = t,
+                                    lyricsT = moveT,
+                                    yStartPx = yStartPx,
+                                    yEndPx = yEndPx,
+                                    appBarY = appBarY,
+                                )
                                 transformOrigin = TransformOrigin(0f, 0f)
 
-                                shape = dynamicArtworkShape
-                                val isExpandedFullPlayer = t >= 0.95f && !isLyricsModeActive
-                                clip = !isExpandedFullPlayer
-                                shadowElevation = if (isExpandedFullPlayer) 0f else androidx.compose.ui.util.lerp(normalShadow, targetAppBarShadowPx, moveT)
+                                artShape.radiusPx = ArtworkMorph.computeCornerRadiusPx(
+                                    sheetT = t,
+                                    lyricsT = moveT,
+                                    fullSizePx = fullSizePx,
+                                    expandedCornerRadiusPx = targetExpandedCornerRadiusPx,
+                                    appBarCornerRadiusPx = targetAppBarCornerRadiusPx,
+                                )
+                                shape = artShape
+                                clip = true
+                                shadowElevation = 0f
 
-                                val canvasHideT = if (hasCanvas) {
+                                val canvasHideT = if (hasImmersiveArt) {
                                     ((t - 0.75f).coerceAtLeast(0f) * 4f) * (1f - lyricsActiveT)
                                 } else {
                                     0f
                                 }
-                                alpha = artworkAlpha * (1f - canvasHideT)
+                                val videoModeHideT = if (isVideoModeEnabled && hasActiveVideo) {
+                                    ((t - 0.15f).coerceAtLeast(0f) / 0.80f).coerceIn(0f, 1f) * (1f - lyricsActiveT)
+                                } else {
+                                    0f
+                                }
+                                val totalHideT = maxOf(canvasHideT, videoModeHideT)
+                                alpha = artworkAlpha * (1f - totalHideT)
                             }
                             .clickable(
-                                enabled = isLyricsModeActive && sheetProgress.value >= 0.95f,
+                                enabled = isLyricsModeActive && isFullyExpanded,
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
                             ) {
                                 viewModel.setLyricsModeEnabled(false)
                             }
-                            .zIndex(if (isQueueExpanded) 1f else if (isLyricsModeActive) 6f else 3f)
-                    ) {
-                        currentSong?.let { song ->
-                            ArtworkPager(
-                                viewModel = viewModel,
-                                currentSong = song,
-                                songList = songList,
-                                currentSongIndex = uiState.currentSongIndex,
-                                context = context,
-                                userScrollEnabled = isArtworkScrollable,
-                                allowCanvas = isArtworkCanvasAllowed,
-                                isPlaying = isPlaying,
-                                modifier = Modifier.fillMaxSize()
+                            .zIndex(
+                                when {
+                                    isVideoModeEnabled && hasActiveVideo && isFullyExpanded -> -1f
+                                    isLyricsModeActive -> 6f
+                                    isQueueActive -> 0f
+                                    isFullyExpanded -> 2f
+                                    else -> 3f
+                                }
                             )
+                    ) {
+                        if (!(isVideoModeEnabled && hasActiveVideo && isFullyExpanded)) {
+                            currentSong?.let { songItem ->
+                                ArtworkPager(
+                                    viewModel = viewModel,
+                                    currentSong = songItem,
+                                    songList = songList,
+                                    currentSongIndex = uiState.currentSongIndex,
+                                    context = context,
+                                    userScrollEnabled = isArtworkScrollable,
+                                    allowCanvas = isArtworkCanvasAllowed,
+                                    isPlaying = isPlaying,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
                     }
                 }
@@ -1411,6 +1547,7 @@ fun PlayerBottomSheetCompose(
 }
 
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun MiniPlayerContentInternal(
     viewModel: PlayerSharedViewModel,
@@ -1422,15 +1559,17 @@ internal fun MiniPlayerContentInternal(
     modifier: Modifier = Modifier
 ) {
 
+    val playbackError by viewModel.playbackError.collectAsStateWithLifecycle()
+    val hasPlaybackError = !playbackError.isNullOrBlank() && !isProcessing && !isPlaying
     val contentColor = MaterialTheme.colorScheme.onSurface
     val contentSecondary = MaterialTheme.colorScheme.onSurfaceVariant
-    val playBgColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    val playBgColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
 
     Row(
         modifier = modifier
             .fillMaxSize()
             .clickable(onClick = onClick)
-            .padding(start = 10.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            .padding(start = 10.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -1467,9 +1606,9 @@ internal fun MiniPlayerContentInternal(
                 horizontalArrangement = Arrangement.Start
             ) {
                 Text(
-                    text = currentSong.artist,
+                    text = if (hasPlaybackError) playbackError.orEmpty() else currentSong.artist,
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        color = contentSecondary
+                        color = if (hasPlaybackError) MaterialTheme.colorScheme.error else contentSecondary
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1478,58 +1617,127 @@ internal fun MiniPlayerContentInternal(
             }
         }
 
-        // Controls Row using custom icons painterResource
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { viewModel.playPreviousSong() }) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_skip_previous),
-                    contentDescription = "Previous",
-                    tint = contentColor,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
+        // Connected M3 Expressive ButtonGroup with concentric pill outer ends (25.dp on 50.dp height) and tight inner seams
+        val outerLeadShape = remember { RoundedCornerShape(topStart = 25.dp, bottomStart = 25.dp, topEnd = 6.dp, bottomEnd = 6.dp) }
+        val outerLeadPressed = remember { RoundedCornerShape(topStart = 25.dp, bottomStart = 25.dp, topEnd = 12.dp, bottomEnd = 12.dp) }
+        val midShape = remember { RoundedCornerShape(8.dp) }
+        val midActiveShape = remember { RoundedCornerShape(14.dp) }
+        val outerTrailShape = remember { RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 25.dp, bottomEnd = 25.dp) }
+        val outerTrailPressed = remember { RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 25.dp, bottomEnd = 25.dp) }
 
-            IconButton(
-                onClick = {
-                    if (isPlaying) viewModel.pauseAudio() else viewModel.playAudio()
-                },
-                modifier = Modifier
-                    .size(42.dp)
-                    .background(playBgColor, CircleShape)
-            ) {
-                if (isProcessing) {
-                    val density = LocalDensity.current
-                    val miniWavyStroke = remember(density) {
-                        androidx.compose.ui.graphics.drawscope.Stroke(
-                            width = with(density) { 3.8.dp.toPx() },
-                            cap = androidx.compose.ui.graphics.StrokeCap.Round
+        ButtonGroup(
+            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+            expandedRatio = 0.10f,
+            overflowIndicator = {}
+        ) {
+            customItem(
+                buttonGroupContent = {
+                    val prevInteraction = remember { MutableInteractionSource() }
+                    ToggleButton(
+                        checked = false,
+                        onCheckedChange = { viewModel.playPreviousSong() },
+                        interactionSource = prevInteraction,
+                        shapes = ToggleButtonShapes(
+                            shape = outerLeadShape,
+                            pressedShape = outerLeadPressed,
+                            checkedShape = outerLeadShape
+                        ),
+                        colors = ToggleButtonDefaults.toggleButtonColors(
+                            containerColor = contentColor.copy(alpha = 0.14f),
+                            contentColor = contentColor
+                        ),
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier
+                            .width(42.dp)
+                            .height(50.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_skip_previous),
+                            contentDescription = "Previous",
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    CircularWavyProgressIndicator(
-                        modifier = Modifier.size(24.dp),
-                        color = contentColor,
-                        trackColor = contentColor.copy(alpha = 0.30f),
-                        stroke = miniWavyStroke,
-                        trackStroke = miniWavyStroke
-                    )
-                } else {
-                    Icon(
-                        painter = painterResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
-                        contentDescription = "Play/Pause",
-                        tint = contentColor,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
+                },
+                menuContent = {}
+            )
 
-            IconButton(onClick = { viewModel.playNextSong(force = true, fromUser = true) }) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_skip_next),
-                    contentDescription = "Next",
-                    tint = contentColor,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
+            customItem(
+                buttonGroupContent = {
+                    val playInteraction = remember { MutableInteractionSource() }
+                    ToggleButton(
+                        checked = isPlaying,
+                        onCheckedChange = {
+                            when {
+                                hasPlaybackError -> viewModel.retryPlayback()
+                                isPlaying -> viewModel.pauseAudio()
+                                else -> viewModel.playAudio()
+                            }
+                        },
+                        interactionSource = playInteraction,
+                        shapes = ToggleButtonShapes(
+                            shape = midShape,
+                            pressedShape = midActiveShape,
+                            checkedShape = midActiveShape
+                        ),
+                        colors = ToggleButtonDefaults.toggleButtonColors(
+                            containerColor = playBgColor,
+                            contentColor = contentColor,
+                            checkedContainerColor = playBgColor,
+                            checkedContentColor = contentColor
+                        ),
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier
+                            .width(46.dp)
+                            .height(50.dp)
+                    ) {
+                        if (hasPlaybackError) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Retry playback",
+                                modifier = Modifier.size(22.dp)
+                            )
+                        } else {
+                            Icon(
+                                painter = painterResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
+                                contentDescription = "Play/Pause",
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                },
+                menuContent = {}
+            )
+
+            customItem(
+                buttonGroupContent = {
+                    val nextInteraction = remember { MutableInteractionSource() }
+                    ToggleButton(
+                        checked = false,
+                        onCheckedChange = { viewModel.playNextSong(force = true, fromUser = true) },
+                        interactionSource = nextInteraction,
+                        shapes = ToggleButtonShapes(
+                            shape = outerTrailShape,
+                            pressedShape = outerTrailPressed,
+                            checkedShape = outerTrailShape
+                        ),
+                        colors = ToggleButtonDefaults.toggleButtonColors(
+                            containerColor = contentColor.copy(alpha = 0.14f),
+                            contentColor = contentColor
+                        ),
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier
+                            .width(42.dp)
+                            .height(50.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_skip_next),
+                            contentDescription = "Next",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                },
+                menuContent = {}
+            )
         }
     }
 }
@@ -1570,12 +1778,11 @@ private fun MiniPlayerProgressIndicator(
     }
 
     val density = LocalDensity.current
-    val strokeCapRound = remember { androidx.compose.ui.graphics.StrokeCap.Round }
     val strokeWidthPx = remember(density) { with(density) { 6.dp.toPx() } }
-    val wavyStroke = remember(strokeWidthPx, strokeCapRound) {
+    val wavyStroke = remember(strokeWidthPx) {
         androidx.compose.ui.graphics.drawscope.Stroke(
             width = strokeWidthPx,
-            cap = strokeCapRound
+            cap = androidx.compose.ui.graphics.StrokeCap.Round
         )
     }
 
@@ -1584,7 +1791,7 @@ private fun MiniPlayerProgressIndicator(
             modifier = Modifier.size(58.dp),
             color = accentColor,
             trackColor = accentColor.copy(alpha = 0.25f),
-            amplitude = amplitudeAnimatable.value,
+            amplitude = 1f,
             stroke = wavyStroke,
             trackStroke = wavyStroke
         )
@@ -1623,12 +1830,12 @@ private fun SignInRequiredDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = onNavigateToSettings) {
+            TextButton(onClick = onNavigateToSettings, shapes = ExpressiveButtonTokens.shapes()) {
                 Text(text = "Go to Settings", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, shapes = ExpressiveButtonTokens.shapes()) {
                 Text(text = "Cancel")
             }
         }

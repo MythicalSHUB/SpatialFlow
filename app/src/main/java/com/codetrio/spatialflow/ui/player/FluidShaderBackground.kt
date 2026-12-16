@@ -2,6 +2,7 @@ package com.codetrio.spatialflow.ui.player
 
 import android.graphics.RuntimeShader
 import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -82,9 +83,10 @@ fun Modifier.fluidShaderBackground(
     darkVibrant: Color,
     darkMuted: Color,
     isAnimated: Boolean = true,
-    isRapidSkipping: Boolean = false
+    isRapidSkipping: Boolean = false,
+    externalTimeProvider: (() -> Float)? = null
 ): Modifier {
-    val isReducedMotion = isReducedMotionEnabled()
+    val isReducedMotion = externalTimeProvider == null && isReducedMotionEnabled()
 
     if (isReducedMotion) {
         return this.background(
@@ -96,7 +98,7 @@ fun Modifier.fluidShaderBackground(
 
     // Material 3 Expressive spring spec for smooth color morphing
     val colorSpec = remember(isRapidSkipping) {
-        if (isRapidSkipping) {
+        if (isRapidSkipping || externalTimeProvider != null) {
             snap()
         } else {
             spring<Color>(
@@ -106,35 +108,59 @@ fun Modifier.fluidShaderBackground(
         }
     }
 
-    val animatedBg by animateColorAsState(backgroundColor, animationSpec = colorSpec, label = "bg_color")
-    val animatedVibrant by animateColorAsState(vibrant, animationSpec = colorSpec, label = "vibrant_color")
-    val animatedDarkVibrant by animateColorAsState(darkVibrant, animationSpec = colorSpec, label = "dark_vibrant_color")
-    val animatedDarkMuted by animateColorAsState(darkMuted, animationSpec = colorSpec, label = "dark_muted_color")
+    val animatedBgState = animateColorAsState(backgroundColor, animationSpec = colorSpec, label = "bg_color")
+    val animatedVibrantState = animateColorAsState(vibrant, animationSpec = colorSpec, label = "vibrant_color")
+    val animatedDarkVibrantState = animateColorAsState(darkVibrant, animationSpec = colorSpec, label = "dark_vibrant_color")
+    val animatedDarkMutedState = animateColorAsState(darkMuted, animationSpec = colorSpec, label = "dark_muted_color")
 
-    val infiniteTransition = rememberInfiniteTransition(label = "fluid_shader_time")
-    val time by if (isAnimated) {
-        infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2f * PI).toFloat() * 10f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 60000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "shader_time"
-        )
+    val timeState: androidx.compose.runtime.State<Float>? = if (externalTimeProvider != null) {
+        null
     } else {
-        remember { androidx.compose.runtime.mutableStateOf(0f) }
+        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        val isResumedState = remember(lifecycleOwner) { androidx.compose.runtime.mutableStateOf(true) }
+        androidx.lifecycle.compose.LifecycleResumeEffect(Unit, lifecycleOwner = lifecycleOwner) {
+            isResumedState.value = true
+            onPauseOrDispose { isResumedState.value = false }
+        }
+
+        if (isAnimated && isResumedState.value) {
+            val infiniteTransition = rememberInfiniteTransition(label = "fluid_shader_time")
+            infiniteTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = (2f * PI).toFloat() * 10f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 60000, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "shader_time"
+            )
+        } else {
+            remember { androidx.compose.runtime.mutableStateOf(0f) }
+        }
+    }
+
+    val runtimeShaderPair = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            createFluidShaderPair()
+        } else {
+            null
+        }
     }
 
     return this
         .graphicsLayer()
         .drawWithCache {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val runtimeShader = RuntimeShader(AGSL_FLUID_SHADER)
-                val shaderBrush = ShaderBrush(runtimeShader)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && runtimeShaderPair != null) {
+                val (runtimeShader, shaderBrush) = runtimeShaderPair
+                runtimeShader.setFloatUniform("u_resolution", size.width, size.height)
 
                 onDrawBehind {
-                    runtimeShader.setFloatUniform("u_resolution", size.width, size.height)
+                    val time = externalTimeProvider?.invoke() ?: timeState?.value ?: 0f
+                    val animatedBg = animatedBgState.value
+                    val animatedVibrant = animatedVibrantState.value
+                    val animatedDarkVibrant = animatedDarkVibrantState.value
+                    val animatedDarkMuted = animatedDarkMutedState.value
+
                     runtimeShader.setFloatUniform("u_time", time)
                     runtimeShader.setFloatUniform(
                         "u_color1",
@@ -156,11 +182,13 @@ fun Modifier.fluidShaderBackground(
                     drawRect(shaderBrush)
                 }
             } else {
-                val colorList1 = listOf(animatedVibrant.copy(alpha = 0.50f), Color.Transparent)
-                val colorList2 = listOf(animatedDarkVibrant.copy(alpha = 0.45f), Color.Transparent)
-                val colorList3 = listOf(animatedDarkMuted.copy(alpha = 0.40f), Color.Transparent)
-
                 onDrawBehind {
+                    val time = externalTimeProvider?.invoke() ?: timeState?.value ?: 0f
+                    val animatedBg = animatedBgState.value
+                    val animatedVibrant = animatedVibrantState.value
+                    val animatedDarkVibrant = animatedDarkVibrantState.value
+                    val animatedDarkMuted = animatedDarkMutedState.value
+
                     drawRect(color = animatedBg)
 
                     val width = size.width
@@ -173,7 +201,7 @@ fun Modifier.fluidShaderBackground(
                     val b1Center = Offset(b1X, b1Y)
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = colorList1,
+                            colors = listOf(animatedVibrant.copy(alpha = 0.50f), Color.Transparent),
                             center = b1Center,
                             radius = r1
                         ),
@@ -187,7 +215,7 @@ fun Modifier.fluidShaderBackground(
                     val b2Center = Offset(b2X, b2Y)
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = colorList2,
+                            colors = listOf(animatedDarkVibrant.copy(alpha = 0.45f), Color.Transparent),
                             center = b2Center,
                             radius = r2
                         ),
@@ -201,7 +229,7 @@ fun Modifier.fluidShaderBackground(
                     val b3Center = Offset(b3X, b3Y)
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = colorList3,
+                            colors = listOf(animatedDarkMuted.copy(alpha = 0.40f), Color.Transparent),
                             center = b3Center,
                             radius = r3
                         ),
@@ -211,4 +239,10 @@ fun Modifier.fluidShaderBackground(
                 }
             }
         }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun createFluidShaderPair(): Pair<RuntimeShader, ShaderBrush> {
+    val shader = RuntimeShader(AGSL_FLUID_SHADER)
+    return shader to ShaderBrush(shader)
 }

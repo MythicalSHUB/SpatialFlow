@@ -22,5 +22,6 @@ data class PlayerUiState(
     val currentSongDownloadProgress: Int? = null,
     val streamingQuality: String = "High",
     val playbackFormat: String = "",
-    val playbackProvider: String = ""
+    val playbackProvider: String = "",
+    val playbackError: String? = null
 )

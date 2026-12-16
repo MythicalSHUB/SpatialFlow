@@ -44,7 +44,7 @@ object BetterLyricsTokenManager {
     private const val RENEWAL_BUFFER_SECONDS = 300L // 5 minutes buffer
     private const val SOLVER_TIMEOUT_MS = 25_000L
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = com.codetrio.spatialflow.data.network.NetworkHub.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
@@ -285,7 +285,7 @@ object BetterLyricsTokenManager {
                     Log.w(TAG, "verify-turnstile failed with HTTP ${response.code}")
                     return null
                 }
-                val respStr = response.body?.string() ?: return null
+                val respStr = response.body.string()
                 val json = JsonParser.parseString(respStr).asJsonObject
                 json.get("jwt")?.asString
             }

@@ -1,10 +1,16 @@
 package com.codetrio.spatialflow.di
 
 import android.content.Context
+import android.os.StatFs
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheEvictor
+import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import dagger.Module
@@ -17,7 +23,23 @@ import javax.inject.Singleton
 
 @Module
 @InstallIn(SingletonComponent::class)
+@OptIn(UnstableApi::class)
 object MediaModule {
+
+    @Volatile
+    private var dynamicEvictor: DynamicSongCacheEvictor? = null
+
+    fun updateSongCacheLimitMb(context: Context, maxSizeMb: Int) {
+        dynamicEvictor?.updateMaxBytes(resolveSongCacheBytes(context.cacheDir, maxSizeMb))
+    }
+
+    private fun resolveSongCacheBytes(cacheDir: File, maxSizeMb: Int): Long {
+        if (maxSizeMb <= 0) {
+            val avail = runCatching { StatFs(cacheDir.path).availableBytes }.getOrDefault(2048L * 1024L * 1024L)
+            return (avail / 10L).coerceIn(256L * 1024L * 1024L, 2048L * 1024L * 1024L)
+        }
+        return maxSizeMb.toLong() * 1024L * 1024L
+    }
 
     @Provides
     @Singleton
@@ -25,8 +47,8 @@ object MediaModule {
         val cacheDir = File(context.cacheDir, "media_cache")
         val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
         val maxSizeMb = prefs.getInt("song_cache_max_size", 256)
-        val maxSizeBytes = (if (maxSizeMb <= 0) 256L else maxSizeMb.toLong()) * 1024L * 1024L
-        val evictor = LeastRecentlyUsedCacheEvictor(maxSizeBytes)
+        val maxSizeBytes = resolveSongCacheBytes(context.cacheDir, maxSizeMb)
+        val evictor = DynamicSongCacheEvictor(maxSizeBytes).also { dynamicEvictor = it }
         val databaseProvider = StandaloneDatabaseProvider(context)
         return SimpleCache(cacheDir, evictor, databaseProvider)
     }
@@ -34,27 +56,45 @@ object MediaModule {
     @Provides
     @Singleton
     fun provideHttpDataSourceFactory(): androidx.media3.datasource.okhttp.OkHttpDataSource.Factory {
-        val okHttpClient = okhttp3.OkHttpClient.Builder()
-            .dns(com.codetrio.spatialflow.data.network.FastFallbackDns)
-            .connectionPool(okhttp3.ConnectionPool(20, 5, java.util.concurrent.TimeUnit.MINUTES))
+        val okHttpClient = com.codetrio.spatialflow.data.network.NetworkHub.newBuilder()
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val request = chain.request()
-                val profiled = com.codetrio.spatialflow.util.StreamClientUtils.applyRequestProfile(request.newBuilder(), request).build()
+                val host = request.url.host
+                val path = request.url.encodedPath
+                val reqBuilder = request.newBuilder()
+
+                if (com.codetrio.spatialflow.data.muzo.MuzoAccountManager.isMuzoMediaHost(host, path)) {
+                    com.codetrio.spatialflow.data.muzo.MuzoAccountManager
+                        .resolveMediaRequestHeaders(request.url.toString())
+                        .forEach { (headerName, headerValue) ->
+                            if (request.header(headerName) == null) {
+                                reqBuilder.header(headerName, headerValue)
+                            }
+                        }
+                }
+
+                val reqUrl = request.url.toString()
+                val itxHeaders = com.codetrio.spatialflow.data.innertube.InnerTubeXResolver.headersFor(reqUrl)
+                if (!itxHeaders.isNullOrEmpty()) {
+                    itxHeaders.forEach { (headerName, headerValue) ->
+                        reqBuilder.header(headerName, headerValue)
+                    }
+                }
+
+                val profiled = if (!itxHeaders.isNullOrEmpty()) {
+                    reqBuilder.build()
+                } else {
+                    com.codetrio.spatialflow.util.StreamClientUtils.applyRequestProfile(reqBuilder, request).build()
+                }
                 val isMedia = request.url.host.contains("googlevideo.com")
-                var response = chain.proceed(profiled)
+                val response = chain.proceed(profiled)
                 if (isMedia && response.code == 403) {
-                    // Transparent 403 fallback: strip Origin/Referer and retry with ANDROID_VR client User-Agent
-                    response.close()
-                    val fallbackRequest = request.newBuilder()
-                        .header("User-Agent", com.codetrio.spatialflow.util.StreamClientUtils.USER_AGENT_ANDROID_VR)
-                        .removeHeader("Origin")
-                        .removeHeader("Referer")
-                        .build()
-                    response = chain.proceed(fallbackRequest)
+                    com.codetrio.spatialflow.data.innertube.InnerTubeXResolver.onRefused(reqUrl)
+                    android.util.Log.w("MediaModule", "GoogleVideo rejected media stream with HTTP 403 Forbidden for client=${request.url.queryParameter("c")}")
                 }
                 response
             }
@@ -71,7 +111,8 @@ object MediaModule {
         cache: SimpleCache,
         httpDataSourceFactory: androidx.media3.datasource.okhttp.OkHttpDataSource.Factory
     ): CacheDataSource.Factory {
-        val defaultUpstreamFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
+        val chunkedHttpFactory = com.codetrio.spatialflow.data.innertube.ChunkedRangeDataSource.Factory(httpDataSourceFactory)
+        val defaultUpstreamFactory = DefaultDataSource.Factory(context, chunkedHttpFactory)
         return CacheDataSource.Factory()
             .setCache(cache)
             .setUpstreamDataSourceFactory(defaultUpstreamFactory)
@@ -85,9 +126,12 @@ object MediaModule {
         cacheDataSourceFactory: CacheDataSource.Factory,
         httpDataSourceFactory: androidx.media3.datasource.okhttp.OkHttpDataSource.Factory
     ): com.codetrio.spatialflow.data.sourcepool.SchemeRoutingDataSource.Factory {
-        val directFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
+        val chunkedHttpFactory = com.codetrio.spatialflow.data.innertube.ChunkedRangeDataSource.Factory(httpDataSourceFactory)
+        val directFactory = DefaultDataSource.Factory(context, chunkedHttpFactory)
         val deezerFactory = com.codetrio.spatialflow.data.deezer.DeezerDecryptingDataSource.Factory(httpDataSourceFactory)
-        val tidalDashFactory = com.codetrio.spatialflow.data.tidal.TidalProgressiveDashDataSource.Factory(okhttp3.OkHttpClient())
+        val tidalDashFactory = com.codetrio.spatialflow.data.tidal.TidalProgressiveDashDataSource.Factory(
+            com.codetrio.spatialflow.data.network.NetworkHub.baseClient
+        )
         return com.codetrio.spatialflow.data.sourcepool.SchemeRoutingDataSource.Factory(
             directFactory = directFactory,
             cachedFactory = cacheDataSourceFactory,
@@ -105,8 +149,43 @@ object MediaModule {
 
 @dagger.hilt.EntryPoint
 @InstallIn(SingletonComponent::class)
+@OptIn(UnstableApi::class)
 interface MediaEntryPoint {
     fun cacheDataSourceFactory(): CacheDataSource.Factory
     fun playbackDataSourceFactory(): com.codetrio.spatialflow.data.sourcepool.SchemeRoutingDataSource.Factory
     fun simpleCache(): SimpleCache
+}
+
+/**
+ * Thread-safe, dynamically resizable [CacheEvictor] wrapping [LeastRecentlyUsedCacheEvictor]
+ * so quota changes in Settings take effect immediately without restarting the app.
+ */
+@OptIn(UnstableApi::class)
+internal class DynamicSongCacheEvictor(initialMaxBytes: Long) : CacheEvictor {
+    @Volatile
+    private var delegate: LeastRecentlyUsedCacheEvictor = LeastRecentlyUsedCacheEvictor(initialMaxBytes)
+
+    fun updateMaxBytes(newMaxBytes: Long) {
+        delegate = LeastRecentlyUsedCacheEvictor(newMaxBytes)
+    }
+
+    override fun requiresCacheSpanTouches(): Boolean = delegate.requiresCacheSpanTouches()
+
+    override fun onCacheInitialized() = delegate.onCacheInitialized()
+
+    override fun onStartFile(cache: Cache, key: String, position: Long, length: Long) {
+        delegate.onStartFile(cache, key, position, length)
+    }
+
+    override fun onSpanAdded(cache: Cache, span: CacheSpan) {
+        delegate.onSpanAdded(cache, span)
+    }
+
+    override fun onSpanRemoved(cache: Cache, span: CacheSpan) {
+        delegate.onSpanRemoved(cache, span)
+    }
+
+    override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) {
+        delegate.onSpanTouched(cache, oldSpan, newSpan)
+    }
 }

@@ -5,6 +5,8 @@
 
 package com.codetrio.spatialflow.ui.settings
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -16,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,26 +27,25 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -53,6 +55,7 @@ import com.codetrio.spatialflow.domain.model.CategoryCacheInfo
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -71,8 +74,378 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.codetrio.spatialflow.R
+import com.codetrio.spatialflow.ui.SettingsViewModel
+import com.codetrio.spatialflow.ui.SnackbarController
+import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
+
+@Composable
+fun MusicManagementScreen(
+    navController: NavController,
+    viewModel: SettingsViewModel,
+    playerSharedViewModel: PlayerSharedViewModel,
+    onAddPathClick: () -> Unit,
+    onDownloadFolderClick: () -> Unit,
+    onAddHiddenFolderClick: () -> Unit
+) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        SettingsScaffold(
+            title = "Music Management",
+            onBack = { navController.popBackStack() }
+        ) { paddingValues ->
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(paddingValues),
+                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 120.dp)
+            ) {
+                item(key = "library_sources", contentType = "library_sources") {
+                    val libraryPaths by viewModel.libraryPaths.collectAsStateWithLifecycle()
+                    LibrarySourcesSectionContent(
+                        libraryPaths = libraryPaths,
+                        onRemovePath = { viewModel.removeLibraryPath(it) },
+                        onAddPathClick = onAddPathClick
+                    )
+                }
+
+                item(key = "audio_filtering", contentType = "audio_filtering") {
+                    val ignoreShortAudio by viewModel.ignoreShortAudio.collectAsStateWithLifecycle()
+                    val ignoreShortAudioDuration by viewModel.ignoreShortAudioDuration.collectAsStateWithLifecycle()
+                    AudioFilteringSectionContent(
+                        ignoreShortAudio = ignoreShortAudio,
+                        onIgnoreShortAudioChange = { viewModel.setIgnoreShortAudio(it) },
+                        ignoreShortAudioDuration = ignoreShortAudioDuration,
+                        onIgnoreShortAudioDurationChange = { viewModel.setIgnoreShortAudioDuration(it) }
+                    )
+                }
+
+                item(key = "hidden_folders", contentType = "hidden_folders") {
+                    val hiddenFolders by viewModel.hiddenFolders.collectAsStateWithLifecycle()
+                    HiddenFoldersSectionContent(
+                        hiddenFolders = hiddenFolders,
+                        onAddHiddenFolderClick = onAddHiddenFolderClick,
+                        onRemoveHiddenFolder = { viewModel.removeHiddenFolder(it) }
+                    )
+                }
+
+                item(key = "downloads_folder", contentType = "downloads_folder") {
+                    val downloadFolder by viewModel.downloadFolder.collectAsStateWithLifecycle()
+                    DownloadsFolderSectionContent(
+                        downloadFolder = downloadFolder,
+                        onDownloadFolderClick = onDownloadFolderClick
+                    )
+                }
+
+                item(key = "storage_cache", contentType = "storage_cache") {
+                    val cacheBreakdown by viewModel.cacheBreakdown.collectAsStateWithLifecycle()
+                    val songCacheMaxSize by viewModel.songCacheMaxSize.collectAsStateWithLifecycle()
+                    val imageCacheMaxSize by viewModel.imageCacheMaxSize.collectAsStateWithLifecycle()
+                    val songCacheSize by viewModel.songCacheSize.collectAsStateWithLifecycle()
+                    val imageCacheSize by viewModel.imageCacheSize.collectAsStateWithLifecycle()
+                    StorageCacheSectionContent(
+                        cacheBreakdown = cacheBreakdown,
+                        onClearCategory = { category ->
+                            viewModel.clearCategoryCache(category) {
+                                SnackbarController.showMessage("${category.displayName} cleared")
+                            }
+                        },
+                        onClearAllCaches = {
+                            viewModel.clearAllCaches {
+                                SnackbarController.showMessage("All cache cleared")
+                            }
+                        },
+                        onRefreshCache = { viewModel.calculateCacheSize() },
+                        songCacheSize = songCacheSize,
+                        imageCacheSize = imageCacheSize,
+                        onClearSongCache = {
+                            viewModel.clearSongCache {
+                                SnackbarController.showMessage("Song cache cleared")
+                            }
+                        },
+                        onClearImageCache = {
+                            viewModel.clearImageCache {
+                                SnackbarController.showMessage("Image cache cleared")
+                            }
+                        },
+                        songCacheMaxSize = songCacheMaxSize,
+                        onSongCacheMaxSizeChange = { viewModel.setSongCacheMaxSize(it) },
+                        imageCacheMaxSize = imageCacheMaxSize,
+                        onImageCacheMaxSizeChange = { viewModel.setImageCacheMaxSize(it) },
+                        reclaimableBytes = 0L,
+                        onSmartTrimClick = {},
+                        smartTrimOnStartup = true,
+                        onSmartTrimOnStartupChange = {}
+                    )
+                }
+
+                item(key = "database_scanning", contentType = "database_scanning") {
+                    DatabaseScanningSectionContent(
+                        onRescanClick = {
+                            viewModel.performFullScan(playerSharedViewModel) {
+                                SnackbarController.showMessage("Library rescan complete")
+                            }
+                        },
+                        onRebuildDatabaseClick = {
+                            viewModel.rebuildDatabase(playerSharedViewModel) {
+                                SnackbarController.showMessage("Database rebuilt successfully")
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        ScopedLibraryScanningOverlay(viewModel = viewModel)
+    }
+}
+
+@Composable
+private fun ScopedLibraryScanningOverlay(viewModel: SettingsViewModel) {
+    val isScanning by viewModel.isLibraryScanning.collectAsStateWithLifecycle()
+    if (isScanning) {
+        LibraryScanningOverlay()
+    }
+}
+
+@Composable
+private fun LibraryScanningOverlay() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.5f))
+            .clickable(enabled = false) {},
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            modifier = Modifier.padding(32.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                LoadingIndicator(
+                    modifier = Modifier.size(44.dp),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "Scanning & syncing library...",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibrarySourcesSectionContent(
+    libraryPaths: List<String>,
+    onRemovePath: (String) -> Unit,
+    onAddPathClick: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsHeader(stringResource(R.string.settings_header_library))
+        SettingsGroupCard(buildList {
+            add { LibrarySourceHeader() }
+            libraryPaths.forEach { path ->
+                add { LibraryPathRow(path, onRemovePath) }
+            }
+            if (libraryPaths.isEmpty()) {
+                add { LibraryPathRow(stringResource(R.string.setting_music_source_default), null) }
+            }
+            add { AddMorePathRow(onAddPathClick) }
+        })
+    }
+}
+
+@Composable
+private fun AudioFilteringSectionContent(
+    ignoreShortAudio: Boolean,
+    onIgnoreShortAudioChange: (Boolean) -> Unit,
+    ignoreShortAudioDuration: Float,
+    onIgnoreShortAudioDurationChange: (Float) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsHeader("Audio Filtering")
+        SettingsGroupCard(buildList {
+            add {
+                IgnoreShortAudioRow(ignoreShortAudio, onIgnoreShortAudioChange)
+            }
+            if (ignoreShortAudio) {
+                add {
+                    IgnoreShortAudioDurationRow(ignoreShortAudioDuration, onIgnoreShortAudioDurationChange)
+                }
+            }
+        })
+    }
+}
+
+@Composable
+private fun HiddenFoldersSectionContent(
+    hiddenFolders: List<String>,
+    onAddHiddenFolderClick: () -> Unit,
+    onRemoveHiddenFolder: (String) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsHeader("Hidden Folders")
+        SettingsGroupCard(buildList {
+            hiddenFolders.forEach { folder ->
+                add { HiddenFolderRow(folder, onRemoveHiddenFolder) }
+            }
+            if (hiddenFolders.isEmpty()) {
+                add {
+                    ListItem(
+                        headlineContent = { Text("No folders blacklisted", style = MaterialTheme.typography.bodyLarge) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+            }
+            add {
+                AddHiddenFolderRow(onAddHiddenFolderClick)
+            }
+        })
+    }
+}
+
+@Composable
+private fun DownloadsFolderSectionContent(
+    downloadFolder: String?,
+    onDownloadFolderClick: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsHeader("Downloads")
+        SettingsGroupCard(listOf(
+            { DownloadFolderRow(downloadFolder, onDownloadFolderClick) }
+        ))
+    }
+}
+
+@Composable
+private fun StorageCacheSectionContent(
+    cacheBreakdown: CacheBreakdown?,
+    onClearCategory: ((CacheCategory) -> Unit)?,
+    onClearAllCaches: (() -> Unit)?,
+    onRefreshCache: (() -> Unit)?,
+    songCacheSize: String,
+    imageCacheSize: String,
+    onClearSongCache: () -> Unit,
+    onClearImageCache: () -> Unit,
+    songCacheMaxSize: Int,
+    onSongCacheMaxSizeChange: (Int) -> Unit,
+    imageCacheMaxSize: Int,
+    onImageCacheMaxSizeChange: (Int) -> Unit,
+    reclaimableBytes: Long,
+    onSmartTrimClick: () -> Unit,
+    smartTrimOnStartup: Boolean,
+    onSmartTrimOnStartupChange: (Boolean) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsHeader(stringResource(R.string.settings_header_storage))
+        StorageSmartTrimmingsCard(
+            reclaimableBytes = reclaimableBytes,
+            onSmartTrimClick = onSmartTrimClick,
+            smartTrimOnStartup = smartTrimOnStartup,
+            onSmartTrimOnStartupChange = onSmartTrimOnStartupChange
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        if (cacheBreakdown != null) {
+            ExpressiveCacheOverviewCard(
+                breakdown = cacheBreakdown,
+                onClearAll = { onClearAllCaches?.invoke() },
+                onRefresh = { onRefreshCache?.invoke() }
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            SettingsGroupCard(listOf(
+                {
+                    ExpressiveCacheCategoryRow(
+                        category = CacheCategory.SONGS,
+                        info = cacheBreakdown.categories[CacheCategory.SONGS],
+                        onMaxSizeChange = onSongCacheMaxSizeChange,
+                        onClear = { onClearCategory?.invoke(CacheCategory.SONGS) ?: onClearSongCache() }
+                    )
+                },
+                {
+                    ExpressiveCacheCategoryRow(
+                        category = CacheCategory.IMAGES,
+                        info = cacheBreakdown.categories[CacheCategory.IMAGES],
+                        onMaxSizeChange = onImageCacheMaxSizeChange,
+                        onClear = { onClearCategory?.invoke(CacheCategory.IMAGES) ?: onClearImageCache() }
+                    )
+                },
+                {
+                    ExpressiveCacheCategoryRow(
+                        category = CacheCategory.CANVAS,
+                        info = cacheBreakdown.categories[CacheCategory.CANVAS],
+                        onMaxSizeChange = null,
+                        onClear = { onClearCategory?.invoke(CacheCategory.CANVAS) }
+                    )
+                },
+                {
+                    ExpressiveCacheCategoryRow(
+                        category = CacheCategory.NETWORK_TEMP,
+                        info = cacheBreakdown.categories[CacheCategory.NETWORK_TEMP],
+                        onMaxSizeChange = null,
+                        onClear = { onClearCategory?.invoke(CacheCategory.NETWORK_TEMP) }
+                    )
+                }
+            ))
+        } else {
+            SettingsGroupCard(listOf(
+                { SongCacheSizeRow(songCacheSize, songCacheMaxSize, onSongCacheMaxSizeChange, onClearSongCache) },
+                { ImageCacheSizeRow(imageCacheSize, imageCacheMaxSize, onImageCacheMaxSizeChange, onClearImageCache) }
+            ))
+        }
+    }
+}
+
+@Composable
+private fun DatabaseScanningSectionContent(
+    onRescanClick: () -> Unit,
+    onRebuildDatabaseClick: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsHeader("Database & Scanning")
+        SettingsGroupCard(listOf(
+            {
+                ListItem(
+                    onClick = onRescanClick,
+                    content = {
+                        Column {
+                            Text("Full Library Rescan", style = MaterialTheme.typography.bodyLarge)
+                            Text("Scan local storage for new music files", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
+                    leadingContent = {
+                        Icon(Icons.Default.Refresh, null, tint = MaterialTheme.colorScheme.primary)
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                )
+            },
+            {
+                ListItem(
+                    onClick = onRebuildDatabaseClick,
+                    content = {
+                        Column {
+                            Text("Rebuild Database", style = MaterialTheme.typography.bodyLarge)
+                            Text("Clear media & image caches, then full re-index", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                        }
+                    },
+                    leadingContent = {
+                        Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error)
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                )
+            }
+        ))
+    }
+}
 
 @Composable
 fun MusicManagementScreen(
@@ -103,182 +476,87 @@ fun MusicManagementScreen(
     onRemoveHiddenFolder: (String) -> Unit,
     isScanning: Boolean,
     onRescanClick: () -> Unit,
-    onRebuildDatabaseClick: () -> Unit
+    onRebuildDatabaseClick: () -> Unit,
+    reclaimableBytes: Long = 0L,
+    onSmartTrimClick: () -> Unit = {},
+    smartTrimOnStartup: Boolean = true,
+    onSmartTrimOnStartupChange: (Boolean) -> Unit = {}
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         SettingsScaffold(
             title = "Music Management",
             onBack = { navController.popBackStack() }
         ) { paddingValues ->
-            Column(
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(paddingValues)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = 120.dp)
+                    .padding(paddingValues),
+                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 120.dp)
             ) {
-                SettingsHeader(stringResource(R.string.settings_header_library))
-                SettingsGroupCard(buildList {
-                    add { LibrarySourceHeader() }
-                    libraryPaths.forEach { path ->
-                        add { LibraryPathRow(path, onRemovePath) }
-                    }
-                    if (libraryPaths.isEmpty()) {
-                        add { LibraryPathRow(stringResource(R.string.setting_music_source_default), null) }
-                    }
-                    add { AddMorePathRow(onAddPathClick) }
-                })
-
-                SettingsHeader("Audio Filtering")
-                SettingsGroupCard(buildList {
-                    add {
-                        IgnoreShortAudioRow(ignoreShortAudio, onIgnoreShortAudioChange)
-                    }
-                    if (ignoreShortAudio) {
-                        add {
-                            IgnoreShortAudioDurationRow(ignoreShortAudioDuration, onIgnoreShortAudioDurationChange)
-                        }
-                    }
-                })
-
-                SettingsHeader("Hidden Folders")
-                SettingsGroupCard(buildList {
-                    hiddenFolders.forEach { folder ->
-                        add { HiddenFolderRow(folder, onRemoveHiddenFolder) }
-                    }
-                    if (hiddenFolders.isEmpty()) {
-                        add {
-                            ListItem(
-                                headlineContent = { Text("No folders blacklisted", style = MaterialTheme.typography.bodyLarge) },
-                                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                            )
-                        }
-                    }
-                    add {
-                        AddHiddenFolderRow(onAddHiddenFolderClick)
-                    }
-                })
-
-                SettingsHeader("Downloads")
-                SettingsGroupCard(listOf(
-                    { DownloadFolderRow(downloadFolder, onDownloadFolderClick) }
-                ))
-
-                SettingsHeader(stringResource(R.string.settings_header_storage))
-                if (cacheBreakdown != null) {
-                    ExpressiveCacheOverviewCard(
-                        breakdown = cacheBreakdown,
-                        onClearAll = { onClearAllCaches?.invoke() },
-                        onRefresh = { onRefreshCache?.invoke() }
+                item(key = "library_sources", contentType = "library_sources") {
+                    LibrarySourcesSectionContent(
+                        libraryPaths = libraryPaths,
+                        onRemovePath = onRemovePath,
+                        onAddPathClick = onAddPathClick
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    SettingsGroupCard(buildList {
-                        add {
-                            ExpressiveCacheCategoryRow(
-                                category = CacheCategory.SONGS,
-                                info = cacheBreakdown.categories[CacheCategory.SONGS],
-                                onMaxSizeChange = onSongCacheMaxSizeChange,
-                                onClear = { onClearCategory?.invoke(CacheCategory.SONGS) ?: onClearSongCache() }
-                            )
-                        }
-                        add {
-                            ExpressiveCacheCategoryRow(
-                                category = CacheCategory.IMAGES,
-                                info = cacheBreakdown.categories[CacheCategory.IMAGES],
-                                onMaxSizeChange = onImageCacheMaxSizeChange,
-                                onClear = { onClearCategory?.invoke(CacheCategory.IMAGES) ?: onClearImageCache() }
-                            )
-                        }
-                        add {
-                            ExpressiveCacheCategoryRow(
-                                category = CacheCategory.CANVAS,
-                                info = cacheBreakdown.categories[CacheCategory.CANVAS],
-                                onMaxSizeChange = null,
-                                onClear = { onClearCategory?.invoke(CacheCategory.CANVAS) }
-                            )
-                        }
-                        add {
-                            ExpressiveCacheCategoryRow(
-                                category = CacheCategory.NETWORK_TEMP,
-                                info = cacheBreakdown.categories[CacheCategory.NETWORK_TEMP],
-                                onMaxSizeChange = null,
-                                onClear = { onClearCategory?.invoke(CacheCategory.NETWORK_TEMP) }
-                            )
-                        }
-                    })
-                } else {
-                    SettingsGroupCard(buildList {
-                        add { SongCacheSizeRow(songCacheSize, songCacheMaxSize, onSongCacheMaxSizeChange, onClearSongCache) }
-                        add { ImageCacheSizeRow(imageCacheSize, imageCacheMaxSize, onImageCacheMaxSizeChange, onClearImageCache) }
-                    })
                 }
 
-                SettingsHeader("Database & Scanning")
-                SettingsGroupCard(buildList {
-                    add {
-                        ListItem(
-                            onClick = onRescanClick,
-                            content = {
-                                Column {
-                                    Text("Full Library Rescan", style = MaterialTheme.typography.bodyLarge)
-                                    Text("Scan local storage for new music files", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            },
-                            leadingContent = {
-                                Icon(Icons.Default.Refresh, null, tint = MaterialTheme.colorScheme.primary)
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                        )
-                    }
-                    add {
-                        ListItem(
-                            onClick = onRebuildDatabaseClick,
-                            content = {
-                                Column {
-                                    Text("Rebuild Database", style = MaterialTheme.typography.bodyLarge)
-                                    Text("Clear media & image caches, then full re-index", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                                }
-                            },
-                            leadingContent = {
-                                Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error)
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                        )
-                    }
-                })
+                item(key = "audio_filtering", contentType = "audio_filtering") {
+                    AudioFilteringSectionContent(
+                        ignoreShortAudio = ignoreShortAudio,
+                        onIgnoreShortAudioChange = onIgnoreShortAudioChange,
+                        ignoreShortAudioDuration = ignoreShortAudioDuration,
+                        onIgnoreShortAudioDurationChange = onIgnoreShortAudioDurationChange
+                    )
+                }
+
+                item(key = "hidden_folders", contentType = "hidden_folders") {
+                    HiddenFoldersSectionContent(
+                        hiddenFolders = hiddenFolders,
+                        onAddHiddenFolderClick = onAddHiddenFolderClick,
+                        onRemoveHiddenFolder = onRemoveHiddenFolder
+                    )
+                }
+
+                item(key = "downloads_folder", contentType = "downloads_folder") {
+                    DownloadsFolderSectionContent(
+                        downloadFolder = downloadFolder,
+                        onDownloadFolderClick = onDownloadFolderClick
+                    )
+                }
+
+                item(key = "storage_cache", contentType = "storage_cache") {
+                    StorageCacheSectionContent(
+                        cacheBreakdown = cacheBreakdown,
+                        onClearCategory = onClearCategory,
+                        onClearAllCaches = onClearAllCaches,
+                        onRefreshCache = onRefreshCache,
+                        songCacheSize = songCacheSize,
+                        imageCacheSize = imageCacheSize,
+                        onClearSongCache = onClearSongCache,
+                        onClearImageCache = onClearImageCache,
+                        songCacheMaxSize = songCacheMaxSize,
+                        onSongCacheMaxSizeChange = onSongCacheMaxSizeChange,
+                        imageCacheMaxSize = imageCacheMaxSize,
+                        onImageCacheMaxSizeChange = onImageCacheMaxSizeChange,
+                        reclaimableBytes = reclaimableBytes,
+                        onSmartTrimClick = onSmartTrimClick,
+                        smartTrimOnStartup = smartTrimOnStartup,
+                        onSmartTrimOnStartupChange = onSmartTrimOnStartupChange
+                    )
+                }
+
+                item(key = "database_scanning", contentType = "database_scanning") {
+                    DatabaseScanningSectionContent(
+                        onRescanClick = onRescanClick,
+                        onRebuildDatabaseClick = onRebuildDatabaseClick
+                    )
+                }
             }
         }
 
         if (isScanning) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.5f))
-                    .clickable(enabled = false) {},
-                contentAlignment = Alignment.Center
-            ) {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    modifier = Modifier.padding(32.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = "Scanning & syncing library...",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
+            LibraryScanningOverlay()
         }
     }
 }
@@ -567,7 +845,7 @@ fun CacheSizeRow(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showDialog = false }, shapes = ExpressiveButtonTokens.shapes()) { Text("Cancel") }
             }
         )
     }
@@ -627,7 +905,7 @@ fun CacheSizeRow(
             }
         },
         trailingContent = {
-            IconButton(onClick = onClear) {
+            IconButton(onClick = onClear, shapes = ExpressiveButtonTokens.iconShapes()) {
                 Icon(
                     imageVector = Icons.Default.Delete,
                     contentDescription = "Clear Cache",
@@ -717,13 +995,14 @@ fun ExpressiveCacheOverviewCard(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
-                    )
+                    ),
+                    shapes = ExpressiveButtonTokens.shapes()
                 ) {
                     Text("Clear All")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showConfirmDialog = false }) {
+                TextButton(onClick = { showConfirmDialog = false }, shapes = ExpressiveButtonTokens.shapes()) {
                     Text("Cancel")
                 }
             }
@@ -768,7 +1047,7 @@ fun ExpressiveCacheOverviewCard(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onRefresh) {
+                    IconButton(onClick = onRefresh, shapes = ExpressiveButtonTokens.iconShapes()) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = "Refresh Cache Sizes",
@@ -781,7 +1060,8 @@ fun ExpressiveCacheOverviewCard(
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = MaterialTheme.colorScheme.errorContainer,
                             contentColor = MaterialTheme.colorScheme.onErrorContainer
-                        )
+                        ),
+                        shapes = ExpressiveButtonTokens.shapes()
                     ) {
                         Icon(
                             imageVector = Icons.Default.Delete,
@@ -869,7 +1149,7 @@ fun ExpressiveCacheCategoryRow(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showDialog = false }, shapes = ExpressiveButtonTokens.shapes()) { Text("Cancel") }
             }
         )
     }
@@ -932,7 +1212,7 @@ fun ExpressiveCacheCategoryRow(
             }
         },
         trailingContent = {
-            IconButton(onClick = onClear) {
+            IconButton(onClick = onClear, shapes = ExpressiveButtonTokens.iconShapes()) {
                 Icon(
                     imageVector = Icons.Default.Delete,
                     contentDescription = "Clear ${category.displayName}",
@@ -942,4 +1222,131 @@ fun ExpressiveCacheCategoryRow(
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
     )
+}
+
+@Composable
+fun StorageSmartTrimmingsCard(
+    reclaimableBytes: Long,
+    onSmartTrimClick: () -> Unit,
+    smartTrimOnStartup: Boolean,
+    onSmartTrimOnStartupChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        )
+    ) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteSweep,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Storage Smart Trimmings",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Prunes orphaned temp audio, canvas chunks, and stale logs",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "Reclaimable Stale Data",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val formattedSize = remember(reclaimableBytes) {
+                            if (reclaimableBytes <= 0) "0 B (Clean)"
+                            else formatBytesToReadable(reclaimableBytes)
+                        }
+                        Text(
+                            text = formattedSize,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = if (reclaimableBytes > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    FilledTonalButton(
+                        onClick = onSmartTrimClick,
+                        enabled = true,
+                        shapes = ExpressiveButtonTokens.shapes()
+                    ) {
+                        Text("Trim Now")
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Smart Auto-Trim on Startup",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Clean up temporary buffers every time SpatialFlow launches",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = smartTrimOnStartup,
+                    onCheckedChange = onSmartTrimOnStartupChange
+                )
+            }
+        }
+    }
+}
+
+private fun formatBytesToReadable(bytes: Long): String {
+    if (bytes <= 0) return "0 B"
+    val units = arrayOf("B", "KB", "MB", "GB")
+    var digitGroups = (Math.log10(bytes.toDouble()) / Math.log10(1024.0)).toInt()
+    if (digitGroups >= units.size) digitGroups = units.size - 1
+    return String.format(java.util.Locale.US, "%.1f %s", bytes / Math.pow(1024.0, digitGroups.toDouble()), units[digitGroups])
 }

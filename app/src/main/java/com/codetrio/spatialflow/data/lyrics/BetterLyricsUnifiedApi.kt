@@ -44,7 +44,7 @@ object BetterLyricsUnifiedApi {
         var legatoSynced: LyricsResult? = null
     )
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = com.codetrio.spatialflow.data.network.NetworkHub.newApiBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
@@ -128,12 +128,12 @@ object BetterLyricsUnifiedApi {
                     return fetchUnifiedStream(context, track, isRetry = true)
                 }
 
-                if (!response.isSuccessful || response.body == null) {
+                if (!response.isSuccessful) {
                     Log.w(TAG, "Unified API stream failed: HTTP ${response.code}")
                     return bundle
                 }
 
-                val reader = BufferedReader(InputStreamReader(response.body!!.byteStream()))
+                val reader = BufferedReader(InputStreamReader(response.body.byteStream()))
                 var currentEvent = ""
                 val dataBuffer = StringBuilder()
 
@@ -300,8 +300,9 @@ object BetterLyricsUnifiedApi {
     }
 
     private fun buildCacheKey(track: TrackMetadata): String {
-        return if (!track.videoId.isNullOrBlank()) {
-            track.videoId!!
+        val videoId = track.videoId
+        return if (!videoId.isNullOrBlank()) {
+            videoId
         } else {
             "${track.cleanedArtist.lowercase()}_${track.cleanedTitle.lowercase()}"
         }

@@ -2,6 +2,7 @@
 
 package com.codetrio.spatialflow.ui.spotify
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -45,7 +46,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -58,6 +59,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.res.painterResource
+import com.codetrio.spatialflow.R
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,10 +82,11 @@ import androidx.navigation.NavController
 import com.codetrio.spatialflow.data.spotify.SpotifyTrack
 import com.codetrio.spatialflow.data.spotify.thumbnailUrl
 import com.codetrio.spatialflow.ui.SnackbarController
-import com.codetrio.spatialflow.ui.components.ExplicitBadge
+import androidx.compose.material.icons.rounded.Explicit
 import com.codetrio.spatialflow.ui.explore.AdaptiveDetailContainer
 import com.codetrio.spatialflow.ui.explore.ImageSemanticSize
 import com.codetrio.spatialflow.ui.explore.SpatialImage
+import com.codetrio.spatialflow.ui.theme.stableStatusBarsPadding
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import com.codetrio.spatialflow.viewmodel.SpotifyPlaylistViewModel
 import kotlinx.coroutines.launch
@@ -154,16 +158,19 @@ fun SpotifyPlaylistScreen(
                     modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator(
-                        color = MaterialTheme.colorScheme.primary,
-                        strokeWidth = 3.dp
+                    LoadingIndicator(
+                        modifier = Modifier.size(48.dp),
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
             }
 
             is SpotifyScreenState.Error -> {
                 Box(
-                    modifier = modifier.fillMaxSize().padding(24.dp),
+                    modifier = modifier
+                        .fillMaxSize()
+                        .stableStatusBarsPadding()
+                        .padding(24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(
@@ -178,8 +185,7 @@ fun SpotifyPlaylistScreen(
                         )
                         Button(
                             onClick = spotifyPlaylistViewModel::reload,
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
+                            shapes = ExpressiveButtonTokens.shapes()) {
                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("Retry")
@@ -212,72 +218,178 @@ fun SpotifyPlaylistScreen(
                     onDownloadClick = { showDownloadSheet = true },
                     onBack = { navController.navigateUp() },
                     headerActions = {
-                            
-                        SpotifyExpressiveButtonGroup(
-                            isResolvingAll = isResolvingAll,
-                            hasTracks = tracks.isNotEmpty(),
-                            onPlayAllClick = {
-                                if (isResolvingAll || tracks.isEmpty()) return@SpotifyExpressiveButtonGroup
-                                isResolvingAll = true
-                                scope.launch {
-                                    val firstTrack = tracks.firstOrNull()
-                                    val firstSong = firstTrack?.resolveForPlayback()
-                                    if (firstSong == null) {
-                                        SnackbarController.showMessage("No YouTube Music match found for playlist")
-                                    } else {
-                                        playerViewModel.setQueue(
-                                            com.codetrio.spatialflow.player.queue.StaticQueue(
-                                                currentTitle = title,
-                                                initialItems = listOf(firstSong),
-                                                startIndex = 0
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SpotifyExpressiveButtonGroup(
+                                isResolvingAll = isResolvingAll,
+                                hasTracks = tracks.isNotEmpty(),
+                                onPlayAllClick = {
+                                    if (isResolvingAll || tracks.isEmpty()) return@SpotifyExpressiveButtonGroup
+                                    isResolvingAll = true
+                                    scope.launch {
+                                        val firstTrack = tracks.firstOrNull()
+                                        val firstSong = firstTrack?.resolveForPlayback()
+                                        if (firstSong == null) {
+                                            SnackbarController.showMessage("No YouTube Music match found for playlist")
+                                        } else {
+                                            playerViewModel.setQueue(
+                                                com.codetrio.spatialflow.player.queue.StaticQueue(
+                                                    currentTitle = title,
+                                                    initialItems = listOf(firstSong),
+                                                    startIndex = 0
+                                                )
                                             )
-                                        )
-                                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                            val nextResolved = tracks.drop(1).resolveBatchForPlayback(30)
-                                            if (nextResolved.isNotEmpty()) {
-                                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                                    playerViewModel.addSongsToQueue(nextResolved)
+                                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                                val nextResolved = tracks.drop(1).resolveBatchForPlayback(30)
+                                                if (nextResolved.isNotEmpty()) {
+                                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                                        playerViewModel.addSongsToQueue(nextResolved)
+                                                    }
                                                 }
                                             }
                                         }
+                                        isResolvingAll = false
                                     }
-                                    isResolvingAll = false
-                                }
-                            },
-                            onShuffleClick = {
-                                if (isResolvingAll || tracks.isEmpty()) return@SpotifyExpressiveButtonGroup
-                                isResolvingAll = true
-                                scope.launch {
-                                    val shuffled = tracks.shuffled()
-                                    val firstTrack = shuffled.firstOrNull()
-                                    val firstSong = firstTrack?.resolveForPlayback()
-                                    if (firstSong == null) {
-                                        SnackbarController.showMessage("No YouTube Music match found for playlist")
-                                    } else {
-                                        playerViewModel.setQueue(
-                                            com.codetrio.spatialflow.player.queue.StaticQueue(
-                                                currentTitle = "$title (Shuffled)",
-                                                initialItems = listOf(firstSong),
-                                                startIndex = 0
+                                },
+                                onShuffleClick = {
+                                    if (isResolvingAll || tracks.isEmpty()) return@SpotifyExpressiveButtonGroup
+                                    isResolvingAll = true
+                                    scope.launch {
+                                        val shuffled = tracks.shuffled()
+                                        val firstTrack = shuffled.firstOrNull()
+                                        val firstSong = firstTrack?.resolveForPlayback()
+                                        if (firstSong == null) {
+                                            SnackbarController.showMessage("No YouTube Music match found for playlist")
+                                        } else {
+                                            playerViewModel.setQueue(
+                                                com.codetrio.spatialflow.player.queue.StaticQueue(
+                                                    currentTitle = "$title (Shuffled)",
+                                                    initialItems = listOf(firstSong),
+                                                    startIndex = 0
+                                                )
                                             )
-                                        )
-                                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                            val nextResolved = shuffled.drop(1).resolveBatchForPlayback(30)
-                                            if (nextResolved.isNotEmpty()) {
-                                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                                    playerViewModel.addSongsToQueue(nextResolved)
+                                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                                val nextResolved = shuffled.drop(1).resolveBatchForPlayback(30)
+                                                if (nextResolved.isNotEmpty()) {
+                                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                                        playerViewModel.addSongsToQueue(nextResolved)
+                                                    }
                                                 }
                                             }
                                         }
+                                        isResolvingAll = false
                                     }
-                                    isResolvingAll = false
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            // Add to YouTube Music & Local Library Action Button
+                            val isYtLoggedIn = remember(context) { com.codetrio.spatialflow.data.innertube.AccountManager.isLoggedIn(context) }
+                            var isSyncingToYt by remember { mutableStateOf(false) }
+
+                            Button(
+                                onClick = {
+                                    if (isSyncingToYt || tracks.isEmpty()) return@Button
+                                    isSyncingToYt = true
+                                    scope.launch {
+                                        try {
+                                            SnackbarController.showMessage("Resolving tracks for YouTube Music & Library...")
+                                            val resolvedSongs = tracks.resolveBatchForPlayback(tracks.size.coerceAtMost(100))
+                                            if (resolvedSongs.isEmpty()) {
+                                                SnackbarController.showMessage("Could not match tracks to YouTube Music")
+                                            } else {
+                                                if (isYtLoggedIn) {
+                                                    val videoIds = resolvedSongs.mapNotNull { it.videoId }
+                                                    val result = com.codetrio.spatialflow.data.innertube.PlaylistSyncManager.createPlaylist(
+                                                        title = title,
+                                                        description = "Imported from Spotify playlist: $title",
+                                                        privacyStatus = "PRIVATE",
+                                                        initialVideoIds = videoIds
+                                                    )
+                                                    result.onSuccess {
+                                                        android.util.Log.d("SpotifyPlaylist", "Successfully created YouTube Music playlist")
+                                                    }.onFailure { e ->
+                                                        android.util.Log.e("SpotifyPlaylist", "Failed creating remote playlist", e)
+                                                    }
+                                                }
+
+                                                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                                    val db = com.codetrio.spatialflow.data.db.MusicDatabase.getDatabase(context)
+                                                    val playlistDao = db.playlistDao()
+                                                    val playlistEntity = com.codetrio.spatialflow.data.db.PlaylistEntity(
+                                                        title = title,
+                                                        thumbnailUrl = playlist?.thumbnailUrl(),
+                                                        createdAt = System.currentTimeMillis()
+                                                    )
+                                                    val pId = playlistDao.insertPlaylist(playlistEntity)
+                                                    val songEntities = resolvedSongs.mapIndexed { idx, s ->
+                                                        com.codetrio.spatialflow.data.db.PlaylistSongEntity(
+                                                            playlistId = pId,
+                                                            songId = s.videoId ?: s.id.toString(),
+                                                            title = s.title,
+                                                            artist = s.artist,
+                                                            album = title,
+                                                            duration = s.duration,
+                                                            thumbnailUrl = s.thumbnailUrl,
+                                                            position = idx
+                                                        )
+                                                    }
+                                                    playlistDao.insertPlaylistSongs(songEntities)
+                                                }
+                                                val msg = if (isYtLoggedIn) {
+                                                    "Added '$title' to YouTube Music & Library (${resolvedSongs.size} tracks)"
+                                                } else {
+                                                    "Saved '$title' to Local Library (${resolvedSongs.size} tracks)"
+                                                }
+                                                SnackbarController.showMessage(msg)
+                                            }
+                                        } catch (e: Exception) {
+                                            SnackbarController.showMessage("Failed to add playlist: ${e.localizedMessage ?: "Unknown error"}")
+                                        } finally {
+                                            isSyncingToYt = false
+                                        }
+                                    }
+                                },
+                                enabled = !isSyncingToYt && tracks.isNotEmpty(),
+                                shapes = ExpressiveButtonTokens.shapes(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    if (isSyncingToYt) {
+                                        LoadingIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.primary)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Syncing to YouTube & Library...", style = MaterialTheme.typography.labelMedium)
+                                    } else {
+                                        Icon(
+                                            painter = painterResource(id = R.drawable.ic_youtube_music),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = Color.Unspecified
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = if (isYtLoggedIn) "Add to YouTube Music & Library" else "Save to Local Library",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                            }
+                        }
                     }
                 ) {
-                item {
+                item(key = "sp-playlist-divider", contentType = "divider") {
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
@@ -285,7 +397,7 @@ fun SpotifyPlaylistScreen(
                 }
 
                 if (errorMessage != null && tracks.isNotEmpty()) {
-                    item {
+                    item(key = "sp-playlist-partial-error", contentType = "error_banner") {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -298,8 +410,7 @@ fun SpotifyPlaylistScreen(
                             )
                             OutlinedButton(
                                 onClick = spotifyPlaylistViewModel::reload,
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
+                                shapes = ExpressiveButtonTokens.shapes()) {
                                 Text("Retry remaining", style = MaterialTheme.typography.labelSmall)
                             }
                         }
@@ -482,9 +593,8 @@ private fun SpotifyExpressiveButtonGroup(
                 label = "PlayAllButtonContent"
             ) { resolving ->
                 if (resolving) {
-                    CircularProgressIndicator(
+                    LoadingIndicator(
                         modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 } else {
@@ -608,7 +718,14 @@ private fun SpotifyTrackDetailItem(
             Spacer(modifier = Modifier.height(1.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (track.explicit) {
-                    ExplicitBadge(modifier = Modifier.padding(end = 6.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.Explicit,
+                        contentDescription = "Explicit",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .size(17.dp)
+                    )
                 }
                 val artistText = track.artists.joinToString { it.name }.ifBlank { "Unknown Artist" }
                 val formattedDur = formatSpotifyDuration(track.durationMs)
@@ -638,9 +755,8 @@ private fun SpotifyTrackDetailItem(
             label = "TrackResolvingIndicator"
         ) { resolving ->
             if (resolving) {
-                CircularProgressIndicator(
+                LoadingIndicator(
                     modifier = Modifier.size(20.dp),
-                    strokeWidth = 2.dp,
                     color = MaterialTheme.colorScheme.primary
                 )
             } else {

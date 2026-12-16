@@ -28,6 +28,7 @@ object SourcePoolSecurity {
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun createEncryptedPrefs(context: Context): SharedPreferences {
         return try {
             val masterKey = MasterKey.Builder(context)
@@ -69,49 +70,15 @@ object SourcePoolSecurity {
     }
 
     /**
-     * Retrieves the stored API key for HTTPS Bearer authorization.
-     * Returns null if no key has been configured by the user.
+     * Stored personal BYOK API key is disabled. Community gateway is the unified access model.
      */
-    fun getApiKey(context: Context): String? {
-        val prefs = getPrefs(context)
-        val key = prefs.getString(PREF_KEY_TOKEN, null)
-        return if (key.isNullOrBlank()) null else key.trim()
-    }
+    fun getApiKey(context: Context): String? = null
 
-    /**
-     * Returns true if a valid personal API key is configured.
-     * Guaranteed to never expose the key string.
-     */
-    fun isKeyConfigured(context: Context): Boolean {
-        return !getApiKey(context).isNullOrBlank()
-    }
+    fun isKeyConfigured(context: Context): Boolean = false
 
-    /**
-     * Updates the API key in hardware-encrypted storage.
-     */
-    fun setApiKey(context: Context, key: String?) {
-        getPrefs(context).edit {
-            if (key.isNullOrBlank()) {
-                remove(PREF_KEY_TOKEN)
-            } else {
-                putString(PREF_KEY_TOKEN, key.trim())
-            }
-        }
-    }
-
-    /**
-     * Wipes the stored credentials completely.
-     */
     fun clearApiKey(context: Context) {
-        getPrefs(context).edit { remove(PREF_KEY_TOKEN) }
-    }
-
-    /**
-     * Scoped execution helper for performing authenticated actions without
-     * leaking credentials into longer-lived scopes.
-     */
-    inline fun <T> withApiKey(context: Context, block: (String) -> T): T? {
-        val key = getApiKey(context) ?: return null
-        return block(key)
+        try {
+            getPrefs(context).edit { remove(PREF_KEY_TOKEN) }
+        } catch (_: Exception) {}
     }
 }

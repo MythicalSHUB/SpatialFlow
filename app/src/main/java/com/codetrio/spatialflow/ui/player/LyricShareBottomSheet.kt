@@ -1,69 +1,100 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.player
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.IconButtonDefaults
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.FrameLayout
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.filled.FormatAlignRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FormatAlignCenter
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.MusicOff
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -72,27 +103,57 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.lyrics.LyricLine
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.ui.SnackbarController
+import com.codetrio.spatialflow.ui.player.canvas.CanvasArtwork
+import com.codetrio.spatialflow.ui.player.share.LyricsShareSession
+import com.codetrio.spatialflow.ui.player.share.ShareFlight
+import com.codetrio.spatialflow.ui.player.share.ShareFlightSource
+import com.codetrio.spatialflow.ui.player.share.ShareSong
+import com.codetrio.spatialflow.ui.player.share.pressBounce
+import com.codetrio.spatialflow.ui.player.share.shake
 import com.codetrio.spatialflow.util.ComposeToImage
+import com.codetrio.spatialflow.util.LyricsVideoExporter
+import com.codetrio.spatialflow.util.computeLyricsVideoClipWindow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/** Sweep delay for cascading selection ripple */
+private const val SweepStepMs = 28L
+
+/** PopupSpring for sheet physics */
+private val PopupSpring = spring<Float>(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = Spring.StiffnessLow,
+    visibilityThreshold = 0.0005f,
+)
 
 /**
- * Apple Music Styled Lyrics Share Bottom Sheet.
- * Implements official Apple Music interaction and motion (Screenrecorder-2026-10-12-15-55-54-353.mp4):
- * - Clean header: "X Line(s) Selected", character count ("X of 150 characters").
- * - Segmented list of lyric lines with borderless rounded bubbles and spring selection animation.
- * - Direct share targets (General Share, WhatsApp, Instagram Stories, Copy Text).
- * - Expandable studio customization (Aspect ratio, Theme, Alignment).
+ * SpatialFlow's Native Lyrics Share Bottom Sheet powered by the spring-physics animation system:
+ * - Held line lifts, zooms 1.07x with soft glow, and swoops along a curved trajectory into its row.
+ * - Rows cascade in with easeOutBack overshoot from top (-40dp) and bottom (+40dp).
+ * - Full Apple Music styled Live Card Preview with custom aspect ratio, theme, and alignment controls.
+ * - Direct export actions: Share Image Card (ComposeToImage), Copy Formatted Text, Instagram Story.
+ * - Dismissal plays the master clock in reverse at 2x speed, returning the held line back into the lyrics list.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -100,36 +161,27 @@ fun LyricShareBottomSheet(
     currentSong: SongItem?,
     allLyrics: List<LyricLine>,
     initialLine: LyricLine,
+    canvasArtwork: CanvasArtwork? = null,
+    flightSource: ShareFlightSource? = null,
     onDismiss: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
 
     var isExportingImage by remember { mutableStateOf(false) }
-    var isStudioExpanded by remember { mutableStateOf(true) }
+    var isExportingVideo by remember { mutableStateOf(false) }
+    var videoExportProgress by remember { mutableFloatStateOf(0f) }
+    var videoExportStage by remember { mutableStateOf("Preparing...") }
+    var videoExportJob by remember { mutableStateOf<Job?>(null) }
+    var offscreenHost by remember { mutableStateOf<ViewGroup?>(null) }
+    var step by remember { mutableStateOf(ShareSheetStep.PICK_LYRICS) }
 
     // Filter out interlude lines
     val selectableLyrics = remember(allLyrics) {
         allLyrics.filter { !it.isInterlude && it.content.isNotBlank() }
     }
 
-    val selectedLines = remember {
-        mutableStateListOf<LyricLine>().apply {
-            if (!initialLine.isInterlude && initialLine.content.isNotBlank()) {
-                add(initialLine)
-            } else if (selectableLyrics.isNotEmpty()) {
-                add(selectableLyrics.first())
-            }
-        }
-    }
-
-    val totalCharacters = remember(selectedLines.toList()) {
-        selectedLines.sumOf { it.content.length }
-    }
-
-    // Calculate initial selected index to auto-scroll selection list to tapped line
     val initialIndex = remember(selectableLyrics, initialLine) {
         val idx = selectableLyrics.indexOfFirst {
             it.startTimeMs == initialLine.startTimeMs && it.content == initialLine.content
@@ -137,383 +189,1070 @@ fun LyricShareBottomSheet(
         if (idx >= 0) idx else 0
     }
 
-    val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = maxOf(0, initialIndex - 1)
-    )
+    // ── Unified Session & Master Clock ──
+    val session = remember(currentSong, selectableLyrics, initialIndex) {
+        LyricsShareSession(
+            song = ShareSong(
+                title = currentSong?.title ?: "Unknown Title",
+                artist = currentSong?.artist ?: "Unknown Artist",
+                thumbnailUrl = currentSong?.getAlbumArtUri()?.toString()
+            ),
+            lines = selectableLyrics.map { it.content.trim() },
+            entries = selectableLyrics,
+            held = initialIndex,
+            flightSource = flightSource
+        )
+    }
 
-    LaunchedEffect(initialIndex) {
-        if (initialIndex > 0) {
-            listState.scrollToItem(maxOf(0, initialIndex - 1))
-        }
+    // Bind current theme colors to session so flight and picker match seamlessly
+    val targetRowContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+    val unselectedRowContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.22f)
+    val unselectedRowTextColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+    SideEffect {
+        session.targetRowContainerColor = targetRowContainerColor
+        session.unselectedRowContainerColor = unselectedRowContainerColor
+        session.targetRowTextColor = Color.White
+        session.unselectedRowTextColor = unselectedRowTextColor
+    }
+
+    val selectedLines = remember(session.range, selectableLyrics) {
+        session.range?.mapNotNull { selectableLyrics.getOrNull(it) } ?: emptyList()
+    }
+
+    val totalCharacters = remember(selectedLines) {
+        selectedLines.sumOf { it.content.length }
     }
 
     // Studio Customization State
     var shareOptions by remember { mutableStateOf(LyricsShareImageOptions()) }
+    val isVideoMode = shareOptions.format == LyricsShareFormat.VIDEO
 
-    ModalBottomSheet(
+    val clipWindow = remember(selectedLines, selectableLyrics, currentSong?.duration, isVideoMode) {
+        if (isVideoMode && selectedLines.isNotEmpty()) {
+            computeLyricsVideoClipWindow(selectedLines, selectableLyrics, currentSong?.duration ?: 0L)
+        } else null
+    }
+
+    Dialog(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 6.dp
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // ── TOP HEADER (Matching Apple Music Reference) ──
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "${selectedLines.size} ${if (selectedLines.size == 1) "Line" else "Lines"} Selected",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "$totalCharacters of 450 characters",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (totalCharacters > 450) MaterialTheme.colorScheme.error
-                               else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+        EdgeToEdgeDialogWindow()
+        var sheetOffset by remember { mutableFloatStateOf(1f) }
+        var isClosing by remember { mutableStateOf(false) }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { isStudioExpanded = !isStudioExpanded }) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = if (isStudioExpanded) "Collapse Preview" else "Show Preview",
-                            tint = if (isStudioExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+        val dismissAnimated: () -> Unit = {
+            if (!isClosing) {
+                isClosing = true
+                coroutineScope.launch {
+                    val job1 = launch { session.choreography.playBackward() }
+                    val job2 = launch {
+                        androidx.compose.animation.core.animate(
+                            initialValue = sheetOffset,
+                            targetValue = 1f,
+                            animationSpec = PopupSpring
+                        ) { value, _ -> sheetOffset = value }
                     }
-                    IconButton(onClick = onDismiss) {
-                        Icon(imageVector = Icons.Default.Close, contentDescription = "Close")
-                    }
+                    job1.join()
+                    job2.join()
+                    onDismiss()
                 }
             }
+        }
 
-            // ── LIVE CARD PREVIEW & COMPACT CONTROLS ──
-            AnimatedVisibility(
-                visible = isStudioExpanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
+        BackHandler(enabled = !isClosing) {
+            when (step) {
+                ShareSheetStep.CUSTOMIZE -> step = ShareSheetStep.CHOOSE_FORMAT
+                ShareSheetStep.CHOOSE_FORMAT -> step = ShareSheetStep.PICK_LYRICS
+                ShareSheetStep.PICK_LYRICS -> dismissAnimated()
+            }
+        }
+
+        LaunchedEffect(Unit) {
+            launch { session.choreography.playForward() }
+            launch {
+                androidx.compose.animation.core.animate(
+                    initialValue = 1f,
+                    targetValue = 0f,
+                    animationSpec = PopupSpring
+                ) { value, _ -> sheetOffset = value }
+            }
+        }
+
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            // Hidden offscreen ViewGroup host for Media3 Transformer Compose frame capture
+            AndroidView(
+                factory = { ctx ->
+                    FrameLayout(ctx).apply {
+                        alpha = 0f
+                        isClickable = false
+                        isFocusable = false
+                    }.also { offscreenHost = it }
+                },
+                modifier = Modifier.size(1.dp)
+            )
+            val parentHeight = constraints.maxHeight.toFloat()
+            val sheetHeightFraction = 0.90f
+            val sheetHeightPx = parentHeight * sheetHeightFraction
+
+            // Dim Backdrop Scrim
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = 0.55f * (1f - sheetOffset).coerceIn(0f, 1f) }
+                    .background(Color.Black)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = dismissAnimated
+                    )
+            )
+
+            // Bottom Sheet Container
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = (parentHeight * sheetHeightFraction / LocalView.current.resources.displayMetrics.density).dp)
+                    .align(Alignment.BottomCenter)
+                    .graphicsLayer {
+                        translationY = sheetOffset * sheetHeightPx
+                    },
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 6.dp
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 2.dp),
+                        .padding(horizontal = 20.dp)
+                        .padding(top = 10.dp, bottom = 20.dp)
+                        .navigationBarsPadding(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Live Apple Music Card Preview
+                    // Handle Bar
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .wrapContentHeight()
-                            .animateContentSize()
-                            .padding(vertical = 2.dp),
+                            .padding(vertical = 4.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        val cardHeight = when (shareOptions.aspectRatio) {
-                            LyricsShareAspectRatio.SQUARE_1_1 -> 205.dp
-                            LyricsShareAspectRatio.PORTRAIT_4_5 -> 235.dp
-                            LyricsShareAspectRatio.STORY_9_16 -> 265.dp
-                        }
-                        LyricsImageCard(
-                            currentSong = currentSong,
-                            selectedLines = selectedLines.sortedBy { it.startTimeMs },
-                            options = shareOptions,
-                            modifier = Modifier.height(cardHeight)
+                        Box(
+                            modifier = Modifier
+                                .size(width = 36.dp, height = 4.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.28f))
                         )
                     }
 
-                    // Consolidated Aspect Ratio & Text Alignment Controls
+                    // ── TOP HEADER (Material 3 Expressive) ──
+                    val hasCanvas = remember(canvasArtwork) {
+                        !(canvasArtwork?.preferredVerticalAnimationUrl
+                            ?: canvasArtwork?.preferredAnimationUrl
+                            ?: canvasArtwork?.videoUrlVertical
+                            ?: canvasArtwork?.videoUrl
+                            ?: canvasArtwork?.animated).isNullOrBlank()
+                    }
+                    val clipSec = ((clipWindow?.durationMs ?: 0L) / 100f).roundToInt() / 10f
+                    val bgLabel = if (hasCanvas) "Animated Canvas" else "Fluid Motion"
+                    val ratioLabel = when (shareOptions.aspectRatio) {
+                        LyricsShareAspectRatio.SQUARE_1_1 -> "1:1"
+                        LyricsShareAspectRatio.PORTRAIT_4_5 -> "4:5"
+                        LyricsShareAspectRatio.STORY_9_16 -> "9:16"
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Aspect Ratio Controls
-                        ButtonGroup(
-                            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                            expandedRatio = 0.25f,
-                            overflowIndicator = {}
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            val scope = this
-                            LyricsShareAspectRatio.entries.forEach { ratio ->
-                                val checked = shareOptions.aspectRatio == ratio
-                                customItem(
-                                    buttonGroupContent = {
-                                        val interactionSource = remember { MutableInteractionSource() }
-                                        val isPressed by interactionSource.collectIsPressedAsState()
-                                        val cornerRadius by animateDpAsState(
-                                            targetValue = if (isPressed) 6.dp else if (checked) 16.dp else 8.dp,
-                                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-                                            label = "RatioCorner"
-                                        )
-                                        Button(
-                                            onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                shareOptions = shareOptions.copy(aspectRatio = ratio)
-                                            },
-                                            modifier = with(scope) {
-                                                Modifier.animateWidth(interactionSource).height(34.dp)
-                                            },
-                                            shape = RoundedCornerShape(cornerRadius),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                                contentColor = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                                            ),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                        ) {
-                                            Text(
-                                                text = when (ratio) {
-                                                    LyricsShareAspectRatio.SQUARE_1_1 -> "1:1"
-                                                    LyricsShareAspectRatio.PORTRAIT_4_5 -> "4:5"
-                                                    LyricsShareAspectRatio.STORY_9_16 -> "9:16"
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    },
-                                    menuContent = {}
-                                )
-                            }
-                        }
-
-                        // Text Alignment Controls
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            LyricsShareTextAlign.entries.forEach { align ->
-                                val checked = shareOptions.textAlign == align
-                                val icon = when (align) {
-                                    LyricsShareTextAlign.LEFT -> Icons.AutoMirrored.Filled.FormatAlignLeft
-                                    LyricsShareTextAlign.CENTER -> Icons.Default.FormatAlignCenter
-                                    LyricsShareTextAlign.RIGHT -> Icons.AutoMirrored.Filled.FormatAlignRight
-                                }
-                                Surface(
+                            if (step != ShareSheetStep.PICK_LYRICS) {
+                                IconButton(
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        shareOptions = shareOptions.copy(textAlign = align)
+                                        step = when (step) {
+                                            ShareSheetStep.CUSTOMIZE -> ShareSheetStep.CHOOSE_FORMAT
+                                            ShareSheetStep.CHOOSE_FORMAT -> ShareSheetStep.PICK_LYRICS
+                                            ShareSheetStep.PICK_LYRICS -> ShareSheetStep.PICK_LYRICS
+                                        }
                                     },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    modifier = Modifier.size(34.dp)
+                                    shapes = ExpressiveButtonTokens.iconShapes()
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(icon, null, modifier = Modifier.size(16.dp), tint = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
-                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Back"
+                                    )
                                 }
                             }
-                        }
-                    }
-                }
-            }
-
-            // ── SEGMENTED LYRICS LIST (M3 Expressive Connected Segmented List, Translucent Frosted Glass) ──
-            val totalSelectable = selectableLyrics.size
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = if (isStudioExpanded) 195.dp else 400.dp),
-                verticalArrangement = Arrangement.spacedBy(2.5.dp)
-            ) {
-                itemsIndexed(
-                    items = selectableLyrics,
-                    key = { idx, line -> line.startTimeMs * 31L + idx },
-                    contentType = { _, _ -> "lyric_share_item" }
-                ) { index, line ->
-                    val isSelected = selectedLines.contains(line)
-
-                    // M3 Expressive Connected Shape morphing tokens
-                    val itemShape = remember(index, totalSelectable) {
-                        when {
-                            totalSelectable <= 1 -> RoundedCornerShape(16.dp)
-                            index == 0 -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
-                            index == totalSelectable - 1 -> RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 16.dp, bottomEnd = 16.dp)
-                            else -> RoundedCornerShape(4.dp)
-                        }
-                    }
-
-                    // Translucent spring-animated colors matching M3 Expressive tonal selection
-                    val bubbleColor by animateColorAsState(
-                        targetValue = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                                      else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.22f),
-                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-                        label = "bubbleColor"
-                    )
-
-                    val textColor by animateColorAsState(
-                        targetValue = if (isSelected) Color.White
-                                      else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
-                        label = "textColor"
-                    )
-
-                    // Borderless connected translucent bubble
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(itemShape)
-                            .background(bubbleColor)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (isSelected) {
-                                    if (selectedLines.size > 1) selectedLines.remove(line)
-                                } else {
-                                    if (selectedLines.size >= 12) {
-                                        SnackbarController.showMessage("Maximum 12 lines reached")
-                                    } else if (totalCharacters + line.content.length <= 450 || selectedLines.isEmpty()) {
-                                        selectedLines.add(line)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = when (step) {
+                                        ShareSheetStep.PICK_LYRICS ->
+                                            "${selectedLines.size} ${if (selectedLines.size == 1) "Line" else "Lines"} Selected"
+                                        ShareSheetStep.CHOOSE_FORMAT -> "Choose Format"
+                                        ShareSheetStep.CUSTOMIZE ->
+                                            if (isVideoMode) "Customize Video" else "Customize Image"
+                                    },
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = when (step) {
+                                        ShareSheetStep.PICK_LYRICS ->
+                                            "$totalCharacters of 450 characters"
+                                        ShareSheetStep.CHOOSE_FORMAT ->
+                                            "Tap Video or Image to customize"
+                                        ShareSheetStep.CUSTOMIZE ->
+                                            if (isVideoMode) {
+                                                "${clipSec}s • ${shareOptions.videoQuality.label} • $bgLabel"
+                                            } else {
+                                                "$ratioLabel • ${selectedLines.size} ${if (selectedLines.size == 1) "line" else "lines"}"
+                                            }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (step == ShareSheetStep.PICK_LYRICS && totalCharacters > 450) {
+                                        MaterialTheme.colorScheme.error
                                     } else {
-                                        SnackbarController.showMessage("Character limit reached (450 max)")
+                                        MaterialTheme.colorScheme.onSurfaceVariant
                                     }
-                                }
-                            }
-                            .padding(horizontal = 16.dp, vertical = 13.dp)
-                    ) {
-                        Text(
-                            text = line.content,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = textColor
-                        )
-                    }
-                }
-            }
-
-            // ── ACTION BUTTONS: DIRECT SHARE ROW (Apple Music Style) ──
-            Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                // Primary Action Button: Share Image Card
-                Button(
-                    onClick = {
-                        coroutineScope.launch {
-                            try {
-                                isExportingImage = true
-                                val bitmap = ComposeToImage.createLyricsImage(
-                                    context = context,
-                                    song = currentSong,
-                                    lyrics = selectedLines.sortedBy { it.startTimeMs },
-                                    options = shareOptions
                                 )
-                                val uri = ComposeToImage.saveBitmapAsFile(
-                                    context = context,
-                                    bitmap = bitmap,
-                                    fileName = "SpatialFlow_Lyrics_${System.currentTimeMillis()}"
-                                )
-                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "image/png"
-                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                context.startActivity(Intent.createChooser(shareIntent, "Share Lyrics Card"))
-                                onDismiss()
-                            } catch (e: Exception) {
-                                SnackbarController.showMessage("Failed to generate image: ${e.message}")
-                            } finally {
-                                isExportingImage = false
                             }
                         }
-                    },
-                    enabled = !isExportingImage && selectedLines.isNotEmpty(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    if (isExportingImage) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp), color = MaterialTheme.colorScheme.onPrimary)
-                    } else {
-                        Icon(Icons.Default.Share, null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Share Lyrics Card", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    }
-                }
 
-                // Secondary Quick Actions (Direct Targets)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    // Copy Formatted Text
-                    OutlinedButton(
-                        onClick = {
-                            val lyricsText = selectedLines.sortedBy { it.startTimeMs }.joinToString("\n") { it.content }
-                            val fullText = "\"$lyricsText\"\n— ${currentSong?.title} by ${currentSong?.artist}"
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            clipboard.setPrimaryClip(ClipData.newPlainText("Lyrics", fullText))
-                            SnackbarController.showMessage("Lyrics copied to clipboard!")
-                            onDismiss()
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Copy Text", fontWeight = FontWeight.SemiBold)
+                        IconButton(onClick = dismissAnimated, shapes = ExpressiveButtonTokens.iconShapes()) {
+                            Icon(imageVector = Icons.Default.Close, contentDescription = "Close")
+                        }
                     }
 
-                    // Direct Instagram Stories Action
-                    FilledTonalButton(
-                        onClick = {
-                            coroutineScope.launch {
+                    val exportColorScheme = MaterialTheme.colorScheme
+                    val exportTypography = MaterialTheme.typography
+                    val launchVideoShare: (LyricsShareImageOptions, Boolean) -> Unit = { exportOptions, toStory ->
+                        val host = offscreenHost
+                        if (host == null) {
+                            SnackbarController.showMessage("Video host not ready")
+                        } else {
+                            videoExportJob?.cancel()
+                            videoExportProgress = 0f
+                            videoExportStage = "Preparing video..."
+                            isExportingVideo = true
+                            videoExportJob = coroutineScope.launch {
                                 try {
-                                    isExportingImage = true
-                                    val bitmap = ComposeToImage.createLyricsImage(
+                                    val uri = LyricsVideoExporter.exportLyricsVideo(
                                         context = context,
+                                        offscreenHost = host,
+                                        colorScheme = exportColorScheme,
+                                        typography = exportTypography,
                                         song = currentSong,
-                                        lyrics = selectedLines.sortedBy { it.startTimeMs },
-                                        options = shareOptions.copy(aspectRatio = LyricsShareAspectRatio.STORY_9_16)
+                                        canvasArtwork = canvasArtwork,
+                                        selectedLines = selectedLines,
+                                        allLyrics = allLyrics,
+                                        options = exportOptions,
+                                        onProgress = { progress, stage ->
+                                            videoExportProgress = progress
+                                            videoExportStage = stage
+                                        }
                                     )
-                                    val uri = ComposeToImage.saveBitmapAsFile(
-                                        context = context,
-                                        bitmap = bitmap,
-                                        fileName = "SpatialFlow_Lyrics_Story_${System.currentTimeMillis()}"
-                                    )
-                                    val igIntent = Intent("com.instagram.share.ADD_TO_STORY").apply {
-                                        setDataAndType(uri, "image/png")
-                                        setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        setPackage("com.instagram.android")
-                                    }
-                                    try {
-                                        context.startActivity(igIntent)
-                                    } catch (_: Exception) {
+                                    if (toStory) {
+                                        val igIntent = Intent("com.instagram.share.ADD_TO_STORY").apply {
+                                            setDataAndType(uri, "video/mp4")
+                                            setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            setPackage("com.instagram.android")
+                                        }
+                                        try {
+                                            context.startActivity(igIntent)
+                                        } catch (_: Exception) {
+                                            val fallback = Intent(Intent.ACTION_SEND).apply {
+                                                type = "video/mp4"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(fallback, "Share Lyrics Video"))
+                                        }
+                                    } else {
                                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "image/png"
+                                            type = "video/mp4"
                                             putExtra(Intent.EXTRA_STREAM, uri)
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
-                                        context.startActivity(Intent.createChooser(shareIntent, "Share to Story"))
+                                        context.startActivity(Intent.createChooser(shareIntent, "Share Lyrics Video"))
                                     }
-                                    onDismiss()
+                                    dismissAnimated()
+                                } catch (_: CancellationException) {
+                                    SnackbarController.showMessage("Video export cancelled")
                                 } catch (e: Exception) {
-                                    SnackbarController.showMessage("Failed: ${e.message}")
+                                    SnackbarController.showMessage("Failed to export video: ${e.message}")
                                 } finally {
-                                    isExportingImage = false
+                                    isExportingVideo = false
+                                    videoExportJob = null
                                 }
                             }
+                        }
+                    }
+
+                    AnimatedContent(
+                        targetState = step,
+                        transitionSpec = {
+                            val forward = targetState.ordinal > initialState.ordinal
+                            val enter = slideInHorizontally(
+                                animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
+                            ) { fullWidth -> if (forward) fullWidth / 4 else -fullWidth / 4 } + fadeIn(tween(180))
+                            val exit = slideOutHorizontally(
+                                animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
+                            ) { fullWidth -> if (forward) -fullWidth / 4 else fullWidth / 4 } + fadeOut(tween(140))
+                            enter togetherWith exit
                         },
-                        enabled = !isExportingImage && selectedLines.isNotEmpty(),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(painterResource(R.drawable.ic_instagram), null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Story", fontWeight = FontWeight.SemiBold)
+                        label = "ShareSheetStepTransition",
+                        modifier = Modifier.fillMaxWidth()
+                    ) { currentStep ->
+                        when (currentStep) {
+                            ShareSheetStep.PICK_LYRICS -> {
+                                val charProgress by animateFloatAsState(
+                                    targetValue = (totalCharacters / 450f).coerceIn(0f, 1f),
+                                    animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+                                    label = "LyricsSelectionProgress"
+                                )
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    LinearProgressIndicator(
+                                        progress = { charProgress },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(CircleShape),
+                                        color = if (totalCharacters >= 450) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                                    )
+
+                                    LazyColumn(
+                                        state = session.choreography.listState,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 440.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        itemsIndexed(
+                                            items = selectableLyrics,
+                                            key = { idx, line -> line.startTimeMs * 31L + idx },
+                                            contentType = { _, _ -> "lyric_share_item" }
+                                        ) { index, line ->
+                                            val isSelected = session.isPicked(index)
+                                            val shakeAnim = remember { Animatable(0f) }
+                                            val interactionSource = remember { MutableInteractionSource() }
+
+                                            val fill = remember { Animatable(if (isSelected) 1f else 0f) }
+                                            LaunchedEffect(isSelected) {
+                                                delay((abs(index - session.sweepFrom) * SweepStepMs).coerceAtMost(280L))
+                                                fill.animateTo(if (isSelected) 1f else 0f, spring(dampingRatio = 0.8f, stiffness = 500f))
+                                            }
+
+                                            val blocked = !isSelected && !session.canPick(index)
+                                            val blockedAlpha by animateFloatAsState(
+                                                targetValue = if (blocked) 0.38f else 1f,
+                                                animationSpec = tween(220),
+                                                label = "lineBlockedAlpha"
+                                            )
+
+                                            val itemShape = RoundedCornerShape(16.dp)
+
+                                            val bubbleColor = androidx.compose.ui.graphics.lerp(
+                                                session.unselectedRowContainerColor,
+                                                session.targetRowContainerColor,
+                                                fill.value
+                                            )
+
+                                            val textColor = androidx.compose.ui.graphics.lerp(
+                                                session.unselectedRowTextColor,
+                                                session.targetRowTextColor,
+                                                fill.value
+                                            )
+
+                                            Box(
+                                                modifier = Modifier
+                                                    .pressBounce(interactionSource, pressedScale = 0.97f)
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .graphicsLayer {
+                                                        alpha = blockedAlpha
+                                                        translationX = shakeAnim.value
+                                                        with(session.choreography) { applyRowArrival(index) }
+                                                    }
+                                                    .then(if (index == session.held) Modifier.onPlaced { session.flightTarget = it } else Modifier)
+                                                    .clip(itemShape)
+                                                    .background(bubbleColor)
+                                                    .clickable(interactionSource = interactionSource, indication = null) {
+                                                        if (session.toggle(index)) {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        } else {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            coroutineScope.shake(shakeAnim)
+                                                            if (selectedLines.size >= 12) {
+                                                                SnackbarController.showMessage("Maximum 12 lines reached")
+                                                            } else {
+                                                                SnackbarController.showMessage("Character limit reached (450 max)")
+                                                            }
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                                                contentAlignment = Alignment.CenterStart
+                                            ) {
+                                                Text(
+                                                    text = line.content,
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                    color = textColor
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            step = ShareSheetStep.CHOOSE_FORMAT
+                                        },
+                                        enabled = selectedLines.isNotEmpty(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(52.dp),
+                                        shapes = ExpressiveButtonTokens.shapes()) {
+                                        Text(
+                                            text = "Continue",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 16.sp
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            ShareSheetStep.CHOOSE_FORMAT -> {
+                                val sortedLines = remember(selectedLines) { selectedLines.sortedBy { it.startTimeMs } }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    // Side-by-side Full Video Preview
+                                    Surface(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            shareOptions = shareOptions.copy(
+                                                format = LyricsShareFormat.VIDEO,
+                                                aspectRatio = LyricsShareAspectRatio.STORY_9_16
+                                            )
+                                            step = ShareSheetStep.CUSTOMIZE
+                                        },
+                                        shape = RoundedCornerShape(22.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f),
+                                        border = BorderStroke(
+                                            width = 1.5.dp,
+                                            color = if (shareOptions.format == LyricsShareFormat.VIDEO) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                            }
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(9f / 16f)
+                                                    .clip(RoundedCornerShape(16.dp)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                LyricsVideoCard(
+                                                    currentSong = currentSong,
+                                                    selectedLines = selectedLines,
+                                                    allLyrics = allLyrics,
+                                                    options = shareOptions.copy(
+                                                        format = LyricsShareFormat.VIDEO,
+                                                        aspectRatio = LyricsShareAspectRatio.STORY_9_16
+                                                    ),
+                                                    canvasArtwork = canvasArtwork,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Movie,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp),
+                                                        tint = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    Text(
+                                                        text = "Video",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "${clipSec}s animated clip",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Side-by-side Full Image Preview
+                                    Surface(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            if (selectedLines.size > 12 || totalCharacters > 450) {
+                                                session.resetToHeld()
+                                            }
+                                            shareOptions = shareOptions.copy(format = LyricsShareFormat.IMAGE)
+                                            step = ShareSheetStep.CUSTOMIZE
+                                        },
+                                        shape = RoundedCornerShape(22.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f),
+                                        border = BorderStroke(
+                                            width = 1.5.dp,
+                                            color = if (shareOptions.format == LyricsShareFormat.IMAGE) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                            }
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(9f / 16f)
+                                                    .clip(RoundedCornerShape(16.dp)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                LyricsImageCard(
+                                                    currentSong = currentSong,
+                                                    selectedLines = sortedLines,
+                                                    options = shareOptions.copy(
+                                                        format = LyricsShareFormat.IMAGE,
+                                                        aspectRatio = LyricsShareAspectRatio.STORY_9_16
+                                                    ),
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Image,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp),
+                                                        tint = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    Text(
+                                                        text = "Image",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "Static lyric card",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            ShareSheetStep.CUSTOMIZE -> {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    // Centered Large Live Preview
+                                    val previewAspect = if (isVideoMode) {
+                                        9f / 16f
+                                    } else {
+                                        when (shareOptions.aspectRatio) {
+                                            LyricsShareAspectRatio.SQUARE_1_1 -> 1f
+                                            LyricsShareAspectRatio.PORTRAIT_4_5 -> 4f / 5f
+                                            LyricsShareAspectRatio.STORY_9_16 -> 9f / 16f
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .height(246.dp)
+                                            .aspectRatio(previewAspect)
+                                            .clip(RoundedCornerShape(18.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isVideoMode) {
+                                            LyricsVideoCard(
+                                                currentSong = currentSong,
+                                                selectedLines = selectedLines,
+                                                allLyrics = allLyrics,
+                                                options = shareOptions,
+                                                canvasArtwork = canvasArtwork,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            LyricsImageCard(
+                                                currentSong = currentSong,
+                                                selectedLines = selectedLines.sortedBy { it.startTimeMs },
+                                                options = shareOptions,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                    }
+
+                                    // Material 3 Expressive Customization Controls
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            if (isVideoMode) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    val can4k = remember {
+                                                        LyricsVideoExporter.VideoEncoderCapabilities.is4kSupported(LyricsShareAspectRatio.STORY_9_16)
+                                                    }
+                                                    ButtonGroup(
+                                                        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                                                        expandedRatio = 0.25f,
+                                                        overflowIndicator = {}
+                                                    ) {
+                                                        val qScope = this
+                                                        LyricsVideoQuality.entries.forEach { quality ->
+                                                            val checked = shareOptions.videoQuality == quality
+                                                            val enabled = quality == LyricsVideoQuality.FHD_1080P || can4k
+                                                            customItem(
+                                                                buttonGroupContent = {
+                                                                    val interactionSource = remember { MutableInteractionSource() }
+                                                                    val isPressed by interactionSource.collectIsPressedAsState()
+                                                                    val cornerRadius by animateDpAsState(
+                                                                        targetValue = if (isPressed) 6.dp else if (checked) 16.dp else 8.dp,
+                                                                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                                                                        label = "QualityCorner"
+                                                                    )
+                                                                    Button(
+                                                                        onClick = {
+                                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                            shareOptions = shareOptions.copy(videoQuality = quality)
+                                                                        },
+                                                                        enabled = enabled,
+                                                                        modifier = with(qScope) {
+                                                                            Modifier.animateWidth(interactionSource).height(36.dp)
+                                                                        },
+                                                                        shapes = ExpressiveButtonTokens.shapes(),
+                                                                        colors = ButtonDefaults.buttonColors(
+                                                                            containerColor = if (checked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                                            contentColor = if (checked) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
+                                                                        ),
+                                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
+                                                                    ) {
+                                                                        Text(
+                                                                            text = quality.label,
+                                                                            style = MaterialTheme.typography.labelMedium,
+                                                                            fontWeight = FontWeight.Bold
+                                                                        )
+                                                                    }
+                                                                },
+                                                                menuContent = {}
+                                                            )
+                                                        }
+                                                    }
+
+                                                    FilterChip(
+                                                        selected = shareOptions.includeAudio,
+                                                        onClick = {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            shareOptions = shareOptions.copy(includeAudio = !shareOptions.includeAudio)
+                                                        },
+                                                        label = {
+                                                            Text(
+                                                                text = if (shareOptions.includeAudio) "Audio" else "Muted",
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                imageVector = if (shareOptions.includeAudio) Icons.Default.MusicNote else Icons.Default.MusicOff,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(15.dp)
+                                                            )
+                                                        },
+                                                        shape = RoundedCornerShape(14.dp),
+                                                        colors = FilterChipDefaults.filterChipColors(
+                                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                                        ),
+                                                        modifier = Modifier.height(36.dp)
+                                                    )
+                                                }
+                                            } else {
+                                                ButtonGroup(
+                                                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                                                    expandedRatio = 0.25f,
+                                                    overflowIndicator = {},
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    val scope = this
+                                                    LyricsShareAspectRatio.entries.forEach { ratio ->
+                                                        val checked = shareOptions.aspectRatio == ratio
+                                                        customItem(
+                                                            buttonGroupContent = {
+                                                                val interactionSource = remember { MutableInteractionSource() }
+                                                                val isPressed by interactionSource.collectIsPressedAsState()
+                                                                val cornerRadius by animateDpAsState(
+                                                                    targetValue = if (isPressed) 6.dp else if (checked) 16.dp else 8.dp,
+                                                                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                                                                    label = "RatioCorner"
+                                                                )
+                                                                Button(
+                                                                    onClick = {
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                        shareOptions = shareOptions.copy(aspectRatio = ratio)
+                                                                    },
+                                                                    modifier = with(scope) {
+                                                                        Modifier.weight(1f).animateWidth(interactionSource).height(36.dp)
+                                                                    },
+                                                                    shapes = ExpressiveButtonTokens.shapes(),
+                                                                    colors = ButtonDefaults.buttonColors(
+                                                                        containerColor = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                                        contentColor = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                                                    ),
+                                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                                                ) {
+                                                                    Text(
+                                                                        text = when (ratio) {
+                                                                            LyricsShareAspectRatio.SQUARE_1_1 -> "1:1"
+                                                                            LyricsShareAspectRatio.PORTRAIT_4_5 -> "4:5"
+                                                                            LyricsShareAspectRatio.STORY_9_16 -> "9:16"
+                                                                        },
+                                                                        style = MaterialTheme.typography.labelMedium,
+                                                                        fontWeight = FontWeight.Bold
+                                                                    )
+                                                                }
+                                                            },
+                                                            menuContent = {}
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            // Alignment + Theme + Art + Mark
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    LyricsShareTextAlign.entries.forEach { align ->
+                                                        val checked = shareOptions.textAlign == align
+                                                        val icon = when (align) {
+                                                            LyricsShareTextAlign.LEFT -> Icons.AutoMirrored.Filled.FormatAlignLeft
+                                                            LyricsShareTextAlign.CENTER -> Icons.Default.FormatAlignCenter
+                                                            LyricsShareTextAlign.RIGHT -> Icons.AutoMirrored.Filled.FormatAlignRight
+                                                        }
+                                                        Surface(
+                                                            onClick = {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                shareOptions = shareOptions.copy(textAlign = align)
+                                                            },
+                                                            shape = RoundedCornerShape(if (checked) 12.dp else 8.dp),
+                                                            color = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                            modifier = Modifier.size(36.dp)
+                                                        ) {
+                                                            Box(contentAlignment = Alignment.Center) {
+                                                                Icon(
+                                                                    icon,
+                                                                    contentDescription = align.name,
+                                                                    modifier = Modifier.size(16.dp),
+                                                                    tint = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    val isFluid = shareOptions.theme == LyricsShareTheme.FLUID
+                                                    FilterChip(
+                                                        selected = isFluid,
+                                                        onClick = {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            shareOptions = shareOptions.copy(
+                                                                theme = if (isFluid) LyricsShareTheme.STATIC else LyricsShareTheme.FLUID
+                                                            )
+                                                        },
+                                                        label = { Text(if (isFluid) "Fluid" else "Static", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) },
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        modifier = Modifier.height(34.dp)
+                                                    )
+                                                    FilterChip(
+                                                        selected = shareOptions.showArtwork,
+                                                        onClick = {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            shareOptions = shareOptions.copy(showArtwork = !shareOptions.showArtwork)
+                                                        },
+                                                        label = { Text("Art", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) },
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        modifier = Modifier.height(34.dp)
+                                                    )
+                                                    FilterChip(
+                                                        selected = shareOptions.showWatermark,
+                                                        onClick = {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            shareOptions = shareOptions.copy(showWatermark = !shareOptions.showWatermark)
+                                                        },
+                                                        label = { Text("Mark", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) },
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        modifier = Modifier.height(34.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Action Buttons: Share / Copy Text / Story
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                if (isVideoMode) {
+                                                    launchVideoShare(shareOptions, false)
+                                                } else {
+                                                    coroutineScope.launch {
+                                                        try {
+                                                            isExportingImage = true
+                                                            val bitmap = ComposeToImage.createLyricsImage(
+                                                                context = context,
+                                                                song = currentSong,
+                                                                lyrics = selectedLines.sortedBy { it.startTimeMs },
+                                                                options = shareOptions
+                                                            )
+                                                            val uri = ComposeToImage.saveBitmapAsFile(
+                                                                context = context,
+                                                                bitmap = bitmap,
+                                                                fileName = "SpatialFlow_Lyrics_${System.currentTimeMillis()}"
+                                                            )
+                                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                                type = "image/png"
+                                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                            }
+                                                            context.startActivity(Intent.createChooser(shareIntent, "Share Lyrics Card"))
+                                                            dismissAnimated()
+                                                        } catch (e: Exception) {
+                                                            SnackbarController.showMessage("Failed to generate image: ${e.message}")
+                                                        } finally {
+                                                            isExportingImage = false
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            enabled = !isExportingImage && !isExportingVideo && selectedLines.isNotEmpty(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(50.dp),
+                                            shapes = ExpressiveButtonTokens.shapes()) {
+                                            if (isExportingImage) {
+                                                LoadingIndicator(modifier = Modifier.size(24.dp), color = MaterialTheme.colorScheme.onPrimary)
+                                            } else {
+                                                Icon(if (isVideoMode) Icons.Default.Movie else Icons.Default.Share, null, modifier = Modifier.size(20.dp))
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    text = if (isVideoMode) "Share Lyrics Video" else "Share Lyrics Card",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 16.sp
+                                                )
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val lyricsText = selectedLines.sortedBy { it.startTimeMs }.joinToString("\n") { it.content }
+                                                    val fullText = "\"$lyricsText\"\n— ${currentSong?.title} by ${currentSong?.artist}"
+                                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                    clipboard.setPrimaryClip(ClipData.newPlainText("Lyrics", fullText))
+                                                    SnackbarController.showMessage("Lyrics copied to clipboard!")
+                                                    dismissAnimated()
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(44.dp),
+                                                shapes = ExpressiveButtonTokens.shapes()) {
+                                                Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Copy Text", fontWeight = FontWeight.SemiBold)
+                                            }
+
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    if (isVideoMode) {
+                                                        launchVideoShare(shareOptions.copy(aspectRatio = LyricsShareAspectRatio.STORY_9_16), true)
+                                                    } else {
+                                                        coroutineScope.launch {
+                                                            try {
+                                                                isExportingImage = true
+                                                                val bitmap = ComposeToImage.createLyricsImage(
+                                                                    context = context,
+                                                                    song = currentSong,
+                                                                    lyrics = selectedLines.sortedBy { it.startTimeMs },
+                                                                    options = shareOptions.copy(aspectRatio = LyricsShareAspectRatio.STORY_9_16)
+                                                                )
+                                                                val uri = ComposeToImage.saveBitmapAsFile(
+                                                                    context = context,
+                                                                    bitmap = bitmap,
+                                                                    fileName = "SpatialFlow_Lyrics_Story_${System.currentTimeMillis()}"
+                                                                )
+                                                                val igIntent = Intent("com.instagram.share.ADD_TO_STORY").apply {
+                                                                    setDataAndType(uri, "image/png")
+                                                                    setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                                    setPackage("com.instagram.android")
+                                                                }
+                                                                try {
+                                                                    context.startActivity(igIntent)
+                                                                } catch (_: Exception) {
+                                                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                                        type = "image/png"
+                                                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                                    }
+                                                                    context.startActivity(Intent.createChooser(shareIntent, "Share to Story"))
+                                                                }
+                                                                dismissAnimated()
+                                                            } catch (e: Exception) {
+                                                                SnackbarController.showMessage("Failed: ${e.message}")
+                                                            } finally {
+                                                                isExportingImage = false
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                enabled = !isExportingImage && !isExportingVideo && selectedLines.isNotEmpty(),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(44.dp),
+                                                shapes = ExpressiveButtonTokens.shapes()) {
+                                                Icon(painterResource(R.drawable.ic_instagram), null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Story", fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
+            }
+
+            // Share Flight overlay (draws on top of whole window during swoop)
+            ShareFlight(session)
+
+            if (isExportingVideo) {
+                LyricsVideoExportDialog(
+                    progress = videoExportProgress,
+                    stageText = videoExportStage,
+                    options = shareOptions,
+                    onCancel = {
+                        videoExportJob?.cancel()
+                        isExportingVideo = false
+                    }
+                )
+            }
+        }
+    }
+}
+
+private enum class ShareSheetStep { PICK_LYRICS, CHOOSE_FORMAT, CUSTOMIZE }
+
+/** Configures Dialog window to match activity window bounds exactly */
+@Composable
+private fun EdgeToEdgeDialogWindow() {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    SideEffect {
+        window.run {
+            setWindowAnimations(0)
+            setDimAmount(0f)
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+            setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+            @Suppress("DEPRECATION")
+            clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
+            addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+            addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
+            @Suppress("DEPRECATION")
+            statusBarColor = android.graphics.Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            navigationBarColor = android.graphics.Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= 28) {
+                attributes = attributes.also {
+                    it.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+            if (Build.VERSION.SDK_INT >= 29) isNavigationBarContrastEnforced = false
+            if (Build.VERSION.SDK_INT >= 30) {
+                attributes = attributes.also { it.fitInsetsTypes = 0 }
             }
         }
     }

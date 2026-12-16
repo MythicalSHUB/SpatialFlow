@@ -5,6 +5,7 @@ import android.graphics.BitmapShader
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -88,33 +89,32 @@ fun FilmGrainLayer(
 ) {
     if (!enabled) return
 
-    val isAtLeastTiramisu = remember { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU }
-    val runtimeShader = remember(isAtLeastTiramisu) {
-        if (isAtLeastTiramisu) {
-            try {
-                RuntimeShader(AGSL_GRAIN_SHADER)
-            } catch (_: Throwable) {
-                null
-            }
+    val runtimeShader = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            createGrainRuntimeShader()
         } else null
+    }
+    val cachedBrush = remember(runtimeShader) {
+        if (runtimeShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ShaderBrush(runtimeShader)
+        } else {
+            ShaderBrush(NoiseTileCache.getShader())
+        }
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .drawWithCache {
-                val brush = if (runtimeShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (runtimeShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     runtimeShader.setFloatUniform("uResolution", size.width, size.height)
-                    ShaderBrush(runtimeShader)
-                } else {
-                    ShaderBrush(NoiseTileCache.getShader())
                 }
 
                 onDrawBehind {
                     val currentAlpha = alphaProvider()
                     if (currentAlpha > 0.001f) {
                         drawRect(
-                            brush = brush,
+                            brush = cachedBrush,
                             alpha = (currentAlpha * intensity).coerceIn(0f, 1f),
                             blendMode = BlendMode.Overlay
                         )
@@ -122,6 +122,13 @@ fun FilmGrainLayer(
                 }
             }
     )
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun createGrainRuntimeShader(): RuntimeShader? = try {
+    RuntimeShader(AGSL_GRAIN_SHADER)
+} catch (_: Throwable) {
+    null
 }
 
 /**
@@ -134,25 +141,25 @@ fun Modifier.filmGrainBackground(
 ): Modifier {
     if (!enabled) return this
 
+    val runtimeShader = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        createGrainRuntimeShader()
+    } else null
+    val cachedBrush = if (runtimeShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ShaderBrush(runtimeShader)
+    } else {
+        ShaderBrush(NoiseTileCache.getShader())
+    }
+
     return this.drawWithCache {
-        val isTiramisu = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-        val brush = if (isTiramisu) {
-            try {
-                val shader = RuntimeShader(AGSL_GRAIN_SHADER)
-                shader.setFloatUniform("uResolution", size.width, size.height)
-                ShaderBrush(shader)
-            } catch (_: Throwable) {
-                ShaderBrush(NoiseTileCache.getShader())
-            }
-        } else {
-            ShaderBrush(NoiseTileCache.getShader())
+        if (runtimeShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runtimeShader.setFloatUniform("uResolution", size.width, size.height)
         }
 
         onDrawBehind {
             val currentAlpha = alphaProvider()
             if (currentAlpha > 0.001f) {
                 drawRect(
-                    brush = brush,
+                    brush = cachedBrush,
                     alpha = (currentAlpha * intensity).coerceIn(0f, 1f),
                     blendMode = BlendMode.Overlay
                 )

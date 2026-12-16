@@ -45,8 +45,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,14 +64,17 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import android.os.Build
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import com.codetrio.spatialflow.ui.theme.SpatialShapes
 import com.codetrio.spatialflow.ui.theme.spatialHazeEffect
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.colorControls
-import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
+import com.shashwat.liquidass.Backdrop
+import com.shashwat.liquidass.drawBackdrop
+import com.shashwat.liquidass.effects.blur
+import com.shashwat.liquidass.effects.colorControls
+import com.shashwat.liquidass.effects.ios27Glass
+import com.shashwat.liquidass.effects.lens
+import com.shashwat.liquidass.effects.vibrancy
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.launch
 
@@ -112,7 +117,7 @@ fun SpatialFloatingNavBar(
     onItemSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
     hideLabels: Boolean = false,
-    navVisibilityFraction: Float = 1f,
+    navVisibilityFractionProvider: () -> Float = { 1f },
     hazeState: HazeState? = null,
     isBlurActive: Boolean = false,
     frostedBg: Color = MaterialTheme.colorScheme.surfaceContainer,
@@ -127,34 +132,24 @@ fun SpatialFloatingNavBar(
         if (isBlurActive || (useBackdropGlass && backdrop != null)) Color.Transparent else containerHigh
     }
 
+    val lgSettings = rememberLiquidGlassSettings()
+    val isDark = isSystemInDarkTheme()
     val density = LocalDensity.current
-    val blurPx = remember(density) { with(density) { 4f.dp.toPx() } }
-    val lensHeightPx = remember(density) { with(density) { 14f.dp.toPx() } }
-    val lensAmountPx = remember(density) { with(density) { 24f.dp.toPx() } }
+    val blurPx = remember(density, lgSettings.blurRadiusDp) { with(density) { lgSettings.blurRadiusDp.dp.toPx() } }
+    val lensHeightPx = remember(density, lgSettings.refractionHeightDp) { with(density) { lgSettings.refractionHeightDp.dp.toPx() } }
+    val lensAmountPx = remember(density, lgSettings.refractionAmountDp) { with(density) { lgSettings.refractionAmountDp.dp.toPx() } }
 
     val backdropGlassModifier = if (useBackdropGlass && backdrop != null) {
-        remember(backdrop, frostedBg, blurPx, lensHeightPx, lensAmountPx) {
-            Modifier.drawBackdrop(
+        remember(backdrop, frostedBg, blurPx, lensHeightPx, lensAmountPx, lgSettings, isDark) {
+            navBackdropModifier(
                 backdrop = backdrop,
                 shape = FloatingNavShapeLambda,
-                effects = {
-                    vibrancy()
-                    colorControls(
-                        brightness = 0.03f,
-                        contrast = 1.15f,
-                        saturation = 1.60f
-                    )
-                    blur(blurPx)
-                    lens(
-                        refractionHeight = lensHeightPx,
-                        refractionAmount = lensAmountPx,
-                        depthEffect = true,
-                        chromaticAberration = true
-                    )
-                },
-                onDrawSurface = {
-                    drawRect(frostedBg.copy(alpha = 0.45f))
-                }
+                surfaceColor = frostedBg.copy(alpha = 0.45f),
+                blurPx = blurPx,
+                lensHeightPx = lensHeightPx,
+                lensAmountPx = lensAmountPx,
+                settings = lgSettings,
+                isDark = isDark
             )
         }
     } else null
@@ -186,7 +181,7 @@ fun SpatialFloatingNavBar(
                         item = item,
                         isSelected = item.route == currentRoute,
                         hideLabels = hideLabels,
-                        navVisibilityFraction = navVisibilityFraction,
+                        navVisibilityFractionProvider = navVisibilityFractionProvider,
                         backdrop = backdrop,
                         useBackdropGlass = useBackdropGlass,
                         activeContainerColor = activeContainerColor,
@@ -204,7 +199,7 @@ private fun NavPill(
     item: SpatialNavItem,
     isSelected: Boolean,
     hideLabels: Boolean,
-    navVisibilityFraction: Float,
+    navVisibilityFractionProvider: () -> Float,
     backdrop: Backdrop?,
     useBackdropGlass: Boolean,
     activeContainerColor: Color = MaterialTheme.colorScheme.primaryContainer,
@@ -215,9 +210,9 @@ private fun NavPill(
     val pressProgress = remember { Animatable(0f) }
     val interactionSource = remember { MutableInteractionSource() }
 
-    val targetBackground = remember(isSelected, useBackdropGlass, backdrop, activeContainerColor) {
+    val targetBackground = remember(isSelected, activeContainerColor) {
         if (isSelected) {
-            if (useBackdropGlass && backdrop != null) Color.Transparent else activeContainerColor
+            activeContainerColor.copy(alpha = if (useBackdropGlass && backdrop != null) 0.78f else 1f)
         } else Color.Transparent
     }
 
@@ -229,7 +224,9 @@ private fun NavPill(
     val background by animateColorAsState(targetBackground, NavColorTween, label = "navPillBackground")
     val contentColor by animateColorAsState(targetContentColor, NavColorTween, label = "navPillContent")
 
-    val showLabel = isSelected && !hideLabels && navVisibilityFraction > 0.08f
+    val showLabel by remember(isSelected, hideLabels, navVisibilityFractionProvider) {
+        derivedStateOf { isSelected && !hideLabels && navVisibilityFractionProvider() > 0.08f }
+    }
 
     val pillPaddingHorizontal by animateDpAsState(
         targetValue = if (showLabel) 14.dp else 10.dp,
@@ -237,61 +234,13 @@ private fun NavPill(
         label = "navPillPadding"
     )
 
-    val activeGlassTint = remember(activeContainerColor) {
-        activeContainerColor.copy(alpha = 0.75f)
-    }
-
-    val density = LocalDensity.current
-    val blurPx = remember(density) { with(density) { 4f.dp.toPx() } }
-    val lensHeightPx = remember(density) { with(density) { 14f.dp.toPx() } }
-    val lensAmountPx = remember(density) { with(density) { 24f.dp.toPx() } }
-
-    val glassPillModifier = remember(
-        useBackdropGlass,
-        backdrop,
-        isSelected,
-        activeGlassTint,
-        blurPx,
-        lensHeightPx,
-        lensAmountPx
-    ) {
-        if (useBackdropGlass && backdrop != null && isSelected) {
-            Modifier
-                .drawBackdrop(
-                    backdrop = backdrop,
-                    shape = CircleShapeLambda,
-                    effects = {
-                        vibrancy()
-                        colorControls(
-                            brightness = 0.04f,
-                            contrast = 1.15f,
-                            saturation = 1.70f
-                        )
-                        blur(blurPx)
-                        lens(
-                            refractionHeight = lensHeightPx,
-                            refractionAmount = lensAmountPx,
-                            depthEffect = true,
-                            chromaticAberration = true
-                        )
-                    },
-                    layerBlock = {
-                        val progress = pressProgress.value
-                        val scale = lerp(1f, 0.94f, progress)
-                        scaleX = scale
-                        scaleY = scale
-                    },
-                    onDrawSurface = {
-                        drawRect(activeGlassTint)
-                    }
-                )
-        } else {
-            Modifier.graphicsLayer {
-                val progress = pressProgress.value
-                val scale = lerp(1f, 0.96f, progress)
-                scaleX = scale
-                scaleY = scale
-            }
+    // Keep single backdrop blur pass on the outer SpatialFloatingNavBar container rather than nesting a second drawBackdrop on the pill.
+    val glassPillModifier = remember {
+        Modifier.graphicsLayer {
+            val progress = pressProgress.value
+            val scale = lerp(1f, 0.94f, progress)
+            scaleX = scale
+            scaleY = scale
         }
     }
 
@@ -342,7 +291,7 @@ private fun NavPill(
                 maxLines = 1,
                 softWrap = false,
                 modifier = Modifier.graphicsLayer {
-                    alpha = navVisibilityFraction.coerceIn(0f, 1f)
+                    alpha = navVisibilityFractionProvider().coerceIn(0f, 1f)
                 }
             )
         }
@@ -380,42 +329,32 @@ fun SpatialFloatingSearchButton(
         activeContainerColor.copy(alpha = 0.75f)
     }
 
+    val lgSettings = rememberLiquidGlassSettings()
+    val isDark = isSystemInDarkTheme()
     val density = LocalDensity.current
-    val blurPx = remember(density) { with(density) { 4f.dp.toPx() } }
-    val lensHeightPx = remember(density) { with(density) { 16f.dp.toPx() } }
-    val lensAmountPx = remember(density) { with(density) { 26f.dp.toPx() } }
+    val blurPx = remember(density, lgSettings.blurRadiusDp) { with(density) { lgSettings.blurRadiusDp.dp.toPx() } }
+    val lensHeightPx = remember(density, lgSettings.refractionHeightDp) { with(density) { (lgSettings.refractionHeightDp + 2f).dp.toPx() } }
+    val lensAmountPx = remember(density, lgSettings.refractionAmountDp) { with(density) { (lgSettings.refractionAmountDp + 2f).dp.toPx() } }
 
     val backdropGlassModifier = if (useBackdropGlass && backdrop != null) {
-        remember(backdrop, activeGlassTint, blurPx, lensHeightPx, lensAmountPx) {
-            Modifier
-                .drawBackdrop(
-                    backdrop = backdrop,
-                    shape = CircleShapeLambda,
-                    effects = {
-                        vibrancy()
-                        colorControls(
-                            brightness = 0.04f,
-                            contrast = 1.15f,
-                            saturation = 1.70f
-                        )
-                        blur(blurPx)
-                        lens(
-                            refractionHeight = lensHeightPx,
-                            refractionAmount = lensAmountPx,
-                            depthEffect = true,
-                            chromaticAberration = true
-                        )
-                    },
-                    layerBlock = {
-                        val progress = pressProgress.value
-                        val scale = lerp(1f, 0.92f, progress)
-                        scaleX = scale
-                        scaleY = scale
-                    },
-                    onDrawSurface = {
-                        drawRect(activeGlassTint)
-                    }
-                )
+        remember(backdrop, activeGlassTint, blurPx, lensHeightPx, lensAmountPx, lgSettings, isDark) {
+            navBackdropModifier(
+                backdrop = backdrop,
+                shape = CircleShapeLambda,
+                surfaceColor = activeGlassTint,
+                blurPx = blurPx,
+                lensHeightPx = lensHeightPx,
+                lensAmountPx = lensAmountPx,
+                settings = lgSettings,
+                isDark = isDark,
+                saturationBoost = 1.15f,
+                layerBlock = {
+                    val progress = pressProgress.value
+                    val scale = lerp(1f, 0.92f, progress)
+                    scaleX = scale
+                    scaleY = scale
+                }
+            )
         }
     } else null
 
@@ -490,4 +429,58 @@ fun SpatialFloatingSearchButton(
         }
     }
 }
+
+private fun navBackdropModifier(
+    backdrop: Backdrop,
+    shape: () -> androidx.compose.ui.graphics.Shape,
+    surfaceColor: Color,
+    blurPx: Float,
+    lensHeightPx: Float,
+    lensAmountPx: Float,
+    settings: LiquidGlassSettings,
+    isDark: Boolean,
+    saturationBoost: Float = 1.0f,
+    layerBlock: (GraphicsLayerScope.() -> Unit)? = null
+): Modifier = Modifier.drawBackdrop(
+    backdrop = backdrop,
+    shape = shape,
+    backdropScale = settings.backdropScale,
+    fpsLimit = settings.fpsLimit,
+    layerBlock = layerBlock,
+    effects = {
+        if (settings.shaderStyle == LiquidGlassShaderStyle.IOS27_GLASS) {
+            val scaledBlur = blurPx * contentScale
+            if (scaledBlur > 0f) blur(scaledBlur)
+            val look = settings.toIos27Look(isDark).let {
+                if (saturationBoost != 1f) it.copy(saturation = (it.saturation * saturationBoost).coerceIn(0.5f, 3f)) else it
+            }
+            ios27Glass(
+                glassColor = surfaceColor,
+                look = look,
+                isDark = isDark
+            )
+        } else {
+            if (settings.vibrancy) vibrancy()
+            colorControls(
+                brightness = settings.brightness,
+                contrast = settings.contrast,
+                saturation = (settings.saturation * saturationBoost).coerceIn(0.5f, 3f)
+            )
+            val scaledBlur = blurPx * contentScale
+            if (scaledBlur > 0f) blur(scaledBlur)
+            lens(
+                refractionHeight = lensHeightPx * contentScale,
+                refractionAmount = lensAmountPx * contentScale,
+                depthEffect = settings.depthEffect,
+                chromaticAberration = settings.chromaticAberration,
+                dispersion = if (settings.chromaticAberration) settings.dispersion else 0f
+            )
+        }
+    },
+    onDrawSurface = if (settings.shaderStyle == LiquidGlassShaderStyle.IOS27_GLASS) {
+        null
+    } else {
+        { drawRect(surfaceColor) }
+    }
+)
 

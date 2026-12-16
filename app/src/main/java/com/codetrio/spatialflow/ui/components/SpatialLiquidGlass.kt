@@ -1,7 +1,6 @@
 package com.codetrio.spatialflow.ui.components
 
 import android.os.Build
-import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -25,64 +24,46 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.node.DrawModifierNode
-import androidx.compose.ui.node.GlobalPositionAwareModifierNode
-import androidx.compose.ui.node.ModifierNodeElement
-import androidx.compose.ui.node.invalidateDraw
-import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.toIntSize
 import androidx.compose.ui.util.lerp
 import dev.chrisbanes.haze.HazeDefaults
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.hazeEffect
 import kotlinx.coroutines.launch
-import java.util.Collections
-import java.util.WeakHashMap
 
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop as kyantLayerBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.colorControls
-import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
+import com.shashwat.liquidass.Backdrop
+import com.shashwat.liquidass.backdrops.LayerBackdrop
+import com.shashwat.liquidass.backdrops.layerBackdrop as liquidassLayerBackdrop
+import com.shashwat.liquidass.backdrops.rememberLayerBackdrop
+import com.shashwat.liquidass.drawBackdrop
+import com.shashwat.liquidass.effects.blur
+import com.shashwat.liquidass.effects.colorControls
+import com.shashwat.liquidass.effects.ios27Glass
+import com.shashwat.liquidass.effects.lens
+import com.shashwat.liquidass.effects.vibrancy
 import com.codetrio.spatialflow.ui.theme.LocalAppBackdrop
 import com.codetrio.spatialflow.ui.theme.LocalAppHazeState
 
-private val LiquidGlassPressSpring = spring<Float>(
+val LiquidGlassPressSpring = spring<Float>(
     dampingRatio = 0.5f,
     stiffness = 300f,
     visibilityThreshold = 0.001f
@@ -113,31 +94,34 @@ fun rememberDefaultLiquidGlassConfig(
     shape: Shape = CircleShape
 ): LiquidGlassConfig {
     val isDark = isSystemInDarkTheme()
-    return remember(isDark, shape) {
+    val settings = rememberLiquidGlassSettings()
+    return remember(isDark, shape, settings.surfaceOpacity, settings.borderOpacity) {
         if (isDark) {
             LiquidGlassConfig(
                 blurRadius = 24.dp,
-                glassBodyColor = Color(0xFF1E1E26).copy(alpha = 0.50f),
+                glassBodyColor = Color(0xFF1E1E26).copy(alpha = settings.surfaceOpacity),
                 tintColor = Color.White.copy(alpha = 0.08f),
                 contentColor = Color.White,
                 shape = shape,
                 borderBrush = Brush.linearGradient(
                     listOf(
-                        Color.White.copy(alpha = 0.38f),
-                        Color.White.copy(alpha = 0.08f)
+                        Color.White.copy(alpha = settings.borderOpacity),
+                        Color.White.copy(alpha = (settings.borderOpacity * 0.21f).coerceIn(0f, 1f))
                     )
                 )
             )
         } else {
+            val lightSurfaceAlpha = (settings.surfaceOpacity + 0.20f).coerceIn(0.10f, 0.92f)
+            val lightBorderAlpha = (settings.borderOpacity + 0.42f).coerceIn(0.15f, 1.0f)
             LiquidGlassConfig(
                 blurRadius = 24.dp,
-                glassBodyColor = Color.White.copy(alpha = 0.70f),
+                glassBodyColor = Color.White.copy(alpha = lightSurfaceAlpha),
                 tintColor = Color.White.copy(alpha = 0.25f),
                 contentColor = Color(0xFF1C1B1F),
                 shape = shape,
                 borderBrush = Brush.linearGradient(
                     listOf(
-                        Color.White.copy(alpha = 0.80f),
+                        Color.White.copy(alpha = lightBorderAlpha),
                         Color.Black.copy(alpha = 0.08f)
                     )
                 )
@@ -147,163 +131,140 @@ fun rememberDefaultLiquidGlassConfig(
 }
 
 // =========================================================================
-// 1. PERFORMANCE ENGINE: ThrottledLayerBackdrop (100ms throttle via uptime)
+// 1. PERFORMANCE ENGINE: liquidass LayerBackdrop (single-pass + hasConsumers + frozen)
 // =========================================================================
-
-private val liveRecorderBackdrops =
-    Collections.synchronizedMap(WeakHashMap<ThrottledLayerBackdrop, Boolean>())
-
-@Stable
-class ThrottledLayerBackdrop internal constructor(
-    val graphicsLayer: GraphicsLayer,
-    internal val minIntervalMillis: Long = 100L,
-    internal val contentPrefix: DrawScope.() -> Unit = {},
-) : Backdrop {
-    override val isCoordinatesDependent: Boolean get() = true
-
-    internal var layerCoordinates: LayoutCoordinates? by mutableStateOf(null)
-    internal var consumerInvalidationTick by mutableStateOf(0)
-    internal var recordingInProgress by mutableStateOf(false)
-
-    internal fun notifyRecorderAttached() {
-        consumerInvalidationTick++
-    }
-
-    override fun DrawScope.drawBackdrop(
-        density: Density,
-        coordinates: LayoutCoordinates?,
-        layerBlock: (GraphicsLayerScope.() -> Unit)?,
-    ) {
-        @Suppress("UNUSED_VARIABLE") val tick = consumerInvalidationTick
-        if (recordingInProgress) return
-        val coords = coordinates ?: return
-        val lCoords = layerCoordinates ?: return
-
-        if (!lCoords.isAttached || !coords.isAttached) return
-        if (graphicsLayer.size.width <= 0 || graphicsLayer.size.height <= 0) return
-        val offset = try {
-            lCoords.localPositionOf(coords)
-        } catch (_: Exception) {
-            runCatching {
-                coords.positionInWindow() - lCoords.positionInWindow()
-            }.getOrNull()
-        } ?: return
-
-        withTransform({
-            translate(-offset.x, -offset.y)
-        }) {
-            runCatching { drawLayer(graphicsLayer) }
-        }
-    }
-}
 
 @Composable
 fun rememberThrottledBackdrop(
-    color: Color,
+    color: Color = Color.Transparent,
     minIntervalMillis: Long = 100L,
-): ThrottledLayerBackdrop {
-    val graphicsLayer = rememberGraphicsLayer()
-    val backdrop = remember(graphicsLayer, minIntervalMillis, color) {
-        ThrottledLayerBackdrop(
-            graphicsLayer = graphicsLayer,
-            minIntervalMillis = minIntervalMillis,
-            contentPrefix = { drawRect(color) },
+): LayerBackdrop {
+    val settings = rememberLiquidGlassSettings()
+    val effectiveInterval = if (minIntervalMillis == 100L) settings.throttleIntervalMs else minIntervalMillis
+    val onDraw: ContentDrawScope.() -> Unit = remember(color) {
+        if (color.isSpecified && color != Color.Transparent) {
+            {
+                drawRect(color)
+                drawContent()
+            }
+        } else {
+            { drawContent() }
+        }
+    }
+    return rememberLayerBackdrop(
+        minIntervalMillis = effectiveInterval,
+        onDraw = onDraw
+    )
+}
+
+fun Modifier.throttledLayerBackdrop(
+    backdrop: Backdrop?,
+    frozen: () -> Boolean = { false }
+): Modifier = when (backdrop) {
+    is LayerBackdrop -> this.liquidassLayerBackdrop(backdrop, frozen = frozen)
+    else -> this
+}
+
+/**
+ * Builds the shared Liquid Glass optics modifier using [LiquidGlassSettings] and `liquidass`'s
+ * `backdropScale`, `fpsLimit`, `blur(px * contentScale)`, and either Classic Lens or iOS 27 Glass.
+ */
+@Composable
+fun rememberSpatialLiquidGlassModifier(
+    backdrop: Backdrop?,
+    hazeState: HazeState?,
+    shape: Shape,
+    config: LiquidGlassConfig,
+    settings: LiquidGlassSettings = rememberLiquidGlassSettings(),
+    isDark: Boolean = isSystemInDarkTheme(),
+    surfaceColorOverride: Color? = null,
+    saturationMultiplier: Float = 1f
+): Modifier {
+    val hazeStyle = remember(config.blurRadius, config.glassBodyColor, config.tintColor) {
+        HazeStyle(
+            backgroundColor = config.glassBodyColor,
+            blurRadius = config.blurRadius,
+            tint = HazeDefaults.tint(config.tintColor),
+            noiseFactor = 0.05f
         )
     }
-    DisposableEffect(backdrop) {
-        onDispose { backdrop.layerCoordinates = null }
+
+    val density = LocalDensity.current
+    val blurPx = remember(density, settings.blurRadiusDp) {
+        with(density) { settings.blurRadiusDp.dp.toPx() }
     }
-    return backdrop
-}
-
-fun Modifier.throttledLayerBackdrop(backdrop: Backdrop?): Modifier =
-    when (backdrop) {
-        is ThrottledLayerBackdrop -> this then ThrottledLayerBackdropElement(backdrop)
-        is LayerBackdrop -> this.kyantLayerBackdrop(backdrop)
-        else -> this
+    val lensHeightPx = remember(density, settings.refractionHeightDp) {
+        with(density) { settings.refractionHeightDp.dp.toPx() }
     }
-
-private class ThrottledLayerBackdropElement(
-    val backdrop: ThrottledLayerBackdrop,
-) : ModifierNodeElement<ThrottledLayerBackdropNode>() {
-    override fun create() = ThrottledLayerBackdropNode(backdrop)
-
-    override fun update(node: ThrottledLayerBackdropNode) {
-        if (node.backdrop !== backdrop) {
-            node.backdrop.layerCoordinates = null
-            node.backdrop = backdrop
-        }
-        node.invalidateDraw()
+    val lensAmountPx = remember(density, settings.refractionAmountDp) {
+        with(density) { settings.refractionAmountDp.dp.toPx() }
     }
+    val effectiveSurfaceColor = surfaceColorOverride ?: config.glassBodyColor
 
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is ThrottledLayerBackdropElement) return false
-        return backdrop === other.backdrop
-    }
-
-    override fun hashCode(): Int = backdrop.hashCode()
-}
-
-private class ThrottledLayerBackdropNode(
-    var backdrop: ThrottledLayerBackdrop,
-) : DrawModifierNode, GlobalPositionAwareModifierNode, Modifier.Node() {
-    private var lastRecordUptimeMillis = 0L
-
-    override fun onAttach() {
-        super.onAttach()
-        liveRecorderBackdrops[backdrop] = true
-        lastRecordUptimeMillis = 0L
-        backdrop.notifyRecorderAttached()
-    }
-
-    override fun ContentDrawScope.draw() {
-        if (size.width <= 0f || size.height <= 0f) {
-            drawContent()
-            return
-        }
-        val now = SystemClock.uptimeMillis()
-        if (now - lastRecordUptimeMillis >= backdrop.minIntervalMillis) {
-            lastRecordUptimeMillis = now
-            val density = requireDensity()
-
-            val recorded = runCatching {
-                backdrop.recordingInProgress = true
-                try {
-                    backdrop.graphicsLayer.record(size.toIntSize()) {
-                        val previousDensity = drawContext.density
-                        drawContext.density = density
-                        try {
-                            backdrop.contentPrefix(this@draw)
-                            this@draw.drawContent()
-                        } finally {
-                            drawContext.density = previousDensity
+    return remember(
+        backdrop,
+        hazeState,
+        hazeStyle,
+        shape,
+        effectiveSurfaceColor,
+        settings,
+        isDark,
+        blurPx,
+        lensHeightPx,
+        lensAmountPx,
+        saturationMultiplier
+    ) {
+        if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Modifier.drawBackdrop(
+                backdrop = backdrop,
+                shape = { shape },
+                backdropScale = settings.backdropScale,
+                fpsLimit = settings.fpsLimit,
+                effects = {
+                    if (settings.shaderStyle == LiquidGlassShaderStyle.IOS27_GLASS) {
+                        val scaledBlur = blurPx * contentScale
+                        if (scaledBlur > 0f) blur(scaledBlur)
+                        val look = settings.toIos27Look(isDark).let {
+                            if (saturationMultiplier != 1f) it.copy(saturation = (it.saturation * saturationMultiplier).coerceIn(0.5f, 3f)) else it
                         }
+                        ios27Glass(
+                            glassColor = effectiveSurfaceColor,
+                            look = look,
+                            isDark = isDark
+                        )
+                    } else {
+                        if (settings.vibrancy) vibrancy()
+                        colorControls(
+                            brightness = settings.brightness,
+                            contrast = settings.contrast,
+                            saturation = (settings.saturation * saturationMultiplier).coerceIn(0.5f, 3f)
+                        )
+                        val scaledBlur = blurPx * contentScale
+                        if (scaledBlur > 0f) blur(scaledBlur)
+                        lens(
+                            refractionHeight = lensHeightPx * contentScale,
+                            refractionAmount = lensAmountPx * contentScale,
+                            depthEffect = settings.depthEffect,
+                            chromaticAberration = settings.chromaticAberration,
+                            dispersion = if (settings.chromaticAberration) settings.dispersion else 0f
+                        )
                     }
-                } finally {
-                    backdrop.recordingInProgress = false
+                },
+                onDrawBackdrop = { drawBackdrop ->
+                    drawBackdrop()
+                },
+                onDrawSurface = if (settings.shaderStyle == LiquidGlassShaderStyle.IOS27_GLASS) {
+                    null
+                } else {
+                    { drawRect(effectiveSurfaceColor) }
                 }
-            }.isSuccess
-
-            if (recorded && backdrop.graphicsLayer.size == size.toIntSize()) {
-                runCatching { drawLayer(backdrop.graphicsLayer) }
-                return
+            )
+        } else if (hazeState != null) {
+            Modifier.hazeEffect(state = hazeState, style = hazeStyle)
+        } else {
+            Modifier.drawBehind {
+                drawRect(effectiveSurfaceColor)
             }
-        }
-        drawContent()
-    }
-
-    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
-        if (coordinates.isAttached) {
-            backdrop.layerCoordinates = coordinates
-        }
-    }
-
-    override fun onDetach() {
-        liveRecorderBackdrops.remove(backdrop)
-        if (backdrop.layerCoordinates?.isAttached == false) {
-            backdrop.layerCoordinates = null
-            backdrop.consumerInvalidationTick++
         }
     }
 }
@@ -324,72 +285,77 @@ fun LiquidGlassActionButton(
     backdrop: Backdrop? = null,
     config: LiquidGlassConfig? = null
 ) {
-    val animationScope = rememberCoroutineScope()
-    val pressProgress = remember { Animatable(0f) }
-    val appHazeState = LocalAppHazeState.current
-    val effectiveHazeState = hazeState ?: appHazeState
-    val appBackdrop = LocalAppBackdrop.current
-    val effectiveBackdrop = backdrop ?: appBackdrop
-
-    val effectiveConfig = config ?: rememberDefaultLiquidGlassConfig(CircleShape)
-
-    val hazeStyle = remember(effectiveConfig.blurRadius, effectiveConfig.glassBodyColor, effectiveConfig.tintColor) {
-        HazeStyle(
-            backgroundColor = effectiveConfig.glassBodyColor,
-            blurRadius = effectiveConfig.blurRadius,
-            tint = HazeDefaults.tint(effectiveConfig.tintColor),
-            noiseFactor = 0.05f
+    LiquidGlassActionButton(
+        onClick = onClick,
+        contentDescription = contentDescription,
+        modifier = modifier,
+        size = size,
+        hazeState = hazeState,
+        backdrop = backdrop,
+        config = config
+    ) { contentColor ->
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = contentColor,
+            modifier = Modifier.size(iconSize)
         )
     }
+}
 
-    val density = LocalDensity.current
-    val blurPx = remember(density) { with(density) { 4f.dp.toPx() } }
-    val lensHeightPx = remember(density) { with(density) { 14f.dp.toPx() } }
-    val lensAmountPx = remember(density) { with(density) { 24f.dp.toPx() } }
-
-    val glassOpticsModifier = remember(
-        effectiveBackdrop,
-        effectiveHazeState,
-        hazeStyle,
-        effectiveConfig,
-        blurPx,
-        lensHeightPx,
-        lensAmountPx
-    ) {
-        if (effectiveBackdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            Modifier.drawBackdrop(
-                backdrop = effectiveBackdrop,
-                shape = { effectiveConfig.shape },
-                effects = {
-                    vibrancy()
-                    colorControls(
-                        brightness = 0.04f,
-                        contrast = 1.15f,
-                        saturation = 1.70f
-                    )
-                    blur(blurPx)
-                    lens(
-                        refractionHeight = lensHeightPx,
-                        refractionAmount = lensAmountPx,
-                        depthEffect = true,
-                        chromaticAberration = true
-                    )
-                },
-                onDrawBackdrop = { drawBackdrop ->
-                    drawBackdrop()
-                },
-                onDrawSurface = {
-                    drawRect(effectiveConfig.glassBodyColor)
-                }
-            )
-        } else if (effectiveHazeState != null) {
-            Modifier.hazeEffect(state = effectiveHazeState, style = hazeStyle)
-        } else {
-            Modifier.drawBehind {
-                drawRect(effectiveConfig.glassBodyColor)
-            }
-        }
+@Composable
+fun LiquidGlassActionButton(
+    onClick: () -> Unit,
+    painter: Painter,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp,
+    iconSize: Dp = 22.dp,
+    hazeState: HazeState? = null,
+    backdrop: Backdrop? = null,
+    config: LiquidGlassConfig? = null
+) {
+    LiquidGlassActionButton(
+        onClick = onClick,
+        contentDescription = contentDescription,
+        modifier = modifier,
+        size = size,
+        hazeState = hazeState,
+        backdrop = backdrop,
+        config = config
+    ) { contentColor ->
+        Icon(
+            painter = painter,
+            contentDescription = contentDescription,
+            tint = contentColor,
+            modifier = Modifier.size(iconSize)
+        )
     }
+}
+
+@Composable
+fun LiquidGlassActionButton(
+    onClick: () -> Unit,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp,
+    hazeState: HazeState? = null,
+    backdrop: Backdrop? = null,
+    config: LiquidGlassConfig? = null,
+    content: @Composable (contentColor: Color) -> Unit
+) {
+    val animationScope = rememberCoroutineScope()
+    val pressProgress = remember { Animatable(0f) }
+    val effectiveHazeState = hazeState
+    val effectiveBackdrop = backdrop
+
+    val effectiveConfig = config ?: rememberDefaultLiquidGlassConfig(CircleShape)
+    val glassOpticsModifier = rememberSpatialLiquidGlassModifier(
+        backdrop = effectiveBackdrop,
+        hazeState = effectiveHazeState,
+        shape = effectiveConfig.shape,
+        config = effectiveConfig
+    )
 
     val interactionSource = remember { MutableInteractionSource() }
 
@@ -425,12 +391,7 @@ fun LiquidGlassActionButton(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = effectiveConfig.contentColor,
-            modifier = Modifier.size(iconSize)
-        )
+        content(effectiveConfig.contentColor)
     }
 }
 
@@ -459,65 +420,12 @@ fun LiquidGlassActionPill(
     val effectiveBackdrop = backdrop ?: appBackdrop
 
     val effectiveConfig = config ?: rememberDefaultLiquidGlassConfig(shape)
-
-    val hazeStyle = remember(effectiveConfig.blurRadius, effectiveConfig.glassBodyColor, effectiveConfig.tintColor) {
-        HazeStyle(
-            backgroundColor = effectiveConfig.glassBodyColor,
-            blurRadius = effectiveConfig.blurRadius,
-            tint = HazeDefaults.tint(effectiveConfig.tintColor),
-            noiseFactor = 0.05f
-        )
-    }
-
-    val density = LocalDensity.current
-    val blurPx = remember(density) { with(density) { 4f.dp.toPx() } }
-    val lensHeightPx = remember(density) { with(density) { 14f.dp.toPx() } }
-    val lensAmountPx = remember(density) { with(density) { 24f.dp.toPx() } }
-
-    val glassOpticsModifier = remember(
-        effectiveBackdrop,
-        effectiveHazeState,
-        hazeStyle,
-        effectiveConfig,
-        shape,
-        blurPx,
-        lensHeightPx,
-        lensAmountPx
-    ) {
-        if (effectiveBackdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            Modifier.drawBackdrop(
-                backdrop = effectiveBackdrop,
-                shape = { shape },
-                effects = {
-                    vibrancy()
-                    colorControls(
-                        brightness = 0.04f,
-                        contrast = 1.15f,
-                        saturation = 1.70f
-                    )
-                    blur(blurPx)
-                    lens(
-                        refractionHeight = lensHeightPx,
-                        refractionAmount = lensAmountPx,
-                        depthEffect = true,
-                        chromaticAberration = true
-                    )
-                },
-                onDrawBackdrop = { drawBackdrop ->
-                    drawBackdrop()
-                },
-                onDrawSurface = {
-                    drawRect(effectiveConfig.glassBodyColor)
-                }
-            )
-        } else if (effectiveHazeState != null) {
-            Modifier.hazeEffect(state = effectiveHazeState, style = hazeStyle)
-        } else {
-            Modifier.drawBehind {
-                drawRect(effectiveConfig.glassBodyColor)
-            }
-        }
-    }
+    val glassOpticsModifier = rememberSpatialLiquidGlassModifier(
+        backdrop = effectiveBackdrop,
+        hazeState = effectiveHazeState,
+        shape = shape,
+        config = effectiveConfig
+    )
 
     Row(
         modifier = modifier
@@ -578,6 +486,54 @@ fun LiquidGlassPillIconButton(
             contentDescription = contentDescription,
             tint = effectiveTint,
             modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+/**
+ * Painter overload for LiquidGlassPillIconButton with spring feedback.
+ */
+@Composable
+fun LiquidGlassPillIconButton(
+    onClick: () -> Unit,
+    painter: Painter,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    tint: Color = Color.Unspecified
+) {
+    val animationScope = rememberCoroutineScope()
+    val pressProgress = remember { Animatable(0f) }
+    val effectiveTint = if (tint != Color.Unspecified) tint
+        else if (isSystemInDarkTheme()) Color.White else Color(0xFF1C1B1F)
+
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .graphicsLayer {
+                val scale = lerp(1f, 0.90f, pressProgress.value)
+                scaleX = scale
+                scaleY = scale
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown()
+                    animationScope.launch { pressProgress.animateTo(1f, LiquidGlassPressSpring) }
+                    waitForUpOrCancellation()
+                    animationScope.launch { pressProgress.animateTo(0f, LiquidGlassPressSpring) }
+                }
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = LocalIndication.current,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = painter,
+            contentDescription = contentDescription,
+            tint = effectiveTint,
+            modifier = Modifier.size(24.dp)
         )
     }
 }

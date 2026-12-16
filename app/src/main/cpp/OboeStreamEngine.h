@@ -47,30 +47,16 @@ public:
     int64_t getHardwareTimestampUs();
 
     int32_t getSampleRate() const noexcept { return mSampleRate; }
-    int32_t getActualSampleRate() const noexcept {
-        return mStream ? mStream->getSampleRate() : mSampleRate;
-    }
+    int32_t getActualSampleRate() const noexcept;
     int32_t getChannelCount() const noexcept { return mChannelCount; }
     int32_t getBitDepth() const noexcept { return mBitDepth; }
-    bool isStreamOpen() const noexcept { return mStream != nullptr; }
-    bool isExclusive() const noexcept {
-        return mStream != nullptr && mStream->getSharingMode() == oboe::SharingMode::Exclusive;
-    }
-    const char* getSharingModeName() const noexcept {
-        if (!mStream) return "Closed";
-        return mStream->getSharingMode() == oboe::SharingMode::Exclusive ? "Exclusive" : "Shared";
-    }
-    const char* getAudioApiName() const noexcept {
-        if (!mStream) return "None";
-        return mStream->getAudioApi() == oboe::AudioApi::AAudio ? "AAudio" : "OpenSLES";
-    }
+    bool isStreamOpen() const noexcept;
+    bool isExclusive() const noexcept;
+    const char* getSharingModeName() const noexcept;
+    const char* getAudioApiName() const noexcept;
     const char* getLastOpenResultText() const noexcept;
-    int32_t getFramesPerBurst() const noexcept {
-        return mStream ? mStream->getFramesPerBurst() : 0;
-    }
-    int32_t getBufferSizeInFrames() const noexcept {
-        return mStream ? mStream->getBufferSizeInFrames() : 0;
-    }
+    int32_t getFramesPerBurst() const noexcept;
+    int32_t getBufferSizeInFrames() const noexcept;
     uint32_t getUnderflowCount() const noexcept {
         return mUnderflowCount.load(std::memory_order_relaxed);
     }
@@ -100,16 +86,18 @@ private:
 
     std::shared_ptr<oboe::AudioStream> mStream;
     std::unique_ptr<LockFreeRingBuffer> mRingBuffer;
-    std::mutex mStreamMutex;
+    mutable std::mutex mStreamMutex;
 
     int32_t mSampleRate{44100};
     int32_t mChannelCount{2};
     int32_t mBitDepth{16};
     size_t mBytesPerFrame{4};
+    bool mConvertFloatToInt32{false};
 
     std::atomic<int64_t> mTotalFramesWritten{0};
     std::atomic<int64_t> mTotalFramesRendered{0};
     std::atomic<uint32_t> mUnderflowCount{0};
+    std::atomic<bool> mStreamDisconnected{false};
 
     DisconnectCallback mDisconnectCallback{nullptr};
     oboe::Result mLastOpenResult{oboe::Result::OK};

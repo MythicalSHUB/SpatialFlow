@@ -1,5 +1,10 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.settings
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,8 +21,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.codetrio.spatialflow.data.sourcepool.extensions.SpatialAddonRepository
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -34,7 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -105,7 +113,8 @@ fun LosslessPriorityBottomSheet(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onResetDefaults()
-                    }
+                    },
+                    shapes = ExpressiveButtonTokens.iconShapes()
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.RestartAlt,
@@ -117,6 +126,107 @@ fun LosslessPriorityBottomSheet(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
+
+            val addons by SpatialAddonRepository.installedAddons.collectAsStateWithLifecycle()
+            if (addons.isNotEmpty()) {
+                Text(
+                    text = "Installed Lossless Addons (Priority Track)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp)
+                ) {
+                    addons.forEach { addon ->
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer { alpha = if (addon.isEnabled) 1f else 0.45f }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (addon.isEnabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Extension,
+                                            contentDescription = addon.name,
+                                            tint = if (addon.isEnabled) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.width(12.dp))
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = addon.name,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = if (!addon.preferredQuality.isNullOrBlank()) addon.preferredQuality else "24-bit Hi-Res",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        if (addon.pingLatencyMs > 0) {
+                                            Text(
+                                                text = "• ${addon.pingLatencyMs}ms",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Switch(
+                                    checked = addon.isEnabled,
+                                    onCheckedChange = { checked ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        SpatialAddonRepository.toggleAddon(addon.id, checked)
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = MaterialTheme.colorScheme.primary,
+                                        checkedTrackColor = MaterialTheme.colorScheme.primaryContainer
+                                    ),
+                                    modifier = Modifier.padding(end = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Built-in Providers Pipeline",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+            }
 
             // Reorderable Column (Press, hold & drag)
             ReorderableColumn(
@@ -150,7 +260,7 @@ fun LosslessPriorityBottomSheet(
                         shadowElevation = elevation,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .alpha(if (isEnabled) 1f else 0.45f)
+                            .graphicsLayer { alpha = if (isEnabled) 1f else 0.45f }
                             .longPressDraggableHandle(
                                 onDragStarted = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -208,11 +318,14 @@ fun LosslessPriorityBottomSheet(
 
                             // Compact Title & Quality Tag (No long descriptions)
                             val tag = when (provider) {
+                                LosslessProvider.MUZO -> "24-bit FLAC"
                                 LosslessProvider.KOUZU -> "Studio FLAC"
+                                LosslessProvider.MONOCHROME -> "24-bit FLAC"
                                 LosslessProvider.DEEZER -> "CD FLAC"
                                 LosslessProvider.TIDAL -> "Hi-Fi FLAC"
                                 LosslessProvider.QOBUZ -> "24-bit Hi-Res"
                                 LosslessProvider.SAAVN -> "320k Hi-Fi"
+                                LosslessProvider.YOUTUBE -> "Standard Audio"
                             }
 
                             Column(modifier = Modifier.weight(1f)) {

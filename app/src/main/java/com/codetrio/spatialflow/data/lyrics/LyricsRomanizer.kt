@@ -2,6 +2,7 @@ package com.codetrio.spatialflow.data.lyrics
 
 import android.content.Context
 import android.icu.text.Transliterator
+import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.lang.Character.UnicodeScript
@@ -62,10 +63,14 @@ object LyricsRomanizer {
         UnicodeScript.DEVANAGARI
     )
 
-    private val genericTransliterator = ThreadLocal.withInitial {
-        try {
-            Transliterator.getInstance(GENERIC_ROMANIZATION_TRANSFORM)
-        } catch (_: Throwable) {
+    private val genericTransliterator: ThreadLocal<Any?> = ThreadLocal.withInitial {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                Transliterator.getInstance(GENERIC_ROMANIZATION_TRANSFORM)
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
             null
         }
     }
@@ -531,8 +536,9 @@ object LyricsRomanizer {
     }
 
     fun romanizeWithIcu(text: String): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return text
         return try {
-            val transliterator = genericTransliterator.get()
+            val transliterator = genericTransliterator.get() as? Transliterator
             transliterator?.transliterate(text) ?: text
         } catch (_: Throwable) {
             text

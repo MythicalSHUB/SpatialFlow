@@ -253,9 +253,9 @@ class EightDAudioProcessor : BaseAudioProcessor() {
                     directR = shdR
                 }
 
-                // 6. ITD (Interaural Time Delay - Haas Effect)
-                itdLeft[writePos] = directL + ambientL
-                itdRight[writePos] = directR + ambientR
+                // 6. ITD (Interaural Time Delay - Haas Effect) with headroom preservation
+                itdLeft[writePos] = (directL + ambientL) * 0.88f
+                itdRight[writePos] = (directR + ambientR) * 0.88f
 
                 val itdOffset = (sinAzimuth * maxItdSamples * depthFactor).toInt()
                 val outL: Float
@@ -324,8 +324,8 @@ class EightDAudioProcessor : BaseAudioProcessor() {
                 directR = shdR
             }
 
-            itdLeft[writePos] = directL + ambientL
-            itdRight[writePos] = directR + ambientR
+            itdLeft[writePos] = (directL + ambientL) * 0.88f
+            itdRight[writePos] = (directR + ambientR) * 0.88f
 
             val itdOffset = (sinAzimuth * maxItdSamples * depthFactor).toInt()
             val outL = if (itdOffset > 0) itdLeft[(writePos - itdOffset + ITD_BUFFER_SIZE) and ITD_MASK] else itdLeft[writePos]
@@ -349,6 +349,21 @@ class EightDAudioProcessor : BaseAudioProcessor() {
         shadowLpLeft = shdL
         shadowLpRight = shdR
         currentSpeedHz += (targetSpeedHz - currentSpeedHz) * 0.05f
+    }
+
+    /**
+     * C1-continuous soft-clipper for Float32 8D output so comb + reverb sums cannot hard-clip
+     * or saturate downstream Bluetooth / AudioFlinger mixers above 0 dBFS.
+     */
+    private fun softClipFloat(sample: Float): Float {
+        val threshold = 0.88f
+        val absVal = kotlin.math.abs(sample)
+        if (absVal <= threshold) return sample
+        val sign = if (sample >= 0f) 1f else -1f
+        val excess = absVal - threshold
+        val headroom = 0.11f
+        val compressed = threshold + headroom * (excess / (excess + headroom))
+        return sign * compressed.coerceAtMost(0.99f)
     }
 
     /**
@@ -425,8 +440,8 @@ class EightDAudioProcessor : BaseAudioProcessor() {
             val outR = if (itdOffset < 0) itdRight[(writePos + itdOffset + ITD_BUFFER_SIZE) and ITD_MASK] else itdRight[writePos]
             writePos = (writePos + 1) and ITD_MASK
 
-            output.putFloat(outL.coerceIn(-1.0f, 1.0f))
-            output.putFloat(outR.coerceIn(-1.0f, 1.0f))
+            output.putFloat(softClipFloat(outL))
+            output.putFloat(softClipFloat(outR))
 
             phase += phaseStep
             if (phase >= LUT_SIZE) phase -= LUT_SIZE

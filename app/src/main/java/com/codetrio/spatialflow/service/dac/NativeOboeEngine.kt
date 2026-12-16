@@ -1,6 +1,7 @@
 package com.codetrio.spatialflow.service.dac
 
 import android.util.Log
+import androidx.annotation.Keep
 import java.nio.ByteBuffer
 
 /**
@@ -9,12 +10,19 @@ import java.nio.ByteBuffer
  * Provides direct zero-copy byte writing into native C++ SPSC ring buffer and
  * manages the lifecycle of the exclusive AAudio MMAP output stream.
  */
+@Keep
 object NativeOboeEngine {
     private const val TAG = "NativeOboeEngine"
+
+    private const val MAX_WRITE_RETRIES = 3
 
     private var isLibraryLoaded = false
 
     var onStreamDisconnected: ((Int) -> Unit)? = null
+
+    @Volatile
+    var streamDisconnected: Boolean = false
+        private set
 
     init {
         try {
@@ -22,10 +30,20 @@ object NativeOboeEngine {
             isLibraryLoaded = true
             nativeInit()
             Log.i(TAG, "Successfully loaded native SpatialFlow audio engine (Oboe v1.11.1)")
-        } catch (e: UnsatisfiedLinkError) {
-            Log.e(TAG, "Failed to load spatialflow_audio native library: ${e.message}")
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to load spatialflow_audio native library: ${t.message}", t)
             isLibraryLoaded = false
         }
+    }
+
+    // Called from JNI when hardware disconnect occurs
+    @Keep
+    @JvmStatic
+    @Suppress("UNUSED_PARAMETER")
+    fun onNativeStreamDisconnected(errorCode: Int) {
+        Log.w(TAG, "Native stream disconnected with error code: $errorCode")
+        streamDisconnected = true
+        onStreamDisconnected?.invoke(errorCode)
     }
 
     val isAvailable: Boolean
@@ -36,6 +54,7 @@ object NativeOboeEngine {
      */
     fun openStream(deviceId: Int, sampleRate: Int, channels: Int, bitDepth: Int): Boolean {
         if (!isLibraryLoaded) return false
+        streamDisconnected = false
         return try {
             nativeOpenStream(deviceId, sampleRate, channels, bitDepth)
         } catch (e: Exception) {
@@ -46,22 +65,66 @@ object NativeOboeEngine {
 
     /**
      * Zero-copy write using direct off-heap ByteBuffer address.
+     *
+     * Retries partial writes up to [MAX_WRITE_RETRIES] times. A partial write only
+     * happens when the native ring buffer is momentarily full (the real-time
+     * consumer is behind); retrying a few times lets it drain instead of
+     * silently dropping PCM frames, which would cause audible glitches.
+     * Returns the total number of bytes written (may be less than [lengthBytes]
+     * only if the ring remains full after all retries — the caller must treat
+     * that as a starvation event and throttle.
      */
     fun writeDirectBuffer(directByteBuffer: ByteBuffer, offsetBytes: Int, lengthBytes: Int): Int {
-        if (!isLibraryLoaded || lengthBytes <= 0) return 0
-        return try {
-            nativeWriteDirectBuffer(directByteBuffer, offsetBytes, lengthBytes)
-        } catch (e: Exception) {
-            Log.e(TAG, "Exception writing direct buffer: ${e.message}")
-            0
+        require(directByteBuffer.isDirect) {
+            "directByteBuffer must be a direct ByteBuffer"
         }
+        require(offsetBytes >= 0) {
+            "offsetBytes must be >= 0 (was $offsetBytes)"
+        }
+        require(lengthBytes > 0) {
+            "lengthBytes must be > 0 (was $lengthBytes)"
+        }
+        val capacity = directByteBuffer.capacity().toLong()
+        require(offsetBytes.toLong() + lengthBytes.toLong() <= capacity) {
+            "offsetBytes ($offsetBytes) + lengthBytes ($lengthBytes) exceeds directByteBuffer capacity ($capacity)"
+        }
+        if (!isLibraryLoaded) return 0
+        var writtenTotal = 0
+        var remaining = lengthBytes
+        var attempts = 0
+        while (remaining > 0 && attempts < MAX_WRITE_RETRIES) {
+            attempts++
+            try {
+                val written = nativeWriteDirectBuffer(
+                    directByteBuffer,
+                    offsetBytes + writtenTotal,
+                    remaining
+                )
+                if (written <= 0) break
+                writtenTotal += written
+                remaining -= written
+            } catch (e: Exception) {
+                Log.e(TAG, "Exception writing direct buffer: ${e.message}")
+                break
+            }
+        }
+        return writtenTotal
     }
 
     /**
      * Fallback byte array write (copies memory across JNI boundary).
      */
     fun writeByteArray(byteArray: ByteArray, offset: Int, length: Int): Int {
-        if (!isLibraryLoaded || length <= 0) return 0
+        require(offset >= 0) {
+            "offset must be >= 0 (was $offset)"
+        }
+        require(length > 0) {
+            "length must be > 0 (was $length)"
+        }
+        require(offset.toLong() + length.toLong() <= byteArray.size.toLong()) {
+            "offset ($offset) + length ($length) exceeds byteArray size (${byteArray.size})"
+        }
+        if (!isLibraryLoaded) return 0
         return try {
             nativeWriteByteArray(byteArray, offset, length)
         } catch (e: Exception) {
@@ -75,6 +138,7 @@ object NativeOboeEngine {
     fun flush(): Boolean = if (isLibraryLoaded) nativeFlush() else false
     fun stop(): Boolean = if (isLibraryLoaded) nativeStop() else false
     fun close() {
+        streamDisconnected = false
         if (isLibraryLoaded) nativeClose()
     }
 
@@ -121,13 +185,6 @@ object NativeOboeEngine {
         get() = if (isLibraryLoaded) nativeGetTotalFramesRendered() else 0L
 
     // Called from JNI when hardware disconnect occurs
-    @JvmStatic
-    @Suppress("unused")
-    fun onNativeStreamDisconnected(errorCode: Int) {
-        Log.w(TAG, "Native stream disconnected with error code: $errorCode")
-        onStreamDisconnected?.invoke(errorCode)
-    }
-
     // JNI Native Declarations
     private external fun nativeInit()
     private external fun nativeOpenStream(deviceId: Int, sampleRate: Int, channels: Int, bitDepth: Int): Boolean

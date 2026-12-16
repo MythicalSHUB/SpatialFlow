@@ -76,6 +76,12 @@ data class HardwareDacStats(
     val vendorIdHex: String? = null,
     val productIdHex: String? = null,
     val isUsbDac: Boolean = false,
+    val isBluetooth: Boolean = false,
+    val bluetoothCodec: String? = null,
+    val bluetoothMode: String? = null,
+    val uacVersion: Int? = null,
+    val isDirectUsbCapable: Boolean = false,
+    val directSupportDescription: String? = null,
     val supportedSampleRates: List<Int> = emptyList(),
     val supportedEncodings: List<String> = emptyList(),
     val isBitPerfectVerified: Boolean = false,
@@ -98,7 +104,6 @@ data class AudioPipelineLiveState(
     val source: SourceAudioStats = SourceAudioStats(),
     val pipeline: PipelineAudioStats = PipelineAudioStats(),
     val hardware: HardwareDacStats = HardwareDacStats(),
-    val playbackMode: com.codetrio.spatialflow.util.PlaybackMode = com.codetrio.spatialflow.util.PlaybackMode.DSP,
     val isDirectDacActive: Boolean = false,
     val isBitPerfectActive: Boolean = false
 ) {
@@ -134,6 +139,9 @@ data class BitPerfectRuntimeState(
     val outputBitDepth: Int = 16,
     val outputSampleRate: Int = 44100,
     val channels: Int = 2,
+    val isBluetooth: Boolean = false,
+    val bluetoothCodec: String? = null,
+    val bluetoothMode: String? = null,
     val directPlaybackSupported: Boolean = false,
     val nativeRateMatched: Boolean = false,
     val resamplerActive: Boolean = false,
@@ -143,6 +151,7 @@ data class BitPerfectRuntimeState(
     val mixerBitPerfectActive: Boolean = false,
     val verifiedBitPerfect: Boolean = false,
     val oboeExclusiveActive: Boolean = false,
+    val oboeDirectActive: Boolean = false,
     val failureReason: String? = null,
     val bitPerfectResult: BitPerfectResult = BitPerfectResult.Unavailable
 ) {
@@ -169,18 +178,25 @@ data class BitPerfectRuntimeState(
      * Read-only live status representing the ACTUAL active hardware output.
      * Formats strictly:
      * - "Bit-Perfect • 24-bit • 96 kHz"
+     * - "Oboe Direct • 24-bit • 96 kHz"
+     * - "Bluetooth • LDAC (990 kbps) • 96 kHz"
      * - "Native Rate • 24-bit • 44.1 kHz"
      * - "Resampling • 24-bit/96 kHz → 48 kHz"
      * - "Bit-Perfect unavailable"
      */
     val liveStatusDisplay: String
         get() = when {
+            isBluetooth && !bluetoothCodec.isNullOrBlank() -> {
+                val codecPart = if (!bluetoothMode.isNullOrBlank()) "$bluetoothCodec ($bluetoothMode)" else bluetoothCodec
+                "Bluetooth • $codecPart • ${formatRate(outputSampleRate)}"
+            }
+            verifiedBitPerfect && oboeExclusiveActive -> "Bit-Perfect • $outputBitDepth-bit • ${formatRate(outputSampleRate)}"
+            verifiedBitPerfect && oboeDirectActive -> "Bit-Matched Direct • $outputBitDepth-bit • ${formatRate(outputSampleRate)}"
             verifiedBitPerfect -> "Bit-Perfect • $outputBitDepth-bit • ${formatRate(outputSampleRate)}"
             resamplerActive -> "Resampling • $sourceBitDepth-bit/${formatRate(sourceSampleRate)} → ${formatRate(outputSampleRate)}"
-            nativeRateMatched && !dspActive -> "Native Rate • $outputBitDepth-bit • ${formatRate(outputSampleRate)}"
+            nativeRateMatched -> "Native Rate • $outputBitDepth-bit • ${formatRate(outputSampleRate)}"
             failureReason?.contains("unavailable", ignoreCase = true) == true || bitPerfectResult is BitPerfectResult.Unavailable -> "Bit-Perfect unavailable"
-            dspActive -> "SpatialFX (Mixer Active)"
-            else -> "Bit-Perfect unavailable"
+            else -> "Standard Output"
         }
 
     private fun formatRate(rate: Int): String {

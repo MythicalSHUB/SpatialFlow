@@ -6,6 +6,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioMixerAttributes
 import android.os.Build
+import android.util.Log
 import androidx.annotation.RequiresApi
 
 /**
@@ -39,10 +40,12 @@ class AndroidMixerAttributesProvider(
     private val audioManager: AudioManager
 ) : MixerAttributesProvider {
 
+    private val TAG = "MixerAttributesProvider"
+
     override fun getSupported(device: AudioDeviceInfo?): List<MixerAttribute> {
         if (device == null) return emptyList()
-        return try {
-            audioManager.getSupportedMixerAttributes(device).map { attr ->
+        try {
+            return audioManager.getSupportedMixerAttributes(device).map { attr ->
                 MixerAttribute(
                     mixerBehavior = attr.mixerBehavior,
                     sampleRate = attr.format.sampleRate,
@@ -51,43 +54,71 @@ class AndroidMixerAttributesProvider(
                     raw = attr
                 )
             }
-        } catch (_: Exception) {
-            emptyList()
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException getSupportedMixerAttributes: ${e.message}")
+            return emptyList()
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "IllegalStateException getSupportedMixerAttributes: ${e.message}")
+            return emptyList()
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "IllegalArgumentException getSupportedMixerAttributes: ${e.message}")
+            return emptyList()
         }
     }
 
     override fun getPreferred(attributes: AudioAttributes?, device: AudioDeviceInfo?): MixerAttribute? {
         if (attributes == null || device == null) return null
-        return try {
+        try {
             val pref = audioManager.getPreferredMixerAttributes(attributes, device) ?: return null
-            MixerAttribute(
+            return MixerAttribute(
                 mixerBehavior = pref.mixerBehavior,
                 sampleRate = pref.format.sampleRate,
                 encoding = pref.format.encoding,
                 channelMask = pref.format.channelMask,
                 raw = pref
             )
-        } catch (_: Exception) {
-            null
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException getPreferredMixerAttributes: ${e.message}")
+            return null
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "IllegalStateException getPreferredMixerAttributes: ${e.message}")
+            return null
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "IllegalArgumentException getPreferredMixerAttributes: ${e.message}")
+            return null
         }
     }
 
     override fun set(attributes: AudioAttributes?, device: AudioDeviceInfo?, mixerAttribute: MixerAttribute): Boolean {
         if (attributes == null || device == null) return false
         val raw = mixerAttribute.raw ?: return false
-        return try {
-            audioManager.setPreferredMixerAttributes(attributes, device, raw)
-        } catch (_: Exception) {
-            false
+        try {
+            return audioManager.setPreferredMixerAttributes(attributes, device, raw)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException setPreferredMixerAttributes: ${e.message}")
+            return false
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "IllegalStateException setPreferredMixerAttributes: ${e.message}")
+            return false
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "IllegalArgumentException setPreferredMixerAttributes: ${e.message}")
+            return false
         }
     }
 
     override fun clear(attributes: AudioAttributes?, device: AudioDeviceInfo?): Boolean {
         if (attributes == null || device == null) return false
-        return try {
-            audioManager.clearPreferredMixerAttributes(attributes, device)
-        } catch (_: Exception) {
-            false
+        try {
+            return audioManager.clearPreferredMixerAttributes(attributes, device)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException clearPreferredMixerAttributes: ${e.message}")
+            return false
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "IllegalStateException clearPreferredMixerAttributes: ${e.message}")
+            return false
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "IllegalArgumentException clearPreferredMixerAttributes: ${e.message}")
+            return false
         }
     }
 }

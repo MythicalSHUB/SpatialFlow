@@ -56,13 +56,25 @@ internal fun gsFlex(
  */
 val GoogleSansFlex = gsFlex(weight = 400f, width = 100f, round = 100f, opticalSize = 18f)
 val GoogleSansFlexNonRounded = gsFlex(weight = 400f, width = 100f, round = 0f, opticalSize = 18f)
-val GoogleSansFlexLyrics = gsFlex(weight = 450f, width = 100f, round = 0f, opticalSize = 20f)
-val GoogleSansFlexDisplay = gsFlex(weight = 760f, width = 122f, round = 42f, opticalSize = 57f)
-val GoogleSansFlexTitle = gsFlex(weight = 640f, width = 110f, round = 30f, opticalSize = 22f)
-val GoogleSansFlexBody = gsFlex(weight = 440f, width = 102f, round = 18f, opticalSize = 16f)
-val GoogleSansFlexLabel = gsFlex(weight = 680f, width = 108f, round = 46f, opticalSize = 14f)
-val GoogleSansFlexUI = gsFlex(weight = 680f, width = 108f, round = 46f, opticalSize = 14f)
-val GoogleSansFlexExpressive = gsFlex(weight = 780f, width = 120f, round = 38f, opticalSize = 28f)
+private val GoogleSansFlexLyricsBase = gsFlex(weight = 450f, width = 100f, round = 0f, opticalSize = 20f)
+val GoogleSansFlexLyrics: FontFamily get() = FontManager.getLyricsFontFamily(GoogleSansFlexLyricsBase)
+
+private val GoogleSansFlexDisplayBase = gsFlex(weight = 760f, width = 122f, round = 42f, opticalSize = 57f)
+val GoogleSansFlexDisplay: FontFamily get() = FontManager.getLyricsFontFamily(GoogleSansFlexDisplayBase)
+
+private val GoogleSansFlexTitleBase = gsFlex(weight = 640f, width = 110f, round = 30f, opticalSize = 22f)
+val GoogleSansFlexTitle: FontFamily get() = FontManager.getLyricsFontFamily(GoogleSansFlexTitleBase)
+
+private val GoogleSansFlexBodyBase = gsFlex(weight = 440f, width = 102f, round = 18f, opticalSize = 16f)
+val GoogleSansFlexBody: FontFamily get() = FontManager.getLyricsFontFamily(GoogleSansFlexBodyBase)
+
+private val GoogleSansFlexLabelBase = gsFlex(weight = 680f, width = 108f, round = 46f, opticalSize = 14f)
+val GoogleSansFlexLabel: FontFamily get() = FontManager.getLyricsFontFamily(GoogleSansFlexLabelBase)
+
+val GoogleSansFlexUI: FontFamily get() = GoogleSansFlexLabel
+
+private val GoogleSansFlexExpressiveBase = gsFlex(weight = 780f, width = 120f, round = 38f, opticalSize = 28f)
+val GoogleSansFlexExpressive: FontFamily get() = FontManager.getLyricsFontFamily(GoogleSansFlexExpressiveBase)
 
 /**
  * Expressive Recap Typography: Wide, heavy-weight Google Sans Flex variable configurations
@@ -74,12 +86,18 @@ val GoogleSansFlexRecapTitle = gsFlex(weight = 720f, width = 124f, round = 30f, 
 /**
  * Apple Music Lyrics Display Typography: Precision Google Sans Flex variable configurations
  * matching SF Pro Display specifications with refined weight to prevent re-wrap layout shifting.
+ * Delegated to FontManager so lyrics dynamically adapt when the user chooses custom or system fonts.
  */
-val GoogleSansFlexLyricsActive = gsFlex(weight = 480f, width = 100f, round = 0f, opticalSize = 42f)
-val GoogleSansFlexLyricsInactive = GoogleSansFlexLyricsActive
-val GoogleSansFlexLyricsSub = gsFlex(weight = 420f, width = 100f, round = 0f, opticalSize = 18f)
-val GoogleSansFlexLyricsBackground = gsFlex(weight = 460f, width = 100f, round = 0f, opticalSize = 26f)
-val GoogleSansFlexLyricsPlain = gsFlex(weight = 480f, width = 100f, round = 0f, opticalSize = 32f)
+private val GoogleSansFlexLyricsActiveBase = gsFlex(weight = 480f, width = 100f, round = 0f, opticalSize = 42f)
+private val GoogleSansFlexLyricsSubBase = gsFlex(weight = 420f, width = 100f, round = 0f, opticalSize = 18f)
+private val GoogleSansFlexLyricsBackgroundBase = gsFlex(weight = 460f, width = 100f, round = 0f, opticalSize = 26f)
+private val GoogleSansFlexLyricsPlainBase = gsFlex(weight = 480f, width = 100f, round = 0f, opticalSize = 32f)
+
+val GoogleSansFlexLyricsActive: FontFamily get() = FontManager.getLyricsFontFamily(GoogleSansFlexLyricsActiveBase)
+val GoogleSansFlexLyricsInactive: FontFamily get() = GoogleSansFlexLyricsActive
+val GoogleSansFlexLyricsSub: FontFamily get() = FontManager.getLyricsFontFamily(GoogleSansFlexLyricsSubBase)
+val GoogleSansFlexLyricsBackground: FontFamily get() = FontManager.getLyricsFontFamily(GoogleSansFlexLyricsBackgroundBase)
+val GoogleSansFlexLyricsPlain: FontFamily get() = FontManager.getLyricsFontFamily(GoogleSansFlexLyricsPlainBase)
 
 /**
  * Global Typography system utilizing tailored Google Sans Flex variable axis settings for every role.

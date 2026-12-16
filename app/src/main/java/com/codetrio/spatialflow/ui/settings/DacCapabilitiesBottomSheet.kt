@@ -1,8 +1,12 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.settings
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.graphics.Matrix
 import android.graphics.SweepGradient
 import android.os.Build
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -22,7 +26,10 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
@@ -34,6 +41,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -49,8 +57,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Speed
@@ -78,7 +89,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -113,17 +123,28 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.codetrio.spatialflow.ui.theme.concentricInner
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.codetrio.spatialflow.ui.SnackbarController
 import com.codetrio.spatialflow.service.AudioPlaybackService
+import com.codetrio.spatialflow.service.dac.AudioPipelineLiveState
+import com.codetrio.spatialflow.service.dac.BitPerfectRuntimeState
+import com.codetrio.spatialflow.service.dac.NativeOboeEngine
 import com.codetrio.spatialflow.service.dac.UsbDacManager
 import com.codetrio.spatialflow.util.QualityModeSelector
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-private const val SHOW_CLOCK_DRIFT_GAUGE = false
+enum class DacSheetPage {
+    MAIN_CONTROLS,
+    DIAGNOSTICS
+}
 
 /**
  * Material 3 Expressive DAC Capabilities & Audio Routing Bottom Sheet.
@@ -138,28 +159,21 @@ private const val SHOW_CLOCK_DRIFT_GAUGE = false
 fun DacCapabilitiesBottomSheet(
     onDismiss: () -> Unit
 ) {
-    val liveState by UsbDacManager.liveState.collectAsState()
-    val runtimeState by UsbDacManager.runtimeState.collectAsState()
+    val liveState by UsbDacManager.liveState.collectAsStateWithLifecycle()
+    val runtimeState by UsbDacManager.runtimeState.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
 
-    val nativeDspState by QualityModeSelector.isNativeDspEnabledFlow.collectAsState()
-
-    var usbExclusiveState by remember {
-        mutableStateOf(QualityModeSelector.isUsbExclusiveModeEnabled(context))
-    }
-    var bitPerfectState by remember {
-        mutableStateOf(QualityModeSelector.isDacBitPerfectEnabled(context))
-    }
-    var nativeSampleRateState by remember {
-        mutableStateOf(QualityModeSelector.isNativeSampleRateEnabled(context))
-    }
-    var fixedVolumeState by remember {
-        mutableStateOf(QualityModeSelector.isDacFixedVolumeEnabled(context))
-    }
+    val usbExclusiveState by QualityModeSelector.usbExclusiveModeFlow.collectAsStateWithLifecycle()
+    val bitPerfectState by QualityModeSelector.dacBitPerfectFlow.collectAsStateWithLifecycle()
+    val nativeSampleRateState by QualityModeSelector.nativeSampleRateFlow.collectAsStateWithLifecycle()
+    val fixedVolumeState by QualityModeSelector.dacFixedVolumeFlow.collectAsStateWithLifecycle()
     var showFixedVolumeConfirmDialog by remember {
         mutableStateOf(false)
+    }
+    var currentPage by remember {
+        mutableStateOf(DacSheetPage.MAIN_CONTROLS)
     }
 
     val isUsbDac = liveState.hardware.isUsbDac
@@ -168,7 +182,12 @@ fun DacCapabilitiesBottomSheet(
 
     // Sync live telemetry when the sheet opens so all values are current
     LaunchedEffect(Unit) {
+        QualityModeSelector.init(context)
         AudioPlaybackService.currentInstance?.syncLiveTelemetryToDacManager()
+    }
+
+    BackHandler(enabled = currentPage == DacSheetPage.DIAGNOSTICS) {
+        currentPage = DacSheetPage.MAIN_CONTROLS
     }
 
     ModalBottomSheet(
@@ -179,18 +198,38 @@ fun DacCapabilitiesBottomSheet(
         tonalElevation = 6.dp,
         dragHandle = { BottomSheetDefaults.DragHandle() }
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp)
-                .animateContentSize(
-                    animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()
-                )
-                .verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
+        val spatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
+        val effectsSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+
+        AnimatedContent(
+            targetState = currentPage,
+            transitionSpec = {
+                if (targetState == DacSheetPage.DIAGNOSTICS) {
+                    (slideInHorizontally(spatialSpec) { it } + fadeIn(effectsSpec)).togetherWith(
+                        slideOutHorizontally(spatialSpec) { -it } + fadeOut(effectsSpec)
+                    )
+                } else {
+                    (slideInHorizontally(spatialSpec) { -it } + fadeIn(effectsSpec)).togetherWith(
+                        slideOutHorizontally(spatialSpec) { it } + fadeOut(effectsSpec)
+                    )
+                }
+            },
+            label = "DacSheetPageTransition"
+        ) { page ->
+            when (page) {
+                DacSheetPage.MAIN_CONTROLS -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 24.dp)
+                            .animateContentSize(
+                                animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()
+                            )
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
             Spacer(modifier = Modifier.height(4.dp))
 
             // ── Device Header ────────────────────────────────────────────
@@ -240,7 +279,7 @@ fun DacCapabilitiesBottomSheet(
 
             // ── 2. Live Status Badge & Stream Indicator ──────────────────
             AnimatedVisibility(
-                visible = isUsbDac,
+                visible = isUsbDac || liveState.hardware.isBluetooth,
                 enter = expandVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()) + fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
                 exit = shrinkVertically(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()) + fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec())
             ) {
@@ -307,21 +346,7 @@ fun DacCapabilitiesBottomSheet(
                         }
                     }
 
-                    if (SHOW_CLOCK_DRIFT_GAUGE) {
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        // ── Stream Health: Real-time Clock Drift with 2.5D Animation ──
-                        ClockDriftIndicator(
-                            isVerified = isVerified,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp)
-                        )
-
-                        Spacer(modifier = Modifier.height(12.dp))
-                    } else {
-                        Spacer(modifier = Modifier.height(14.dp))
-                    }
+                    Spacer(modifier = Modifier.height(14.dp))
 
                     // Organic M3 Expressive stream indicator
                     LinearWavyProgressIndicator(
@@ -334,108 +359,6 @@ fun DacCapabilitiesBottomSheet(
                     )
 
                     Spacer(modifier = Modifier.height(18.dp))
-                }
-            }
-
-            // ── 3. SpatialFX Mode (DSP) Hero Card ────────────────────
-            val heroInteractionSource = remember { MutableInteractionSource() }
-            val isHeroPressed by heroInteractionSource.collectIsPressedAsState()
-
-            val heroCornerRadius by animateDpAsState(
-                targetValue = if (isHeroPressed) 14.dp else if (nativeDspState) 24.dp else 18.dp,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMedium
-                ),
-                label = "HeroCornerMorph"
-            )
-
-            val dspContainerColor by animateColorAsState(
-                targetValue = if (nativeDspState) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surfaceContainerHighest,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "DspColorMorph"
-            )
-
-            val dspContentColor by animateColorAsState(
-                targetValue = if (nativeDspState) MaterialTheme.colorScheme.onPrimaryContainer
-                else MaterialTheme.colorScheme.onSurface,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "DspTextColorMorph"
-            )
-
-            Surface(
-                shape = RoundedCornerShape(heroCornerRadius),
-                color = dspContainerColor,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(heroCornerRadius))
-                    .clickable(
-                        interactionSource = heroInteractionSource,
-                        indication = null
-                    ) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        val newDsp = !nativeDspState
-                        QualityModeSelector.setNativeDspMode(context, newDsp)
-                        bitPerfectState = !newDsp
-                    }
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = if (nativeDspState) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
-                            contentDescription = if (nativeDspState) "SpatialFX active" else "SpatialFX off",
-                            tint = dspContentColor,
-                            modifier = Modifier.size(26.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            AnimatedContent(
-                                targetState = nativeDspState,
-                                transitionSpec = {
-                                    (slideInVertically(spring(stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn())
-                                        .togetherWith(slideOutVertically(spring(stiffness = Spring.StiffnessMediumLow)) { -it } + fadeOut())
-                                },
-                                label = "HeroTitleTransition"
-                            ) { active ->
-                                Text(
-                                    text = if (active) "SpatialFX" else "SpatialFX Off",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = dspContentColor
-                                )
-                            }
-                            Text(
-                                text = if (nativeDspState) "EQ • Spatial • Reverb (Mixer active)" else "Bit-identical bypass (Byte-exact to DAC)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = dspContentColor.copy(alpha = 0.75f)
-                            )
-                        }
-                    }
-
-                    Switch(
-                        checked = nativeDspState,
-                        onCheckedChange = { isChecked ->
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            QualityModeSelector.setNativeDspMode(context, isChecked)
-                            bitPerfectState = !isChecked
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                            checkedTrackColor = MaterialTheme.colorScheme.primary,
-                            uncheckedThumbColor = MaterialTheme.colorScheme.outline,
-                            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainer
-                        )
-                    )
                 }
             }
 
@@ -473,10 +396,9 @@ fun DacCapabilitiesBottomSheet(
                             shape = verticalSegmentedShape(index = 0, count = totalOptions),
                             icon = Icons.Rounded.Usb,
                             title = "Direct USB",
-                            description = if (usbExclusiveState) "Locked exclusively to USB DAC hardware" else "Using default system output routing",
+                            description = if (usbExclusiveState) "Direct hardware routing" else "Default system audio",
                             checked = usbExclusiveState,
                             onCheckedChange = { isChecked ->
-                                usbExclusiveState = isChecked
                                 QualityModeSelector.setUsbExclusiveMode(context, isChecked)
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
@@ -487,10 +409,9 @@ fun DacCapabilitiesBottomSheet(
                             shape = verticalSegmentedShape(index = 1, count = totalOptions),
                             icon = Icons.Rounded.Speed,
                             title = "Bit-Perfect",
-                            description = if (bitPerfectState) "Bypasses DSP, locks HAL direct bit-exact" else "Allows Studio DSP, EQ, and system mixer",
+                            description = if (bitPerfectState) "Byte-exact format match" else "Studio DSP & EQ enabled",
                             checked = bitPerfectState,
                             onCheckedChange = { isChecked ->
-                                bitPerfectState = isChecked
                                 QualityModeSelector.setDacBitPerfect(context, isChecked)
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
@@ -505,11 +426,10 @@ fun DacCapabilitiesBottomSheet(
                             SegmentedConfigRow(
                                 shape = verticalSegmentedShape(index = 2, count = totalOptions),
                                 icon = Icons.Rounded.MusicNote,
-                                title = "Native Rate",
-                                description = if (nativeSampleRateState) "DAC clock locked to track (${formatRate(runtimeState.sourceSampleRate)})" else "Direct fixed 48 kHz (System resampled)",
+                                title = "Match Sample Rate",
+                                description = if (nativeSampleRateState) "Auto-switch to track rate (${formatRate(runtimeState.sourceSampleRate)})" else "Fixed 48 kHz",
                                 checked = nativeSampleRateState,
                                 onCheckedChange = { isChecked ->
-                                    nativeSampleRateState = isChecked
                                     QualityModeSelector.setNativeSampleRate(context, isChecked)
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
@@ -529,12 +449,12 @@ fun DacCapabilitiesBottomSheet(
                                 },
                                 text = {
                                     Text(
-                                        text = "Fixed Line-Out sets system media volume to maximum while a USB DAC is connected. Connect this only to a headphone amplifier or powered speakers with volume control. Continue?",
+                                        text = "Fixed Line-Out sets volume to 100% for external amplifiers. Connect this only to gear with independent volume controls. Continue?",
                                         style = MaterialTheme.typography.bodyMedium
                                     )
                                 },
                                 dismissButton = {
-                                    TextButton(onClick = { showFixedVolumeConfirmDialog = false }) {
+                                    TextButton(onClick = { showFixedVolumeConfirmDialog = false }, shapes = ExpressiveButtonTokens.shapes()) {
                                         Text("Cancel")
                                     }
                                 },
@@ -542,10 +462,10 @@ fun DacCapabilitiesBottomSheet(
                                     Button(
                                         onClick = {
                                             showFixedVolumeConfirmDialog = false
-                                            fixedVolumeState = true
                                             QualityModeSelector.setDacFixedVolume(context, true)
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
+                                        },
+                                        shapes = ExpressiveButtonTokens.shapes()
                                     ) {
                                         Text("Enable")
                                     }
@@ -556,14 +476,13 @@ fun DacCapabilitiesBottomSheet(
                         SegmentedConfigRow(
                             shape = verticalSegmentedShape(index = if (bitPerfectState) 3 else 2, count = totalOptions),
                             icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                            title = "Line-Out",
-                            description = if (fixedVolumeState) "Fixed 100% max line-level voltage for external amps" else "Variable digital volume control",
+                            title = "Line-Out Mode",
+                            description = if (fixedVolumeState) "Fixed 100% max output volume" else "Variable digital volume",
                             checked = fixedVolumeState,
                             onCheckedChange = { isChecked ->
                                 if (isChecked) {
                                     showFixedVolumeConfirmDialog = true
                                 } else {
-                                    fixedVolumeState = false
                                     QualityModeSelector.setDacFixedVolume(context, false)
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
@@ -644,85 +563,411 @@ fun DacCapabilitiesBottomSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // ── 6. Diagnostics Harness (Debug / Verification) ────────────
-            var showDiagnosticsDialog by remember { mutableStateOf(false) }
-            var diagnosticsOutput by remember { mutableStateOf("") }
-
+            // ── 6. In-Sheet Diagnostics Screen Action ────────────────────
             Button(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    diagnosticsOutput = AudioPlaybackService.dumpBitPerfectDiagnostics()
-                    showDiagnosticsDialog = true
+                    currentPage = DacSheetPage.DIAGNOSTICS
                 },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 4.dp),
-                shape = RoundedCornerShape(16.dp),
+                shapes = ExpressiveButtonTokens.shapes(),
                 colors = androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.primary
                 )
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.VerifiedUser,
+                    imageVector = Icons.Rounded.Memory,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Run Bit-Perfect Diagnostics",
+                    text = "Live Stream Diagnostics",
                     style = MaterialTheme.typography.labelLarge
                 )
             }
-
-            if (showDiagnosticsDialog) {
-                AlertDialog(
-                    onDismissRequest = { showDiagnosticsDialog = false },
-                    title = {
-                        Text(
-                            text = "Bit-Perfect Diagnostics",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    },
-                    text = {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            Text(
-                                text = diagnosticsOutput,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
-                                    lineHeight = 15.sp
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    },
-                    confirmButton = {
-                        Button(
-                            onClick = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                val clip = ClipData.newPlainText("Bit-Perfect Diagnostics", diagnosticsOutput)
-                                clipboard?.setPrimaryClip(clip)
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                showDiagnosticsDialog = false
-                            }
-                        ) {
-                            Text("Copy Output")
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showDiagnosticsDialog = false }) {
-                            Text("Close")
-                        }
-                    }
-                )
+        }
+    }
+    DacSheetPage.DIAGNOSTICS -> {
+        DacDiagnosticsPage(
+            liveState = liveState,
+            runtimeState = runtimeState,
+            onBack = {
+                currentPage = DacSheetPage.MAIN_CONTROLS
+            }
+        )
             }
         }
+    }
+}
+}
+
+private data class DacLiveTelemetryState(
+    val totalFramesRendered: Long = 0L,
+    val underflowCount: Int = 0,
+    val isStreamOpen: Boolean = false,
+    val actualSampleRate: Int = 0,
+    val bitDepth: Int = 0,
+    val sharingMode: String = "",
+    val audioApi: String = "",
+    val bufferSizeInFrames: Int = 0,
+    val framesPerBurst: Int = 0,
+    val lastError: String = ""
+) {
+    companion object {
+        fun capture(): DacLiveTelemetryState = DacLiveTelemetryState(
+            totalFramesRendered = NativeOboeEngine.totalFramesRendered,
+            underflowCount = NativeOboeEngine.underflowCount,
+            isStreamOpen = NativeOboeEngine.isStreamOpen,
+            actualSampleRate = NativeOboeEngine.actualSampleRate,
+            bitDepth = NativeOboeEngine.bitDepth,
+            sharingMode = NativeOboeEngine.sharingMode,
+            audioApi = NativeOboeEngine.audioApi,
+            bufferSizeInFrames = NativeOboeEngine.bufferSizeInFrames,
+            framesPerBurst = NativeOboeEngine.framesPerBurst,
+            lastError = NativeOboeEngine.lastError
+        )
+    }
+}
+
+/**
+ * In-Sheet Material 3 Expressive Bit-Perfect & Pipeline Diagnostics Page.
+ * Displays real-time live-updating metrics for Oboe MMAP, Android HAL, and active track decode.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DacDiagnosticsPage(
+    liveState: AudioPipelineLiveState,
+    runtimeState: BitPerfectRuntimeState,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 24.dp)
+            .verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(modifier = Modifier.height(4.dp))
+
+        // ── Top Navigation Bar ──────────────────────────────────────────
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onBack()
+                },
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Stream Diagnostics",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Live Hardware & Pipeline Telemetry",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // Live Pill
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.padding(start = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .background(MaterialTheme.colorScheme.primary, CircleShape)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "LIVE",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        DacLiveTelemetrySection(
+            liveState = liveState,
+            runtimeState = runtimeState
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // ── Single Export Action ────────────────────────────────────────
+        Button(
+            onClick = {
+                val fullReport = AudioPlaybackService.dumpBitPerfectDiagnostics()
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                clipboard?.setPrimaryClip(ClipData.newPlainText("SpatialFlow Bit-Perfect Diagnostics", fullReport))
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                SnackbarController.showMessage("Full diagnostics log copied to clipboard")
+            },
+            modifier = Modifier.fillMaxWidth(),
+            shapes = ExpressiveButtonTokens.shapes(),
+            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+        ) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Copy Full Diagnostics Report", style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+@Composable
+private fun DacLiveTelemetrySection(
+    liveState: AudioPipelineLiveState,
+    runtimeState: BitPerfectRuntimeState
+) {
+    var telemetry by remember { mutableStateOf(DacLiveTelemetryState.capture()) }
+
+    LaunchedEffect(Unit) {
+        AudioPlaybackService.currentInstance?.syncLiveTelemetryToDacManager()
+        while (isActive) {
+            val next = DacLiveTelemetryState.capture()
+            if (next != telemetry) {
+                telemetry = next
+            }
+            delay(250)
+        }
+    }
+
+    val sourceStats = liveState.source
+    val isVerified = runtimeState.verifiedBitPerfect
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // ── Hero Status Banner ──────────────────────────────────────────
+        val heroBg = if (isVerified) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+        val heroFg = if (isVerified) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+        val heroIconTint = if (isVerified) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = heroBg,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = if (isVerified) Icons.Rounded.VerifiedUser else Icons.Rounded.Info,
+                    contentDescription = null,
+                    tint = heroIconTint,
+                    modifier = Modifier.size(24.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = when {
+                            isVerified -> "Bit-Perfect Verified"
+                            runtimeState.isBluetooth -> "Bluetooth Wireless"
+                            else -> "Standard Output Route"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = heroFg
+                    )
+                    Text(
+                        text = when {
+                            runtimeState.isBluetooth -> {
+                                val codecPart = if (!runtimeState.bluetoothMode.isNullOrBlank()) "${runtimeState.bluetoothCodec} (${runtimeState.bluetoothMode})" else (runtimeState.bluetoothCodec ?: "Bluetooth A2DP")
+                                "$codecPart • ${formatRate(runtimeState.outputSampleRate)}"
+                            }
+                            runtimeState.oboeExclusiveActive -> "Oboe MMAP Exclusive • Byte-Exact"
+                            runtimeState.oboeDirectActive || (isVerified && telemetry.isStreamOpen) -> "Oboe AAudio Direct • Bit-Matched"
+                            isVerified -> "Android HAL Direct Route • Byte-Exact"
+                            runtimeState.resamplerActive -> "Resampling Active (${formatRate(runtimeState.sourceSampleRate)} → ${formatRate(runtimeState.outputSampleRate)})"
+                            else -> "Shared Audio Mixer"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = heroFg.copy(alpha = 0.85f)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // ── 2x2 Live Telemetry Grid ─────────────────────────────────────
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            DiagnosticsGridTile(
+                title = "Sample Rate",
+                value = formatRate(
+                    if (telemetry.isStreamOpen && telemetry.actualSampleRate > 0) telemetry.actualSampleRate else runtimeState.outputSampleRate
+                ),
+                subtitle = "Track: ${formatRate(runtimeState.sourceSampleRate)}",
+                modifier = Modifier.weight(1f)
+            )
+            DiagnosticsGridTile(
+                title = "Bit Depth",
+                value = "${if (telemetry.isStreamOpen && telemetry.bitDepth > 0) telemetry.bitDepth else runtimeState.outputBitDepth}-bit",
+                subtitle = "Track: ${runtimeState.sourceBitDepth}-bit",
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            DiagnosticsGridTile(
+                title = "Buffer Size",
+                value = if (telemetry.bufferSizeInFrames > 0) "${telemetry.bufferSizeInFrames} frames" else "Direct HAL",
+                subtitle = if (telemetry.framesPerBurst > 0) "Burst: ${telemetry.framesPerBurst} frames" else "Low Latency",
+                modifier = Modifier.weight(1f)
+            )
+            DiagnosticsGridTile(
+                title = "Buffer Glitches",
+                value = if (telemetry.underflowCount == 0) "0 XRuns" else "${telemetry.underflowCount} XRuns",
+                subtitle = if (telemetry.underflowCount == 0) "Glitch-Free Stream" else "Underruns Detected",
+                isPositive = telemetry.underflowCount == 0,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // ── Stream & Endpoint Info ──────────────────────────────────────
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "Stream Details",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
+                DiagnosticsDetailRow("Active Track", sourceStats.title ?: "None")
+                if (!sourceStats.artist.isNullOrBlank()) {
+                    DiagnosticsDetailRow("Artist", sourceStats.artist)
+                }
+                DiagnosticsDetailRow("Codec / Format", "${sourceStats.codec ?: "PCM"} • ${sourceStats.mimeType}")
+                DiagnosticsDetailRow("Pipeline Engine", "${telemetry.audioApi} (${telemetry.sharingMode})")
+                DiagnosticsDetailRow("Hardware Device", liveState.hardware.deviceName)
+                if (telemetry.totalFramesRendered > 0L) {
+                    DiagnosticsDetailRow("Rendered", String.format(Locale.US, "%,d frames", telemetry.totalFramesRendered))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticsGridTile(
+    title: String,
+    value: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    isPositive: Boolean = true
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (isPositive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticsDetailRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -747,7 +992,7 @@ private fun AudioSignalFlowCard(
     modifier: Modifier = Modifier
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "FlowShimmerTransition")
-    val shimmerTranslate by infiniteTransition.animateFloat(
+    val shimmerTranslate = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -756,7 +1001,7 @@ private fun AudioSignalFlowCard(
         ),
         label = "FlowShimmerTranslate"
     )
-    val glowRotation by infiniteTransition.animateFloat(
+    val glowRotation = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
@@ -812,7 +1057,7 @@ private fun AudioSignalFlowCard(
 
                 onDrawWithContent {
                     // Rotate the sweep gradient along the perimeter
-                    matrix.setRotate(glowRotation, size.width / 2f, size.height / 2f)
+                    matrix.setRotate(glowRotation.value, size.width / 2f, size.height / 2f)
                     sweepShader.setLocalMatrix(matrix)
 
                     // 1. Soft Ambient Halo Glow (radiates seamlessly behind the card with matching rounded corners)
@@ -1008,7 +1253,7 @@ private fun AudioSignalFlowCard(
                 SignalRouteConnector(
                     modifier = Modifier.weight(0.9f),
                     isVerified = isVerified,
-                    shimmerProgress = shimmerTranslate,
+                    shimmerProgress = { shimmerTranslate.value },
                     phaseOffset = 0f
                 )
 
@@ -1036,7 +1281,7 @@ private fun AudioSignalFlowCard(
                 SignalRouteConnector(
                     modifier = Modifier.weight(0.9f),
                     isVerified = isVerified,
-                    shimmerProgress = shimmerTranslate,
+                    shimmerProgress = { shimmerTranslate.value },
                     phaseOffset = 0.35f
                 )
 
@@ -1104,8 +1349,11 @@ private fun AudioSignalFlowCard(
                 ) {
                     Text(
                         text = when {
-                            isVerified -> if (runtimeState.oboeExclusiveActive) "OBOE EXCLUSIVE" else "BIT-PERFECT"
-                            runtimeState.resamplerActive && runtimeState.dspActive -> "DSP + RESAMPLE"
+                            !isUsbDac && runtimeState.isBluetooth -> (runtimeState.bluetoothCodec ?: "BLUETOOTH").uppercase()
+                            !isUsbDac -> "SYSTEM MIXER"
+                            runtimeState.oboeExclusiveActive -> "OBOE EXCLUSIVE"
+                            runtimeState.oboeDirectActive || (isVerified && NativeOboeEngine.isStreamOpen) -> "OBOE DIRECT"
+                            isVerified -> "BIT-PERFECT"
                             runtimeState.resamplerActive -> buildString {
                                 append("RESAMPLER")
                                 if (runtimeState.sourceSampleRate > 0 && runtimeState.outputSampleRate > 0 &&
@@ -1113,14 +1361,13 @@ private fun AudioSignalFlowCard(
                                     append(" (${formatRate(runtimeState.sourceSampleRate)} → ${formatRate(runtimeState.outputSampleRate)})")
                                 }
                             }
-                            runtimeState.dspActive -> "SPATIALFX"
-                            else -> "DIRECT HAL"
+                            runtimeState.usbExclusiveActive -> "DIRECT HAL"
+                            else -> "SYSTEM MIXER"
                         },
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                         fontWeight = FontWeight.ExtraBold,
                         color = if (isVerified) MaterialTheme.colorScheme.onPrimary
                         else if (runtimeState.resamplerActive) MaterialTheme.colorScheme.onTertiaryContainer
-                        else if (runtimeState.dspActive) MaterialTheme.colorScheme.onSurface
                         else MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
@@ -1129,10 +1376,21 @@ private fun AudioSignalFlowCard(
                 // Right Output Subtitle
                 Text(
                     text = when {
+                        !isUsbDac && runtimeState.isBluetooth -> {
+                            if (!runtimeState.bluetoothMode.isNullOrBlank()) {
+                                "${runtimeState.bluetoothCodec} (${runtimeState.bluetoothMode})"
+                            } else if (!runtimeState.bluetoothCodec.isNullOrBlank()) {
+                                "Bluetooth • ${runtimeState.bluetoothCodec}"
+                            } else {
+                                "Bluetooth A2DP"
+                            }
+                        }
                         !isUsbDac -> "Android Mixer"
-                        isVerified -> if (runtimeState.oboeExclusiveActive) "Oboe MMAP (Bit-Exact)" else "Direct Bit-Exact"
+                        runtimeState.oboeExclusiveActive -> "Oboe MMAP (Bit-Exact)"
+                        runtimeState.oboeDirectActive || (isVerified && NativeOboeEngine.isStreamOpen) -> "Oboe Direct (Bit-Matched)"
+                        isVerified -> "Direct Bit-Exact"
                         runtimeState.resamplerActive -> "Mixer (Resampled)"
-                        runtimeState.usbExclusiveActive -> "USB Exclusive"
+                        runtimeState.usbExclusiveActive -> "Direct HAL"
                         else -> "Android Mixer"
                     },
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
@@ -1143,52 +1401,7 @@ private fun AudioSignalFlowCard(
                     modifier = Modifier.weight(1f)
                 )
             }
-
-            // ── Real Metrics Summary Bar ──────────────────────────────────
-            Spacer(modifier = Modifier.height(10.dp))
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MetricCell(label = "Codec", value = sourceStats.displayCodec)
-                    MetricCell(label = "Rate", value = sourceStats.displaySampleRate)
-                    MetricCell(label = "Depth", value = sourceStats.displayBitDepth)
-                    MetricCell(label = "Ch", value = sourceStats.displayChannels.substringBefore(" ("))
-                    MetricCell(label = "Bitrate", value = sourceStats.displayBitrate)
-                }
-            }
         }
-    }
-}
-
-/**
- * Compact metric cell for the summary bar — label above, value below.
- */
-@Composable
-private fun MetricCell(label: String, value: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-            color = MaterialTheme.colorScheme.outline,
-            fontWeight = FontWeight.Medium
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 
@@ -1200,68 +1413,81 @@ private fun MetricCell(label: String, value: String) {
 private fun SignalRouteConnector(
     modifier: Modifier = Modifier,
     isVerified: Boolean,
-    shimmerProgress: Float,
+    shimmerProgress: () -> Float,
     phaseOffset: Float = 0f
 ) {
     val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
     val activeColor = if (isVerified) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+    val shimmerColors = remember(trackColor, activeColor) {
+        val trackArgb = trackColor.toArgb()
+        val halfActiveArgb = activeColor.copy(alpha = 0.55f).toArgb()
+        val activeArgb = activeColor.toArgb()
+        intArrayOf(
+            trackArgb,
+            trackArgb,
+            halfActiveArgb,
+            activeArgb,
+            halfActiveArgb,
+            trackArgb,
+            trackArgb
+        )
+    }
 
-    Canvas(
+    Spacer(
         modifier = modifier
             .height(28.dp)
             .padding(horizontal = 4.dp)
-    ) {
-        val strokeWidth = 2.dp.toPx()
-        val centerY = size.height / 2f
-        val arrowHeadWidth = 7.dp.toPx()
-        val arrowHalfHeight = 4.5.dp.toPx()
-        val lineEndX = (size.width - arrowHeadWidth).coerceAtLeast(0f)
+            .drawWithCache {
+                val strokeWidth = 2.dp.toPx()
+                val centerY = size.height / 2f
+                val arrowHeadWidth = 7.dp.toPx()
+                val arrowHalfHeight = 4.5.dp.toPx()
+                val lineEndX = (size.width - arrowHeadWidth).coerceAtLeast(0f)
+                val shimmerSpan = (size.width * 0.85f).coerceAtLeast(1f)
 
-        // Calculate cyclic shimmer wave position
-        val progress = (shimmerProgress + phaseOffset) % 1f
-        val shimmerSpan = size.width * 0.85f
-        val startX = (size.width + shimmerSpan) * progress - shimmerSpan
-        val endX = startX + shimmerSpan
+                val gradient = android.graphics.LinearGradient(
+                    0f,
+                    centerY,
+                    shimmerSpan,
+                    centerY,
+                    shimmerColors,
+                    null,
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+                val matrix = Matrix()
+                val lineBrush = ShaderBrush(gradient)
 
-        val lineBrush = Brush.linearGradient(
-            colors = listOf(
-                trackColor,
-                trackColor,
-                activeColor.copy(alpha = 0.55f),
-                activeColor,
-                activeColor.copy(alpha = 0.55f),
-                trackColor,
-                trackColor
-            ),
-            start = Offset(startX, centerY),
-            end = Offset(endX, centerY)
-        )
+                val arrowPath = Path().apply {
+                    moveTo(size.width, centerY)
+                    lineTo(size.width - arrowHeadWidth, centerY - arrowHalfHeight)
+                    lineTo(size.width - arrowHeadWidth * 0.6f, centerY)
+                    lineTo(size.width - arrowHeadWidth, centerY + arrowHalfHeight)
+                    close()
+                }
 
-        // Draw horizontal connector line
-        drawLine(
-            brush = lineBrush,
-            start = Offset(0f, centerY),
-            end = Offset(lineEndX, centerY),
-            strokeWidth = strokeWidth,
-            cap = StrokeCap.Round
-        )
+                onDrawBehind {
+                    val progress = (shimmerProgress() + phaseOffset) % 1f
+                    val startX = (size.width + shimmerSpan) * progress - shimmerSpan
+                    matrix.setTranslate(startX, 0f)
+                    gradient.setLocalMatrix(matrix)
 
-        // Draw directional arrow pointing to next stage
-        val arrowPath = Path().apply {
-            moveTo(size.width, centerY)
-            lineTo(size.width - arrowHeadWidth, centerY - arrowHalfHeight)
-            lineTo(size.width - arrowHeadWidth * 0.6f, centerY)
-            lineTo(size.width - arrowHeadWidth, centerY + arrowHalfHeight)
-            close()
-        }
+                    drawLine(
+                        brush = lineBrush,
+                        start = Offset(0f, centerY),
+                        end = Offset(lineEndX, centerY),
+                        strokeWidth = strokeWidth,
+                        cap = StrokeCap.Round
+                    )
 
-        // Arrow intensity pulse when wave arrives
-        val arrowPulse = if (progress in 0.65f..1.0f) 1f else 0.55f
-        drawPath(
-            path = arrowPath,
-            color = activeColor.copy(alpha = arrowPulse)
-        )
-    }
+                    val arrowPulse = if (progress in 0.65f..1.0f) 1f else 0.55f
+                    drawPath(
+                        path = arrowPath,
+                        color = activeColor,
+                        alpha = arrowPulse
+                    )
+                }
+            }
+    )
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
@@ -1382,189 +1608,3 @@ private fun formatRate(rate: Int): String {
     return if (rate > 0) "${rate / 1000.0} kHz".replace(".0 ", " ") else "—"
 }
 
-/**
- * Concentric Corner Radius rule (Material Design 3 & Geometry):
- * Inner Radius = Outer Radius - Padding
- * When two nested shapes have concentric corners, their corner arcs share the
- * exact same center of curvature, eliminating awkward visual pinching.
- */
-private fun concentricCorner(outerRadius: Dp, padding: Dp): Dp {
-    return (outerRadius - padding).coerceAtLeast(0.dp)
-}
-
-/**
- * Highly optimized, 2.5D perspective animated real-time Clock Drift indicator.
- *
- * Performance Safeguards:
- * - Recomposition Isolation: ClockDriftValue25D directly collects UsbDacManager.clockDriftPpm
- *   as a leaf node, preventing the parent sheet or sibling elements from recomposing.
- * - Draw-Phase Transformations: cameraDistance, rotationX, and scale bounces operate inside
- *   graphicsLayer lambdas, avoiding layout and measure passes during animation frames.
- * - Tabular Numerals: Uses fontFeatureSettings = "tnum" so digit changes have zero horizontal jitter.
- * - Zero GC Allocation: Formats using fast string formatting without object churn.
- */
-@Composable
-private fun ClockDriftIndicator(
-    isVerified: Boolean,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Text(
-            text = "Stream health",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Clock drift",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            ClockDriftValue25D(
-                isVerified = isVerified
-            )
-        }
-    }
-}
-
-@Composable
-private fun ClockDriftValue25D(
-    isVerified: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val clockDrift by UsbDacManager.clockDriftPpm.collectAsState()
-
-    val driftText = remember(clockDrift) {
-        when (val drift = clockDrift) {
-            null -> "-- PPM"
-            else -> {
-                val sign = if (drift >= 0f) "+" else ""
-                "$sign${String.format(Locale.US, "%.1f", drift)} PPM"
-            }
-        }
-    }
-
-    // 2.5D spatial animation states applied strictly to the text
-    val rotationX = remember { Animatable(0f) }
-    val rotationZ = remember { Animatable(0f) }
-    val stretchY = remember { Animatable(1f) }
-    val squashX = remember { Animatable(1f) }
-
-    LaunchedEffect(driftText) {
-        if (driftText != "-- PPM") {
-            // 1. 2.5D Perspective Tilt on the text (rotationX + subtle isometric rotationZ)
-            launch {
-                rotationX.snapTo(-35f)
-                rotationX.animateTo(
-                    targetValue = 0f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                )
-            }
-            launch {
-                rotationZ.snapTo(-4f)
-                rotationZ.animateTo(
-                    targetValue = 0f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                )
-            }
-            // 2. Volume-Conserving 2.5D Squash & Stretch on the text numbers
-            launch {
-                stretchY.snapTo(1.18f)
-                stretchY.animateTo(
-                    targetValue = 1f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                )
-            }
-            launch {
-                squashX.snapTo(0.86f)
-                squashX.animateTo(
-                    targetValue = 1f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                )
-            }
-        }
-    }
-
-    val density = LocalDensity.current
-
-    // Outer pill container remains completely static and steady
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(8.dp),
-        color = if (isVerified) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.75f),
-        border = BorderStroke(
-            1.dp,
-            if (isVerified) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-        )
-    ) {
-        Box(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-            contentAlignment = Alignment.CenterEnd
-        ) {
-            AnimatedContent(
-                targetState = driftText,
-                transitionSpec = {
-                    (slideInVertically(
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
-                    ) { height -> height / 2 } + fadeIn(animationSpec = tween(150)))
-                        .togetherWith(
-                            slideOutVertically(
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMedium
-                                )
-                            ) { height -> -height / 2 } + fadeOut(animationSpec = tween(120))
-                        )
-                },
-                label = "M3_2_5D_TextRoll",
-                modifier = Modifier.graphicsLayer {
-                    // 2.5D perspective effect applied strictly to the text
-                    cameraDistance = 16f * density.density
-                    this.rotationX = rotationX.value
-                    this.rotationZ = rotationZ.value
-                    this.scaleX = squashX.value
-                    this.scaleY = stretchY.value
-                    this.transformOrigin = TransformOrigin(0.5f, 0.5f)
-                }
-            ) { text ->
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontFeatureSettings = "tnum"
-                    ),
-                    fontWeight = FontWeight.Bold,
-                    color = if (isVerified) MaterialTheme.colorScheme.onPrimaryContainer
-                            else MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.End
-                )
-            }
-        }
-    }
-}

@@ -18,118 +18,78 @@
     **[] $VALUES;
     public *;
 }
--keep class com.google.android.material.** { *; }
--dontwarn com.google.android.material.**
 
-# ============ MediaStore / ContentProvider ============
--keep class android.provider.MediaStore { *; }
--keep class android.provider.MediaStore$Audio { *; }
--keep class android.provider.MediaStore$Audio$Media { *; }
+# ============ Serialization Attributes ============
+-keepattributes *Annotation*, InnerClasses, Signature, Exceptions, RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations
 
-# ============ Custom Views ============
--keep class com.codetrio.spatialflow.ui.custom.** { *; }
+# ============ Un-annotated Gson / Retrofit DTOs ============
+# Model & Room entities serialized directly via Gson
+-keep class com.codetrio.spatialflow.model.SongItem { *; }
+-keep class com.codetrio.spatialflow.data.db.PlaylistEntity { *; }
+-keep class com.codetrio.spatialflow.data.db.PlaylistSongEntity { *; }
+-keep class com.codetrio.spatialflow.data.db.HistoryEventEntity { *; }
 
-# ============ Palette ============
--keep class androidx.palette.graphics.** { *; }
+# Lyrics & security DTOs
+-keep class com.codetrio.spatialflow.data.lyrics.BetterLyricsResponse { *; }
+-keep class com.codetrio.spatialflow.data.lyrics.BiniLyricsSearchResponse { *; }
+-keep class com.codetrio.spatialflow.data.lyrics.BiniLyricsItem { *; }
+-keep class com.codetrio.spatialflow.data.lyrics.UnisonApiResponse { *; }
+-keep class com.codetrio.spatialflow.data.lyrics.UnisonLyricData { *; }
+-keep class com.codetrio.spatialflow.data.lyrics.SimpMusicApiResponse { *; }
+-keep class com.codetrio.spatialflow.data.lyrics.SimpMusicLyricItem { *; }
+-keep class com.codetrio.spatialflow.data.lyrics.LyricsResult { *; }
+-keep class com.codetrio.spatialflow.data.lyrics.LyricLine { *; }
+-keep class com.codetrio.spatialflow.data.lyrics.LyricWord { *; }
+-keep class com.codetrio.spatialflow.data.lyrics.security.DeviceKeyIdentityManager$KeyIdentity { *; }
 
-# ============ Navigation ============
--keep class androidx.navigation.** { *; }
+# InnerTube & account DTOs
+-keep class com.codetrio.spatialflow.data.innertube.OnlineSong { *; }
+-keep class com.codetrio.spatialflow.data.innertube.OnlineArtistRef { *; }
+-keep class com.codetrio.spatialflow.data.innertube.SavedAccount { *; }
+-keep class com.codetrio.spatialflow.data.innertube.EditPlaylistBody { *; }
+-keep class com.codetrio.spatialflow.data.innertube.CreatePlaylistBody { *; }
+-keep class com.codetrio.spatialflow.data.innertube.PlaylistAction { *; }
+-keep class com.codetrio.spatialflow.data.innertube.PlaylistAction$** { *; }
 
-# ============ Lifecycle ============
--keep class * extends androidx.lifecycle.ViewModel { *; }
--keep class * extends androidx.lifecycle.LiveData { *; }
-
-# ============ Lyrics & JSON Models ============
-# Keep lyrics data classes (Gson needs field names to match JSON)
--keep class com.codetrio.spatialflow.data.lyrics.** { *; }
--keepattributes *Annotation*
--keepattributes Signature
+# SourcePool & FontManager DTOs
+-keep class com.codetrio.spatialflow.data.sourcepool.SourcePoolAccountManager$TidalAccount { *; }
+-keep class com.codetrio.spatialflow.data.sourcepool.QobuzToken { *; }
+-keep class com.codetrio.spatialflow.ui.theme.FontManager$CustomFontItem { *; }
 
 # ============ Kuromoji Japanese Tokenizer ============
 -keep class com.atilika.kuromoji.** { *; }
 -dontwarn com.atilika.kuromoji.**
 
 # ============ Retrofit & OkHttp ============
--keep class retrofit2.** { *; }
--keep class okhttp3.** { *; }
 -dontwarn retrofit2.**
 -dontwarn okhttp3.**
-
-# ============ Gson ============
--keep class com.google.gson.** { *; }
--keepclassmembers class * {
-  @com.google.gson.annotations.SerializedName <fields>;
-}
 
 # ============ Jaudiotagger ============
 -keep class org.jaudiotagger.** { *; }
 -dontwarn org.jaudiotagger.**
 
-# ============ InnerTube & Models ============
--keep class com.codetrio.spatialflow.data.innertube.** { *; }
--keep class com.codetrio.spatialflow.model.** { *; }
+# ============ Strip Debug/Verbose Logs in Release ============
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+}
 
-# ============ NewPipe Extractor & Jsoup ============
--keep class org.schabi.newpipe.extractor.** { *; }
--keep interface org.schabi.newpipe.extractor.** { *; }
--keepclassmembers class org.schabi.newpipe.extractor.** { *; }
--keeppackagenames org.schabi.newpipe.extractor**
--dontwarn org.schabi.newpipe.extractor.**
--keep class org.jsoup.** { *; }
--dontwarn org.jsoup.**
-
-# ============ FFmpegKit ============
--keep class com.arthenica.ffmpegkit.** { *; }
--dontwarn com.arthenica.ffmpegkit.**
-
-# ============ Rhino (org.mozilla.javascript) ============
--keep class org.mozilla.javascript.** { *; }
--keep interface org.mozilla.javascript.** { *; }
--keep enum org.mozilla.javascript.** { *; }
--keepclassmembers class org.mozilla.javascript.** { *; }
--keepclassmembers enum org.mozilla.javascript.** { *; }
--keep class org.mozilla.classfile.** { *; }
--keepclassmembers class org.mozilla.classfile.** { *; }
--keep class * extends org.mozilla.javascript.VMBridge { <init>(); }
--keeppackagenames org.mozilla.javascript**
--dontwarn java.beans.**
--dontwarn org.mozilla.javascript.**
--dontwarn org.mozilla.classfile.**
--keep class javax.script.** { *; }
--dontwarn javax.script.**
--keep class jdk.dynalink.** { *; }
--dontwarn jdk.dynalink.**
-
-# ============ SLF4J ============
+# ============ SLF4J & Ktor ============
 -dontwarn org.slf4j.**
 -dontwarn org.slf4j.impl.StaticLoggerBinder
-
-# ============ Ktor ============
--keep class io.ktor.** { *; }
 -dontwarn io.ktor.**
 
 # ============ Kotlinx Serialization ============
--keepattributes *Annotation*, InnerClasses, Signature, Exceptions, RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations
 -keepclassmembernames class * {
     @kotlinx.serialization.SerialName <fields>;
 }
 
-# ============ Media3 / ExoPlayer ============
+# ============ Media3 / ExoPlayer & Haze ============
 -dontwarn androidx.media3.**
-
-# ============ Kyant Backdrop & Shapes ============
--keep class com.kyant.backdrop.** { *; }
--dontwarn com.kyant.backdrop.**
--keep class com.kyant.shapes.** { *; }
--dontwarn com.kyant.shapes.**
-
-# ============ Haze ============
--keep class dev.chrisbanes.haze.** { *; }
 -dontwarn dev.chrisbanes.haze.**
 
-# ============ AndroidX Security Crypto & KeyStore ============
--keep class androidx.security.crypto.** { *; }
--dontwarn androidx.security.crypto.**
+# ============ SourcePool Security & Models ============
 -keep class com.codetrio.spatialflow.data.sourcepool.SourcePoolSecurity {
     public static *** *(...);
 }
@@ -142,4 +102,18 @@
 -keep class com.codetrio.spatialflow.data.sourcepool.SourceAccountEntry { *; }
 -keep class com.codetrio.spatialflow.data.sourcepool.SourcePoolSummary { *; }
 
+# ============ TDLib & Telegram ============
+-keep class org.drinkless.tdlib.** { *; }
+-dontwarn org.drinkless.tdlib.**
+-keep class kotlinx.telegram.** { *; }
+-dontwarn kotlinx.telegram.**
+-keep class com.codetrio.spatialflow.telegram.** { *; }
+-dontwarn com.codetrio.spatialflow.telegram.**
 
+# ============ Native Audio & Oboe JNI ============
+-keep class com.codetrio.spatialflow.service.dac.NativeOboeEngine { *; }
+-keepclassmembers class com.codetrio.spatialflow.service.dac.NativeOboeEngine { *; }
+
+-keepclasseswithmembernames class * {
+    native <methods>;
+}

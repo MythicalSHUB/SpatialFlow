@@ -22,6 +22,10 @@ import com.codetrio.spatialflow.data.lyrics.providers.UnisonLyricsProvider
 import com.codetrio.spatialflow.data.lyrics.providers.BiniLyricsProvider
 import com.codetrio.spatialflow.data.lyrics.security.DeviceKeyIdentityManager
 import com.codetrio.spatialflow.data.lyrics.providers.BetterLyricsProvider
+import com.codetrio.spatialflow.data.lyrics.providers.DeezerProvider
+import com.codetrio.spatialflow.data.lyrics.providers.LrcRedProvider
+import com.codetrio.spatialflow.data.lyrics.providers.NetEaseProvider
+import com.codetrio.spatialflow.data.lyrics.providers.QQMusicProvider
 import com.codetrio.spatialflow.data.lyrics.providers.SimpMusicProvider
 import com.codetrio.spatialflow.data.lyrics.providers.KouzuLyricsProvider
 import com.codetrio.spatialflow.data.lyrics.providers.YouLyPlusProvider
@@ -117,7 +121,7 @@ class LyricsFetchManager private constructor(context: Context) {
         }
 
         private fun buildHttpClient(): OkHttpClient {
-            return OkHttpClient.Builder()
+            return com.codetrio.spatialflow.data.network.NetworkHub.newApiBuilder()
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
@@ -662,6 +666,12 @@ class LyricsFetchManager private constructor(context: Context) {
             .build()
             .create(SimpMusicApi::class.java)
         providers.add(SimpMusicProvider(simpMusicApi))
+
+        // Direct Lyrics Providers (LrcRed TTML, Deezer, NetEase, QQMusic)
+        providers.add(LrcRedProvider(client))
+        providers.add(DeezerProvider(client))
+        providers.add(NetEaseProvider(client))
+        providers.add(QQMusicProvider(client))
 
         Log.d(TAG, "Initialized ${providers.size} lyrics providers")
         return providers

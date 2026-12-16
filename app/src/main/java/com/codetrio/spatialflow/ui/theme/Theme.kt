@@ -19,11 +19,13 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -31,27 +33,28 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowCompat.getInsetsController
 
+private fun <T> SharedPreferences.readKey(key: String, defaultValue: T): T = when (defaultValue) {
+    is Boolean -> getBoolean(key, defaultValue) as T
+    is String -> getString(key, defaultValue) as T
+    is Float -> getFloat(key, defaultValue) as T
+    is Int -> getInt(key, defaultValue) as T
+    is Long -> getLong(key, defaultValue) as T
+    else -> defaultValue
+}
+
 @Composable
 fun <T> SharedPreferences.observeKey(key: String, defaultValue: T): State<T> {
-    val state = remember { mutableStateOf(defaultValue) }
+    val state = remember(this, key) { mutableStateOf(readKey(key, defaultValue)) }
     DisposableEffect(this, key) {
-        state.value = when (defaultValue) {
-            is Boolean -> getBoolean(key, defaultValue) as T
-            is String -> getString(key, defaultValue) as T
-            is Float -> getFloat(key, defaultValue) as T
-            is Int -> getInt(key, defaultValue) as T
-            is Long -> getLong(key, defaultValue) as T
-            else -> defaultValue
+        val current = readKey(key, defaultValue)
+        if (state.value != current) {
+            state.value = current
         }
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, changedKey ->
             if (changedKey == key) {
-                state.value = when (defaultValue) {
-                    is Boolean -> prefs.getBoolean(key, defaultValue) as T
-                    is String -> prefs.getString(key, defaultValue) as T
-                    is Float -> prefs.getFloat(key, defaultValue) as T
-                    is Int -> prefs.getInt(key, defaultValue) as T
-                    is Long -> prefs.getLong(key, defaultValue) as T
-                    else -> defaultValue
+                val updated = prefs.readKey(key, defaultValue)
+                if (state.value != updated) {
+                    state.value = updated
                 }
             }
         }
@@ -84,6 +87,20 @@ fun SpatialFlowTheme(
     }
     val amoledEnabled by prefs.observeKey("amoled_black", false)
     val albumArtThemeEnabled by prefs.observeKey("dynamic_album_theme", true)
+    val appFontKey by prefs.observeKey(FontManager.KEY_APP_FONT, "google_sans_flex")
+
+    val immediateTypography = remember(appFontKey) {
+        FontManager.getCachedTypographyOrNull(appFontKey)
+    }
+    var loadedTypography by remember(appFontKey) {
+        mutableStateOf<androidx.compose.material3.Typography?>(null)
+    }
+    LaunchedEffect(appFontKey, immediateTypography) {
+        if (immediateTypography == null) {
+            loadedTypography = FontManager.getAppTypographyAsync(context, appFontKey)
+        }
+    }
+    val currentTypography = immediateTypography ?: loadedTypography ?: Typography
 
     val colorScheme = remember(darkTheme, amoledEnabled, albumArtThemeEnabled, dynamicAlbumColor) {
         val baseScheme = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -253,7 +270,10 @@ fun SpatialFlowTheme(
             val activity = view.context.findActivity()
             activity?.window?.let { window ->
                 window.statusBarColor = android.graphics.Color.TRANSPARENT
-                getInsetsController(window, view).isAppearanceLightStatusBars = !darkTheme
+                getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = !darkTheme
+                    isAppearanceLightNavigationBars = !darkTheme
+                }
             }
         }
     }
@@ -267,10 +287,10 @@ fun SpatialFlowTheme(
     CompositionLocalProvider(LocalDimens provides dimens) {
         MaterialExpressiveTheme(
             colorScheme = colorScheme,
-            typography = Typography,
+            typography = currentTypography,
             motionScheme = MotionScheme.expressive(),
         ) {
-            androidx.compose.material3.ProvideTextStyle(value = Typography.bodyLarge) {
+            androidx.compose.material3.ProvideTextStyle(value = currentTypography.bodyLarge) {
                 content()
             }
         }

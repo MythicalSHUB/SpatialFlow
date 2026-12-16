@@ -1,5 +1,9 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.IconButtonDefaults
 import android.content.Context
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
@@ -32,6 +36,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -42,6 +47,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -75,7 +81,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -95,7 +100,6 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -110,12 +114,12 @@ import com.codetrio.spatialflow.MainActivity
 import com.codetrio.spatialflow.ui.components.BalanceChannelMeter
 import com.codetrio.spatialflow.ui.components.LoudnessRingIndicator
 import com.codetrio.spatialflow.ui.components.ReverbRoomVisualizer
+import com.codetrio.spatialflow.ui.components.Spatial3DVisualizer
 import com.codetrio.spatialflow.ui.components.Spatial8DVisualizer
 import com.codetrio.spatialflow.ui.components.SpeedDialVisualizer
 import com.codetrio.spatialflow.ui.theme.SpatialFlowTheme
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import kotlinx.coroutines.delay
-import kotlin.math.abs
 import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
@@ -127,6 +131,7 @@ fun EffectsScreenEntryPoint(
     val processingProgress by viewmodel.processingProgressFlow.collectAsStateWithLifecycle()
 
     // Observe enables
+    val isSpatialAudioEnabled by viewmodel.isSpatialAudioEnabled.collectAsStateWithLifecycle()
     val is8DEnabled by viewmodel.is8DEnabledFlow.collectAsStateWithLifecycle()
     val speed8D by viewmodel.speed8D.collectAsStateWithLifecycle()
     val reverb8D by viewmodel.reverb8D.collectAsStateWithLifecycle()
@@ -155,6 +160,10 @@ fun EffectsScreenEntryPoint(
     EffectsScreen(
         isProcessing = isProcessing,
         processingProgress = processingProgress,
+        isSpatialAudioEnabled = isSpatialAudioEnabled,
+        onSpatialAudioToggle = { enabled ->
+            viewmodel.setSpatialAudioEnabled(enabled)
+        },
         is8DEnabled = is8DEnabled,
         speed8D = speed8D,
         reverb8D = reverb8D,
@@ -222,14 +231,12 @@ fun EffectsScreenEntryPoint(
             if (it) {
                 viewmodel.audioService?.setPlaybackSpeed(playbackSpeed, isPitchMatched)
             } else {
-                viewmodel.setPlaybackSpeed(1.0f)
                 viewmodel.audioService?.setPlaybackSpeed(1.0f, isPitchMatched)
             }
         },
         playbackSpeed = playbackSpeed,
         onPlaybackSpeedChange = { speed ->
-            viewmodel.setPlaybackSpeed(speed)
-            if (isSpeedSwitchOn) viewmodel.audioService?.setPlaybackSpeed(speed, isPitchMatched)
+            viewmodel.setPlaybackSpeed(speed, applyToService = isSpeedSwitchOn)
         },
         isPitchMatched = isPitchMatched,
         onPitchMatchToggle = { 
@@ -248,6 +255,8 @@ fun EffectsScreenEntryPoint(
 fun EffectsScreen(
     isProcessing: Boolean,
     processingProgress: Int,
+    isSpatialAudioEnabled: Boolean = false,
+    onSpatialAudioToggle: (Boolean) -> Unit = {},
     is8DEnabled: Boolean,
     speed8D: Float = 0.15f,
     reverb8D: Float = 0.12f,
@@ -314,6 +323,7 @@ fun EffectsScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
             .statusBarsPadding()
+            .imePadding()
             .nestedScroll(nestedScrollConnection)
             .verticalScroll(scrollState)
             .padding(horizontal = 24.dp)
@@ -329,7 +339,7 @@ fun EffectsScreen(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Configure studio-grade soundstages, equalizers, and performance enhancers",
+                text = "Studio-grade soundstages, equalizers, and audio enhancers",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -353,7 +363,7 @@ fun EffectsScreen(
             ProcessingCard(processingProgress)
         }
 
-        // ── 1. Spatial Audio Container (8D + Reverb) ────────────────────────
+        // ── 1. Spatial Audio Container (3D Spatial + 8D + Reverb) ───────────
         Text(
             text = "Spatial Audio",
             style = MaterialTheme.typography.titleMedium,
@@ -364,6 +374,7 @@ fun EffectsScreen(
         SegmentedFeatureCard(
             enabled = isInteractionEnabled,
             items = listOf(
+                { SpatialAudioSection(isSpatialAudioEnabled, onSpatialAudioToggle, isInteractionEnabled) },
                 { Audio8DSection(is8DEnabled, speed8D, reverb8D, on8DToggle, on8DSpeedChange, on8DReverbChange, isInteractionEnabled) },
                 { ReverbSection(isReverbEnabled, onReverbToggle, reverbPreset, onReverbPresetChange, reverbIntensity, onReverbIntensityChange, isInteractionEnabled, if (isSpeedEnabled) playbackSpeed else 1.0f) }
             )
@@ -422,7 +433,13 @@ fun ProcessingCard(progress: Int) {
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
     ) {        Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(text = "Processing 8D Audio: $progress%", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold, modifier = Modifier.alpha(pulseAlpha))
+            Text(
+                text = "Processing 8D Audio: $progress%",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.graphicsLayer { alpha = pulseAlpha }
+            )
             Spacer(modifier = Modifier.height(16.dp)) // More space for taller wave
             
             // Custom thick stroke for a bolder "Expressive" feel
@@ -460,7 +477,7 @@ fun SegmentedFeatureCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .alpha(if (enabled) 1f else 0.6f),
+            .graphicsLayer { alpha = if (enabled) 1f else 0.6f },
         verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
     ) {
         items.forEachIndexed { index, item ->
@@ -520,6 +537,66 @@ fun ExpressiveSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, enabl
 }
 
 @Composable
+fun SpatialAudioSection(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+    interactionEnabled: Boolean
+) {
+    var showDialog by remember { mutableStateOf(false) }
+
+    SectionContainer {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Text(text = "3D Spatial Audio", style = MaterialTheme.typography.titleLarge)
+                IconButton(
+                    onClick = { showDialog = true },
+                    modifier = Modifier.padding(start = 4.dp).size(28.dp),
+                    shapes = ExpressiveButtonTokens.iconShapes()
+                ) {
+                    Icon(
+                        painter = androidx.compose.ui.res.painterResource(id = com.codetrio.spatialflow.R.drawable.ic_info),
+                        contentDescription = "Info",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            ExpressiveSwitch(checked = enabled, onCheckedChange = onToggle, enabled = interactionEnabled)
+        }
+
+        AnimatedVisibility(visible = enabled) {
+            Column {
+                Spacer(modifier = Modifier.height(16.dp))
+                Spatial3DVisualizer(
+                    enabled = enabled && interactionEnabled,
+                    modifier = Modifier.padding(horizontal = 28.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Expands stereo soundstage with binaural ITD delay & ILD crossfeed for externalized headphone listening.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text("3D Spatial Audio") },
+            text = { Text("3D Spatial Audio uses in-pipeline digital signal processing with a 15ms acoustic Interaural Time Difference (ITD) delay line, head-shadow crossfeed (ILD), and mid/side stereo widening for natural externalization without losing vocal clarity.") },
+            confirmButton = {
+                TextButton(onClick = { showDialog = false }, shapes = ExpressiveButtonTokens.shapes()) {
+                    Text("Got it")
+                }
+            }
+        )
+    }
+}
+
+@Composable
 fun Audio8DSection(
     enabled: Boolean,
     speed8D: Float = 0.15f,
@@ -537,13 +614,14 @@ fun Audio8DSection(
                 Text(text = "8D Audio", style = MaterialTheme.typography.titleLarge)
                 IconButton(
                     onClick = { showDialog = true },
-                    modifier = Modifier.padding(start = 8.dp).size(28.dp)
+                    modifier = Modifier.padding(start = 4.dp).size(28.dp),
+                    shapes = ExpressiveButtonTokens.iconShapes()
                 ) {
                     Icon(
                         painter = androidx.compose.ui.res.painterResource(id = com.codetrio.spatialflow.R.drawable.ic_info),
                         contentDescription = "Info",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -641,7 +719,7 @@ fun Audio8DSection(
         
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "Spatial 360° rotating audio effect for an immersive headphone sound stage in real time.",
+            text = "Real-time 360° rotating audio for an immersive binaural soundstage.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -651,17 +729,11 @@ fun Audio8DSection(
         AlertDialog(
             onDismissRequest = { showDialog = false },
             title = { Text("8D Spatial Audio") },
-            text = { Text("8D Spatial Audio creates a dynamic 360° orbiting sound stage around your headphones in real time. Works seamlessly on all YouTube Music streams, local songs, and playlists without waiting.") },
+            text = { Text("8D Spatial Audio creates a dynamic 360° orbiting sound stage around your headphones in real time. Works seamlessly on all streams and local songs.") },
             confirmButton = {
-                TextButton(onClick = { showDialog = false }) {
+                TextButton(onClick = { showDialog = false }, shapes = ExpressiveButtonTokens.shapes()) {
                     Text("Got it")
                 }
-            },
-            icon = {
-                Icon(
-                    painter = androidx.compose.ui.res.painterResource(id = com.codetrio.spatialflow.R.drawable.ic_info),
-                    contentDescription = null
-                )
             }
         )
     }
@@ -741,7 +813,7 @@ fun EqualizerSection(enabled: Boolean, onToggle: (Boolean) -> Unit, bands: List<
             }
         }
     }
-    val allPresets = predefinedEqPresets + customPresets
+    val allPresets = remember(customPresets) { predefinedEqPresets + customPresets }
 
     var showSaveDialog by remember { mutableStateOf(false) }
     var newPresetName by remember { mutableStateOf("") }
@@ -755,7 +827,10 @@ fun EqualizerSection(enabled: Boolean, onToggle: (Boolean) -> Unit, bands: List<
                     value = newPresetName,
                     onValueChange = { newPresetName = it },
                     label = { Text("Preset Name") },
-                    singleLine = true
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .imePadding()
                 )
             },
             confirmButton = {
@@ -772,11 +847,12 @@ fun EqualizerSection(enabled: Boolean, onToggle: (Boolean) -> Unit, bands: List<
                         }
                         showSaveDialog = false
                         newPresetName = ""
-                    }
+                    },
+                    shapes = ExpressiveButtonTokens.shapes()
                 ) { Text("Save") }
             },
             dismissButton = {
-                TextButton(onClick = { showSaveDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showSaveDialog = false }, shapes = ExpressiveButtonTokens.shapes()) { Text("Cancel") }
             }
         )
     }
@@ -1008,7 +1084,7 @@ fun SpeedSection(enabled: Boolean, onToggle: (Boolean) -> Unit, value: Float, on
                 onClick = onPitchMatchToggle,
                 enabled = enabled && interactionEnabled,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                shapes = ButtonDefaults.shapes(),
+                shapes = ExpressiveButtonTokens.shapes(),
                 modifier = Modifier.height(32.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1057,14 +1133,16 @@ fun ReverbSection(
         AnimatedVisibility(visible = enabled) {
             Column {
                 Spacer(modifier = Modifier.height(12.dp))
-                val presets = listOf(
-                    "None",
-                    "Small Room",
-                    "Concert Hall",
-                    "Stadium",
-                    "Plate",
-                    "Spring"
-                )
+                val presets = remember {
+                    listOf(
+                        "None",
+                        "Small Room",
+                        "Concert Hall",
+                        "Stadium",
+                        "Plate",
+                        "Spring"
+                    )
+                }
                 val index = presetValue.toInt().coerceIn(0, 5)
 
                 // Reverb Wave Visualization
@@ -1088,7 +1166,10 @@ fun ReverbSection(
                         label = { Text("Preset") },
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
                         colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
-                        modifier = Modifier.menuAnchor().fillMaxWidth(),
+                        modifier = Modifier
+                            .menuAnchor()
+                            .fillMaxWidth()
+                            .imePadding(),
                         enabled = enabled && interactionEnabled
                     )
                     ExposedDropdownMenu(
@@ -1173,7 +1254,7 @@ fun VerticalExpressiveEqSlider(
     val onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant
     val disabledColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
 
-    BoxWithConstraints(
+    Box(
         modifier = modifier
             .fillMaxHeight()
             .pointerInput(enabled) {
@@ -1298,7 +1379,14 @@ fun VerticalExpressiveEqSlider(
 }
 
 @Composable
-fun ResponsiveSlider(value: Float, onValueChange: (Float) -> Unit, valueRange: ClosedFloatingPointRange<Float>, steps: Int = 0, enabled: Boolean, modifier: Modifier = Modifier) {
+fun ResponsiveSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    steps: Int = 0
+) {
     var isDragging by remember { mutableStateOf(false) }
     var localValue by remember(value) { mutableFloatStateOf(value.coerceIn(valueRange)) }
     
@@ -1361,6 +1449,7 @@ fun EffectsScreenPreview() {
     SpatialFlowTheme(darkTheme = true) {
         EffectsScreen(
             isProcessing = true, processingProgress = 45,
+            isSpatialAudioEnabled = true, onSpatialAudioToggle = {},
             is8DEnabled = true, on8DToggle = {},
             isReverbEnabled = true, onReverbToggle = {}, reverbPreset = 2f, onReverbPresetChange = {},
             reverbIntensity = 0.8f, onReverbIntensityChange = {},

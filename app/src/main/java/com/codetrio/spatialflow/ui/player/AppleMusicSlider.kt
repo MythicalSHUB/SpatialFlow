@@ -322,6 +322,14 @@ fun AppleMusicSlider(
 
 @Composable
 private fun MixSheen(trackHeight: Dp, color: Color) {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val isResumedState = remember(lifecycleOwner) { androidx.compose.runtime.mutableStateOf(true) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit, lifecycleOwner = lifecycleOwner) {
+        isResumedState.value = true
+        onPauseOrDispose { isResumedState.value = false }
+    }
+    if (!isResumedState.value) return
+
     val transition = rememberInfiniteTransition(label = "appleMusicMixSheen")
     val phase by transition.animateFloat(
         initialValue = -0.34f,
@@ -332,25 +340,38 @@ private fun MixSheen(trackHeight: Dp, color: Color) {
         ),
         label = "appleMusicMixSheenPhase",
     )
-    Canvas(
+    val colorStops = remember(color) {
+        arrayOf(
+            0f to Color.Transparent,
+            0.5f to color,
+            1f to Color.Transparent,
+        )
+    }
+    Box(
         Modifier
             .fillMaxWidth()
             .height(trackHeight)
-    ) {
-        val band = size.width * 0.34f
-        val x = phase * size.width
-        drawRoundRect(
-            brush = Brush.horizontalGradient(
-                colorStops = arrayOf(
-                    0f to Color.Transparent,
-                    0.5f to color,
-                    1f to Color.Transparent,
-                ),
-                startX = x,
-                endX = x + band,
-            ),
-            size = Size(size.width, size.height),
-            cornerRadius = CornerRadius(size.height / 2f),
-        )
-    }
+            .drawWithCache {
+                val band = size.width * 0.34f
+                val corner = CornerRadius(size.height / 2f)
+                val sheenBrush = Brush.horizontalGradient(
+                    colorStops = colorStops,
+                    startX = 0f,
+                    endX = band,
+                )
+                val trackSize = Size(size.width, size.height)
+                onDrawBehind {
+                    val x = phase * size.width
+                    drawContext.canvas.save()
+                    drawContext.canvas.clipRect(0f, 0f, size.width, size.height)
+                    drawContext.canvas.translate(x, 0f)
+                    drawRoundRect(
+                        brush = sheenBrush,
+                        size = trackSize,
+                        cornerRadius = corner,
+                    )
+                    drawContext.canvas.restore()
+                }
+            }
+    )
 }

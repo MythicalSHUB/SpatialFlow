@@ -2,7 +2,9 @@ package com.codetrio.spatialflow.data.deezer
 
 import android.net.Uri
 import android.util.Log
+import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -13,6 +15,7 @@ import kotlin.math.min
  * Media3 DataSource that streams a Deezer CDN file and Blowfish-decrypts it in flight,
  * so the extractor pipeline downstream receives transparent, standard FLAC/MP3 frames.
  */
+@OptIn(UnstableApi::class)
 class DeezerDecryptingDataSource(
     private val upstreamFactory: DataSource.Factory
 ) : BaseDataSource(true) {

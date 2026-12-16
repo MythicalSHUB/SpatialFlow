@@ -2,6 +2,7 @@
 
 package com.codetrio.spatialflow.ui.settings.deezer
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.Context
@@ -57,6 +58,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "DeezerSignIn"
 private val DeezerPurple = Color(0xFFA238FF)
@@ -69,6 +71,23 @@ private val COOKIE_PROBE_DOMAINS = listOf(
     "https://connect.deezer.com",
     "https://auth.deezer.com"
 )
+
+private val IGNORED_SUBRESOURCE_EXTENSIONS = setOf(
+    "js", "css", "png", "jpg", "jpeg", "gif", "webp", "svg", "woff", "woff2", "ttf", "ico", "map"
+)
+
+private fun isDeezerHost(host: String?): Boolean {
+    val normalized = host?.lowercase() ?: return false
+    return normalized == "deezer.com" || normalized.endsWith(".deezer.com")
+}
+
+private fun shouldProbeCookiesForUrl(url: android.net.Uri?): Boolean {
+    if (url == null || !isDeezerHost(url.host)) return false
+    val path = url.path ?: return true
+    if (path.contains("ajax/gw-light.php")) return true
+    val ext = path.substringAfterLast('/', "").substringAfterLast('.', "").lowercase()
+    return ext.isEmpty() || ext !in IGNORED_SUBRESOURCE_EXTENSIONS
+}
 
 /**
  * Full-screen Deezer sign-in screen designed with Material 3 Expressive.
@@ -100,10 +119,11 @@ fun DeezerSignInScreen(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var showManualArlSheet by remember { mutableStateOf(false) }
     var hasCapturedArl by remember { mutableStateOf(false) }
+    val hasCapturedArlAtomic = remember { AtomicBoolean(false) }
     var showGeoBlockBanner by remember { mutableStateOf(false) }
     var pagesLoaded by remember { mutableIntStateOf(0) }
 
-    val animatedProgress by animateFloatAsState(
+    val animatedProgressState = animateFloatAsState(
         targetValue = (webProgress / 100f).coerceIn(0f, 1f),
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -117,8 +137,10 @@ fun DeezerSignInScreen(
      * Returns the token if found, null otherwise.
      */
     fun extractArlFromCookies(): String? {
+        if (hasCapturedArlAtomic.get()) return null
         val cookieManager = CookieManager.getInstance()
         for (domain in COOKIE_PROBE_DOMAINS) {
+            if (hasCapturedArlAtomic.get()) return null
             val cookies = cookieManager.getCookie(domain) ?: continue
             if (cookies.contains("arl=")) {
                 val arl = cookies.split(";")
@@ -135,7 +157,7 @@ fun DeezerSignInScreen(
     }
 
     fun handleArlFound(arl: String) {
-        if (hasCapturedArl) return
+        if (!hasCapturedArlAtomic.compareAndSet(false, true)) return
         hasCapturedArl = true
         isLoading = true
         showGeoBlockBanner = false
@@ -145,19 +167,23 @@ fun DeezerSignInScreen(
             val user = withContext(Dispatchers.IO) {
                 DeezerAudioProvider.verifyArl(arl)
             }
-            isLoading = false
             if (user != null) {
                 Log.d(TAG, "ARL verified: ${user.name} (lossless=${user.lossless})")
-                QualityModeSelector.setDeezerAccount(
-                    context = context,
-                    arl = arl,
-                    accountName = user.name,
-                    premium = user.lossless
-                )
+                withContext(Dispatchers.IO) {
+                    QualityModeSelector.setDeezerAccount(
+                        context = context,
+                        arl = arl,
+                        accountName = user.name,
+                        premium = user.lossless
+                    )
+                }
+                isLoading = false
                 SnackbarController.showMessage("Deezer connected: ${user.name} (${if (user.lossless) "HiFi FLAC" else "Free"})")
                 onSignInSuccess()
             } else {
+                isLoading = false
                 Log.w(TAG, "ARL verification failed — invalid or expired token")
+                hasCapturedArlAtomic.set(false)
                 hasCapturedArl = false
                 SnackbarController.showMessage("Deezer verification failed. Try manual ARL entry or check credentials.")
             }
@@ -166,11 +192,14 @@ fun DeezerSignInScreen(
 
     // Background ARL cookie poller — catches cookies even when page events don't fire
     LaunchedEffect(hasCapturedArl) {
-        if (hasCapturedArl) return@LaunchedEffect
-        while (isActive && !hasCapturedArl) {
+        if (hasCapturedArl || hasCapturedArlAtomic.get()) return@LaunchedEffect
+        while (isActive && !hasCapturedArlAtomic.get()) {
             delay(1500L)
-            val arl = extractArlFromCookies()
-            if (arl != null && !hasCapturedArl) {
+            if (hasCapturedArlAtomic.get()) break
+            val arl = withContext(Dispatchers.IO) {
+                extractArlFromCookies()
+            }
+            if (arl != null && !hasCapturedArlAtomic.get()) {
                 Log.d(TAG, "Background poller found ARL cookie")
                 handleArlFound(arl)
                 break
@@ -180,8 +209,13 @@ fun DeezerSignInScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            webViewRef?.stopLoading()
-            webViewRef?.destroy()
+            webViewRef?.apply {
+                stopLoading()
+                loadUrl("about:blank")
+                clearHistory()
+                removeAllViews()
+                destroy()
+            }
             webViewRef = null
         }
     }
@@ -223,27 +257,31 @@ fun DeezerSignInScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateUp) {
+                    IconButton(onClick = onNavigateUp, shapes = ExpressiveButtonTokens.iconShapes()) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showManualArlSheet = true }) {
+                    IconButton(onClick = { showManualArlSheet = true }, shapes = ExpressiveButtonTokens.iconShapes()) {
                         Icon(Icons.Default.Key, contentDescription = "Manual ARL Entry", tint = DeezerPurple)
                     }
-                    IconButton(onClick = { webViewRef?.reload() }) {
+                    IconButton(onClick = { webViewRef?.reload() }, shapes = ExpressiveButtonTokens.iconShapes()) {
                         Icon(Icons.Default.Refresh, contentDescription = "Reload Page")
                     }
                     IconButton(onClick = {
+                        hasCapturedArlAtomic.set(false)
                         hasCapturedArl = false
                         isLoading = false
                         showGeoBlockBanner = false
                         pagesLoaded = 0
-                        QualityModeSelector.clearDeezerAccount(context)
+                        scope.launch(Dispatchers.IO) {
+                            QualityModeSelector.clearDeezerAccount(context)
+                        }
                         CookieManager.getInstance().removeAllCookies(null)
                         webViewRef?.loadUrl(DEEZER_LOGIN_URL)
                         SnackbarController.showMessage("Cookies cleared. Refreshing Deezer login...")
-                    }) {
+                    },
+    shapes = ExpressiveButtonTokens.iconShapes()) {
                         Icon(Icons.Default.Delete, contentDescription = "Clear Session")
                     }
                 },
@@ -257,11 +295,13 @@ fun DeezerSignInScreen(
             modifier = modifier
                 .fillMaxSize()
                 .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
                 .background(MaterialTheme.colorScheme.background)
         ) {
             if (webProgress in 1..99 && !isLoading) {
                 LinearProgressIndicator(
-                    progress = { animatedProgress },
+                    progress = { animatedProgressState.value },
                     modifier = Modifier.fillMaxWidth(),
                     color = MaterialTheme.colorScheme.primary,
                     trackColor = MaterialTheme.colorScheme.primaryContainer
@@ -317,7 +357,8 @@ fun DeezerSignInScreen(
                         )
                         Button(
                             onClick = { showManualArlSheet = true },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                            shapes = ExpressiveButtonTokens.shapes()
                         ) {
                             Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
@@ -361,13 +402,7 @@ fun DeezerSignInScreen(
                                     "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
                                 // Strip X-Requested-With header to prevent Google & Cloudflare "browser is unsecure" blocks
-                                try {
-                                    if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
-                                        androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
-                                    }
-                                } catch (e: Throwable) {
-                                    Log.w("DeezerWebView", "Header allowlist not supported: ${e.message}")
-                                }
+                                disableRequestedWithHeader(settings)
 
                                 val cookieManager = CookieManager.getInstance()
                                 cookieManager.setAcceptCookie(true)
@@ -411,7 +446,7 @@ fun DeezerSignInScreen(
 
                                 webViewClient = object : WebViewClient() {
                                     private fun inspectAllDomainCookies() {
-                                        if (hasCapturedArl) return
+                                        if (hasCapturedArlAtomic.get()) return
                                         val arl = extractArlFromCookies()
                                         if (arl != null) {
                                             post { handleArlFound(arl) }
@@ -434,14 +469,17 @@ fun DeezerSignInScreen(
                                             "window.chrome = window.chrome || { runtime: {} };",
                                             null
                                         )
-                                        inspectAllDomainCookies()
+                                        val parsedUri = url?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+                                        if (!hasCapturedArlAtomic.get() && isDeezerHost(parsedUri?.host)) {
+                                            inspectAllDomainCookies()
+                                        }
 
                                         // Detect geo-block: after the login URL redirects,
                                         // check if the page body is empty or shows a non-login URL
                                         pagesLoaded++
                                         val currentUrl = url.orEmpty()
                                         val isPostLogin = !currentUrl.contains("/login") && pagesLoaded > 1
-                                        if (isPostLogin && !hasCapturedArl) {
+                                        if (isPostLogin && !hasCapturedArlAtomic.get()) {
                                             // Check page content to detect blank/geo-blocked state
                                             view?.evaluateJavascript(
                                                 "(function() { return document.body ? document.body.innerText.length : 0; })()"
@@ -461,7 +499,9 @@ fun DeezerSignInScreen(
                                         view: WebView?,
                                         request: WebResourceRequest?
                                     ): Boolean {
-                                        inspectAllDomainCookies()
+                                        if (!hasCapturedArlAtomic.get() && isDeezerHost(request?.url?.host)) {
+                                            inspectAllDomainCookies()
+                                        }
                                         return false
                                     }
 
@@ -469,11 +509,19 @@ fun DeezerSignInScreen(
                                         view: WebView?,
                                         request: WebResourceRequest?
                                     ): android.webkit.WebResourceResponse? {
-                                        val reqUrl = request?.url?.toString()
-                                        if (reqUrl != null && (reqUrl.contains("deezer.com") || reqUrl.contains("ajax/gw-light.php"))) {
+                                        if (!hasCapturedArlAtomic.get() && shouldProbeCookiesForUrl(request?.url)) {
                                             inspectAllDomainCookies()
                                         }
                                         return super.shouldInterceptRequest(view, request)
+                                    }
+
+                                    override fun onReceivedSslError(
+                                        view: WebView?,
+                                        handler: android.webkit.SslErrorHandler?,
+                                        error: android.net.http.SslError?
+                                    ) {
+                                        handler?.cancel()
+                                        SnackbarController.showMessage("SSL certificate verification failed. Connection blocked for your security.")
                                     }
 
                                     override fun onReceivedError(
@@ -524,26 +572,31 @@ fun DeezerSignInScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ManualDeezerArlSheet(
     onDismiss: () -> Unit,
     onConnect: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var arlInput by remember { mutableStateOf("") }
     var isChecking by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp)
-                .verticalScroll(rememberScrollState())
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -618,7 +671,8 @@ private fun ManualDeezerArlSheet(
                         if (!clip.isNullOrBlank()) {
                             arlInput = clip.trim()
                         }
-                    }) {
+                    },
+    shapes = ExpressiveButtonTokens.iconShapes()) {
                         Icon(Icons.Default.ContentPaste, contentDescription = "Paste")
                     }
                 },
@@ -641,13 +695,13 @@ private fun ManualDeezerArlSheet(
                 enabled = arlInput.length >= 20 && !isChecking,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .height(50.dp),
+                shapes = ExpressiveButtonTokens.shapes()
             ) {
                 if (isChecking) {
-                    CircularProgressIndicator(
+                    LoadingIndicator(
                         color = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp
+                        modifier = Modifier.size(20.dp)
                     )
                 } else {
                     Row(
@@ -660,5 +714,16 @@ private fun ManualDeezerArlSheet(
                 }
             }
         }
+    }
+}
+
+@SuppressLint("RestrictedApi")
+private fun disableRequestedWithHeader(settings: WebSettings) {
+    try {
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+            androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+        }
+    } catch (e: Throwable) {
+        Log.w("DeezerWebView", "Header allowlist not supported: ${e.message}")
     }
 }

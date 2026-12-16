@@ -12,26 +12,26 @@ object StreamClientUtils {
     const val USER_AGENT_ANDROID_VR =
         "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
 
+    // Maintained upstream client profiles synced from MetrolistGroup/innertubex (YouTubeClient.kt)
     const val USER_AGENT_ANDROID =
-        "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"
+        "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip"
 
     const val USER_AGENT_IOS =
-        "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"
+        "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 
     const val USER_AGENT_VISIONOS =
-        "com.google.ios.youtube/1.2.1 (Apple Vision Pro; visionOS 1.2.1)"
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
 
     const val USER_AGENT_WEB_REMIX =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
-    const val USER_AGENT_WEB =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+    const val USER_AGENT_WEB = USER_AGENT_WEB_REMIX
 
     const val USER_AGENT_MWEB =
-        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1,gzip(gfe)"
 
     const val USER_AGENT_TVHTML5 =
-        "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
+        "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)"
 
     const val ORIGIN_YOUTUBE_MUSIC = "https://music.youtube.com"
     const val REFERER_YOUTUBE_MUSIC = "https://music.youtube.com/"

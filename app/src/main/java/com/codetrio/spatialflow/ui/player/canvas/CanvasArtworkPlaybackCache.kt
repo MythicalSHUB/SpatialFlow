@@ -54,19 +54,21 @@ object CanvasArtworkPlaybackCache {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; explicitNulls = false }
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        com.codetrio.spatialflow.data.network.NetworkHub.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .addInterceptor { chain ->
-                chain.proceed(
-                    chain.request().newBuilder()
-                        .header("User-Agent", CANVAS_DOWNLOAD_UA)
-                        .header("Connection", "keep-alive")
-                        .build()
-                )
+                val request = chain.request()
+                val reqBuilder = request.newBuilder()
+                    .header("User-Agent", CANVAS_DOWNLOAD_UA)
+                    .header("Connection", "keep-alive")
+                com.codetrio.spatialflow.data.muzo.MuzoAccountManager
+                    .resolveMediaRequestHeaders(request.url.toString())
+                    .forEach { (k, v) -> reqBuilder.header(k, v) }
+                chain.proceed(reqBuilder.build())
             }
             .build()
     }
@@ -215,6 +217,32 @@ object CanvasArtworkPlaybackCache {
     }
 
     @Synchronized
+    fun trimToBytes(targetMaxBytes: Long): Long {
+        val directory = cacheDirectory ?: return 0L
+        val before = map.values.sumOf { it.byteSize(directory) }
+        if (targetMaxBytes <= 0L) {
+            cancelCacheJobsLocked()
+            clearFilesLocked()
+            map.clear()
+            schedulePersist()
+            return before
+        }
+        val savedLimit = maxSizeBytes
+        maxSizeBytes = minOf(savedLimit, targetMaxBytes)
+        trimToByteLimitLocked(directory)
+        maxSizeBytes = savedLimit
+        val after = map.values.sumOf { it.byteSize(directory) }
+        if (after < before) schedulePersist()
+        return (before - after).coerceAtLeast(0L)
+    }
+
+    @Synchronized
+    fun currentSizeBytes(): Long {
+        val directory = cacheDirectory ?: return 0L
+        return map.values.sumOf { it.byteSize(directory) }
+    }
+
+    @Synchronized
     private fun loadFromDisk() {
         val file = cacheFile ?: return
         if (!file.exists()) return
@@ -261,7 +289,15 @@ object CanvasArtworkPlaybackCache {
             val snapshot = synchronized(this@CanvasArtworkPlaybackCache) { map.values.toList() }
             val raw = json.encodeToString(ListSerializer(CanvasCacheEntry.serializer()), snapshot)
             file.parentFile?.mkdirs()
-            file.writeText(raw)
+            val tmpFile = File(file.parentFile, "${file.name}.tmp")
+            tmpFile.writeText(raw)
+            if (file.exists() && !file.delete()) {
+                Log.w(TAG, "Failed to replace old canvas cache index")
+            }
+            if (!tmpFile.renameTo(file)) {
+                tmpFile.copyTo(file, overwrite = true)
+                tmpFile.delete()
+            }
             true
         } catch (error: Exception) {
             Log.e(TAG, "Failed to write canvas cache: ${error.message}")
@@ -344,7 +380,11 @@ object CanvasArtworkPlaybackCache {
             }
             val body = response.body
             val contentType = body.contentType()?.toString()?.lowercase(Locale.ROOT).orEmpty()
-            if (contentType.contains("mpegurl") || contentType.contains("m3u8") || contentType.startsWith("text/")) {
+            if (contentType.contains("mpegurl") ||
+                contentType.contains("m3u8") ||
+                contentType.contains("json") ||
+                contentType.startsWith("text/")
+            ) {
                 throw IOException("Not direct video: $contentType")
             }
             body.byteStream().use { input ->
@@ -437,13 +477,19 @@ object CanvasArtworkPlaybackCache {
 
         fun toPlayableArtwork(directory: File, preferCachedOnly: Boolean): CanvasArtwork? {
             val regularUri = regularFileName?.let(directory::resolve)
-                ?.takeIf { it.isUsableFile() && it.isPlayableCanvasVideo() }
+                ?.takeIf { it.isUsableFile() }
                 ?.let { Uri.fromFile(it).toString() }
             val verticalUri = verticalFileName?.let(directory::resolve)
-                ?.takeIf { it.isUsableFile() && it.isPlayableCanvasVideo() }
+                ?.takeIf { it.isUsableFile() }
                 ?.let { Uri.fromFile(it).toString() }
 
-            if (regularUri == null && verticalUri == null) return null
+            if (regularUri == null && verticalUri == null) {
+                if (preferCachedOnly) return null
+                // Allow streaming artwork (e.g. Apple Music HLS .m3u8 loops) that are streamed rather than saved to MP4 files
+                val hasStream = !artwork.preferredAnimationUrl.isNullOrBlank() ||
+                    !artwork.preferredVerticalAnimationUrl.isNullOrBlank()
+                return if (hasStream) artwork else null
+            }
             return artwork.copy(
                 animated = if (preferCachedOnly) regularUri else artwork.animated.takeIfNotBlank() ?: regularUri,
                 videoUrl = regularUri,
@@ -478,22 +524,24 @@ private fun File.isPlayableCanvasVideo(): Boolean {
     }
 }
 
+private val cachedVideoDecoders: List<android.media.MediaCodecInfo> by lazy {
+    runCatching {
+        MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.filter { !it.isEncoder }
+    }.getOrDefault(emptyList())
+}
+
 private fun MediaFormat.isSupportedCanvasVideoFormat(): Boolean {
     val mime = getString(MediaFormat.KEY_MIME)?.takeIf { it.startsWith("video/") } ?: return false
     val width = optionalInteger(MediaFormat.KEY_WIDTH) ?: return false
     val height = optionalInteger(MediaFormat.KEY_HEIGHT) ?: return false
     if (width > CANVAS_MAX_DIMENSION_PX || height > CANVAS_MAX_DIMENSION_PX) return false
-    
-    val codecList = MediaCodecList(MediaCodecList.ALL_CODECS)
-    val codecInfos = codecList.codecInfos
 
     return runCatching {
-        codecInfos.any { codecInfo ->
-            if (codecInfo.isEncoder) return@any false
+        cachedVideoDecoders.any { codecInfo ->
             val supportedType = codecInfo.supportedTypes.firstOrNull { it.equals(mime, ignoreCase = true) } ?: return@any false
             val capabilities = codecInfo.getCapabilitiesForType(supportedType)
             val videoCaps = capabilities.videoCapabilities ?: return@any true
-            
+
             // More lenient size check: if the codec claims to support the size, trust it.
             videoCaps.isSizeSupported(width, height) || videoCaps.isSizeSupported(height, width)
         }

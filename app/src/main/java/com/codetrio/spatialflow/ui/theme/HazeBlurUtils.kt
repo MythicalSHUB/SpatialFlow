@@ -32,7 +32,7 @@ val LocalAppHazeState = compositionLocalOf<HazeState?> { null }
 /**
  * CompositionLocal providing access to the primary Backdrop layer across the application window.
  */
-val LocalAppBackdrop = compositionLocalOf<com.kyant.backdrop.Backdrop?> { null }
+val LocalAppBackdrop = compositionLocalOf<com.shashwat.liquidass.Backdrop?> { null }
 
 /**
  * CompositionLocal providing access to the FullPlayer artwork HazeState.
@@ -85,6 +85,10 @@ fun rememberAdaptiveBlurRadius(): Dp {
 /**
  * Creates and remembers a [HazeState]. Returns null on pre-Android 12 low-end devices
  * so blur is skipped entirely, saving GPU time.
+ *
+ * The HazeState is a heavy object that holds render surface and blur textures.
+ * This function memoizes it so only ONE is created per composable scope,
+ * preventing the common bug of allocating a new HazeState on every recomposition.
  */
 @Composable
 fun rememberSpatialHazeState(enabled: Boolean = true): HazeState? {

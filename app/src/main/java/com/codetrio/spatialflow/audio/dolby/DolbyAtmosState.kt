@@ -50,6 +50,7 @@ data class DolbyAtmosDiagnostics(
     val hasAc4Decoder: Boolean = false,
     val isSpatializerAvailable: Boolean = false,
     val isSpatializerEnabled: Boolean = false,
+    val isOsDolbyActive: Boolean = false,
     val canCurrentRouteSpatialize: Boolean = false,
     val activeOutputDeviceName: String = "Default Output",
     val activeOutputDeviceType: String = "Speaker",

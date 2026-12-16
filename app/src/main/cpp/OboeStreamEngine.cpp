@@ -1,6 +1,8 @@
 #include "OboeStreamEngine.h"
 #include <android/log.h>
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 
 #define LOG_TAG "SpatialFlowOboe"
 
@@ -18,10 +20,13 @@ OboeStreamEngine::~OboeStreamEngine() {
 bool OboeStreamEngine::openStream(int32_t deviceId, int32_t sampleRate, int32_t channels, int32_t bitDepth) {
     std::lock_guard<std::mutex> lock(mStreamMutex);
     closeStreamInternal();
+    mStreamDisconnected.store(false, std::memory_order_release);
+    mConvertFloatToInt32 = false;
 
     mSampleRate = (sampleRate > 0) ? sampleRate : 44100;
     mChannelCount = (channels > 0) ? channels : 2;
-    mBitDepth = bitDepth;
+    const bool isFloatInput = (bitDepth == -32);
+    mBitDepth = isFloatInput ? 32 : bitDepth;
 
     oboe::AudioFormat oboeFormat = oboe::AudioFormat::I16;
     size_t bytesPerSample = 2;
@@ -49,66 +54,103 @@ bool OboeStreamEngine::openStream(int32_t deviceId, int32_t sampleRate, int32_t 
 
     mBytesPerFrame = mChannelCount * bytesPerSample;
 
-    oboe::AudioStreamBuilder builder;
-    builder.setDirection(oboe::Direction::Output);
-    builder.setPerformanceMode(oboe::PerformanceMode::LowLatency);
-    builder.setSharingMode(oboe::SharingMode::Exclusive); // Prefer AudioFlinger bypass / direct MMAP
-    builder.setAudioApi(oboe::AudioApi::AAudio);           // Prefer AAudio MMAP
-    builder.setUsage(oboe::Usage::Media);
-    builder.setContentType(oboe::ContentType::Music);
+    auto tryOpen = [&](oboe::PerformanceMode perfMode,
+                       oboe::SharingMode sharingMode,
+                       oboe::AudioFormat fmt) -> oboe::Result {
+        oboe::AudioStreamBuilder builder;
+        builder.setDirection(oboe::Direction::Output);
+        builder.setPerformanceMode(perfMode);
+        builder.setSharingMode(sharingMode);
+        builder.setAudioApi(oboe::AudioApi::AAudio);
+        builder.setUsage(oboe::Usage::Media);
+        builder.setContentType(oboe::ContentType::Music);
 
-    if (deviceId > 0) {
-        builder.setDeviceId(deviceId); // Lock to USB DAC hardware endpoint
-    }
-
-    builder.setSampleRate(mSampleRate);
-    builder.setChannelCount(mChannelCount);
-    builder.setFormat(oboeFormat);
-
-    // Strict Audiophile Bit-Perfect Guarantees:
-    // Reject any software sample rate conversion or channel/format remapping
-    builder.setSampleRateConversionQuality(oboe::SampleRateConversionQuality::None);
-    builder.setFormatConversionAllowed(false);
-    builder.setChannelConversionAllowed(false);
-
-    builder.setDataCallback(this);
-    builder.setErrorCallback(this);
-
-    oboe::Result result = builder.openStream(mStream);
-    mExclusiveOpenResult = result;
-    if (result != oboe::Result::OK && deviceId > 0) {
-        __android_log_print(ANDROID_LOG_WARN, LOG_TAG,
-                            "Failed to open Exclusive stream on deviceId %d (%s). Retrying with unspecified device...",
-                            deviceId, oboe::convertToText(result));
-        builder.setDeviceId(oboe::kUnspecified);
-        result = builder.openStream(mStream);
-        mExclusiveOpenResult = result;
-    }
-
-    if (result != oboe::Result::OK) {
-        __android_log_print(ANDROID_LOG_WARN, LOG_TAG,
-                            "Failed to open Exclusive stream (%s). Trying Shared fallback...",
-                            oboe::convertToText(result));
-
-        // If Exclusive mode is rejected by the HAL (e.g. USB DAC kernel lacks MMAP), fall back to Shared AAudio on same device
-        builder.setSharingMode(oboe::SharingMode::Shared);
-        if (deviceId > 0) builder.setDeviceId(deviceId);
-        result = builder.openStream(mStream);
-        if (result != oboe::Result::OK && deviceId > 0) {
-            builder.setDeviceId(oboe::kUnspecified);
-            result = builder.openStream(mStream);
+        if (deviceId > 0) {
+            builder.setDeviceId(deviceId); // Lock to USB DAC hardware endpoint
         }
 
-        if (result != oboe::Result::OK) {
-            __android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
-                                "Failed to open Oboe stream: %s",
-                                oboe::convertToText(result));
-            mStream = nullptr;
-            mLastOpenResult = result;
-            return false;
+        builder.setSampleRate(mSampleRate);
+        builder.setChannelCount(mChannelCount);
+        builder.setFormat(fmt);
+
+        // Strict Audiophile Bit-Perfect Guarantees:
+        // Reject any software sample rate conversion or channel/format remapping
+        builder.setSampleRateConversionQuality(oboe::SampleRateConversionQuality::None);
+        builder.setFormatConversionAllowed(false);
+        builder.setChannelConversionAllowed(false);
+        builder.setDataCallback(this);
+        builder.setErrorCallback(this);
+
+        std::shared_ptr<oboe::AudioStream> candidate;
+        oboe::Result openRes = builder.openStream(candidate);
+        if (openRes != oboe::Result::OK || !candidate) {
+            return (openRes != oboe::Result::OK) ? openRes : oboe::Result::ErrorInternal;
+        }
+
+        if (sharingMode == oboe::SharingMode::Exclusive &&
+            candidate->getSharingMode() != oboe::SharingMode::Exclusive) {
+            __android_log_print(ANDROID_LOG_WARN, LOG_TAG,
+                                "AAudio silently downgraded Exclusive to Shared (%d Hz); rejecting",
+                                candidate->getSampleRate());
+            candidate->close();
+            return oboe::Result::ErrorUnavailable;
+        }
+
+        if (candidate->getSampleRate() != mSampleRate ||
+            candidate->getChannelCount() != mChannelCount ||
+            candidate->getFormat() != fmt) {
+            __android_log_print(ANDROID_LOG_WARN, LOG_TAG,
+                                "Oboe negotiated mismatch (requested %d Hz/%dch, got %d Hz/%dch); rejecting",
+                                mSampleRate, mChannelCount,
+                                candidate->getSampleRate(), candidate->getChannelCount());
+            candidate->close();
+            return oboe::Result::ErrorInvalidFormat;
+        }
+
+        mStream = std::move(candidate);
+        return oboe::Result::OK;
+    };
+
+    struct OpenAttempt {
+        oboe::PerformanceMode perfMode;
+        oboe::SharingMode sharingMode;
+        oboe::AudioFormat format;
+    };
+    OpenAttempt attempts[4];
+    size_t attemptCount = 0;
+    attempts[attemptCount++] = {oboe::PerformanceMode::LowLatency, oboe::SharingMode::Exclusive, oboeFormat};
+    if (isFloatInput) {
+        attempts[attemptCount++] = {oboe::PerformanceMode::LowLatency, oboe::SharingMode::Exclusive, oboe::AudioFormat::I32};
+    }
+    // PerformanceMode::None avoids FastMixer's 44.1/48 kHz lock on Shared USB DAC streams
+    attempts[attemptCount++] = {oboe::PerformanceMode::None, oboe::SharingMode::Shared, oboeFormat};
+    if (isFloatInput) {
+        attempts[attemptCount++] = {oboe::PerformanceMode::None, oboe::SharingMode::Shared, oboe::AudioFormat::I32};
+    }
+
+    oboe::Result result = oboe::Result::ErrorUnavailable;
+    mExclusiveOpenResult = oboe::Result::ErrorUnavailable;
+    for (size_t i = 0; i < attemptCount; ++i) {
+        result = tryOpen(attempts[i].perfMode, attempts[i].sharingMode, attempts[i].format);
+        if (attempts[i].sharingMode == oboe::SharingMode::Exclusive) {
+            mExclusiveOpenResult = result;
+        }
+        if (result == oboe::Result::OK) {
+            break;
         }
     }
 
+    if (result != oboe::Result::OK || !mStream) {
+        __android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
+                            "Failed to open bit-exact Oboe stream at %d Hz (%s); delegating to AudioSink fallback",
+                            mSampleRate, oboe::convertToText(result));
+        mStream.reset();
+        mLastOpenResult = result;
+        return false;
+    }
+
+    mConvertFloatToInt32 = (isFloatInput && mStream->getFormat() == oboe::AudioFormat::I32);
+    mSampleRate = mStream->getSampleRate();
     mLastOpenResult = result;
 
     mRingBuffer->reset();
@@ -117,10 +159,11 @@ bool OboeStreamEngine::openStream(int32_t deviceId, int32_t sampleRate, int32_t 
     mUnderflowCount.store(0, std::memory_order_relaxed);
 
     __android_log_print(ANDROID_LOG_INFO, LOG_TAG,
-                        "Opened Oboe Stream: %d Hz, %d channels, %d-bit, API: %s, Sharing: %s, Burst: %d",
+                        "Opened Oboe Stream: %d Hz, %d channels, %d-bit%s, API: %s, Sharing: %s, Burst: %d",
                         mStream->getSampleRate(),
                         mStream->getChannelCount(),
                         mBitDepth,
+                        mConvertFloatToInt32 ? " (Float->I32)" : "",
                         (mStream->getAudioApi() == oboe::AudioApi::AAudio ? "AAudio" : "OpenSLES"),
                         (mStream->getSharingMode() == oboe::SharingMode::Exclusive ? "Exclusive" : "Shared"),
                         mStream->getFramesPerBurst());
@@ -129,9 +172,52 @@ bool OboeStreamEngine::openStream(int32_t deviceId, int32_t sampleRate, int32_t 
 }
 
 size_t OboeStreamEngine::writePcm(const uint8_t* data, size_t bytes) {
-    if (!data || bytes == 0 || !mRingBuffer) return 0;
+    if (!data || bytes == 0 || !mRingBuffer ||
+        mStreamDisconnected.load(std::memory_order_acquire)) {
+        return 0;
+    }
 
-    size_t written = mRingBuffer->write(data, bytes);
+    const size_t avail = mRingBuffer->getAvailableWrite();
+    const size_t alignedAvail = (mBytesPerFrame > 0)
+        ? (avail / mBytesPerFrame) * mBytesPerFrame
+        : avail;
+    const size_t alignedBytes = (mBytesPerFrame > 0)
+        ? (bytes / mBytesPerFrame) * mBytesPerFrame
+        : bytes;
+    const size_t bytesToCopy = std::min(alignedBytes, alignedAvail);
+    if (bytesToCopy == 0) return 0;
+
+    size_t written = 0;
+    if (mConvertFloatToInt32) {
+        const float* src = reinterpret_cast<const float*>(data);
+        size_t samplesLeft = bytesToCopy / sizeof(float);
+        constexpr size_t kChunkSamples = 1024;
+        int32_t scratch[kChunkSamples];
+        size_t offset = 0;
+        while (samplesLeft > 0) {
+            const size_t chunk = std::min(samplesLeft, kChunkSamples);
+            for (size_t i = 0; i < chunk; ++i) {
+                const float sample = std::max(-1.0f, std::min(1.0f, src[offset + i]));
+                const int64_t scaled = static_cast<int64_t>(
+                    std::llround(static_cast<double>(sample) * 2147483648.0)
+                );
+                scratch[i] = static_cast<int32_t>(
+                    std::max<int64_t>(-2147483648LL, std::min<int64_t>(2147483647LL, scaled))
+                );
+            }
+            const size_t chunkBytes = chunk * sizeof(int32_t);
+            const size_t chunkWritten = mRingBuffer->write(
+                reinterpret_cast<const uint8_t*>(scratch), chunkBytes
+            );
+            written += chunkWritten;
+            if (chunkWritten < chunkBytes) break;
+            offset += chunk;
+            samplesLeft -= chunk;
+        }
+    } else {
+        written = mRingBuffer->write(data, bytesToCopy);
+    }
+
     if (written > 0 && mBytesPerFrame > 0) {
         mTotalFramesWritten.fetch_add(written / mBytesPerFrame, std::memory_order_relaxed);
     }
@@ -154,16 +240,25 @@ bool OboeStreamEngine::pause() {
 
 bool OboeStreamEngine::flush() {
     std::lock_guard<std::mutex> lock(mStreamMutex);
-    if (mRingBuffer) {
-        mRingBuffer->reset();
+    if (!mStream) {
+        if (mRingBuffer) mRingBuffer->reset();
+        return false;
     }
-    if (!mStream) return false;
 
+    // Pause active playback before resetting SPSC ring indices to avoid racing onAudioReady().
     oboe::StreamState state = mStream->getState();
+    if (state == oboe::StreamState::Starting || state == oboe::StreamState::Started) {
+        mStream->requestPause();
+        state = mStream->getState();
+    }
     if (state == oboe::StreamState::Pausing) {
         oboe::StreamState nextState = state;
         mStream->waitForStateChange(oboe::StreamState::Pausing, &nextState, 50 * oboe::kNanosPerMillisecond);
         state = mStream->getState();
+    }
+
+    if (mRingBuffer) {
+        mRingBuffer->reset();
     }
 
     if (state == oboe::StreamState::Paused || state == oboe::StreamState::Stopped || state == oboe::StreamState::Open) {
@@ -191,6 +286,7 @@ void OboeStreamEngine::closeStreamInternal() {
         mStream->close();
         mStream.reset();
     }
+    mConvertFloatToInt32 = false;
     if (mRingBuffer) {
         mRingBuffer->reset();
     }
@@ -203,7 +299,7 @@ bool OboeStreamEngine::hasDrained() const noexcept {
 
 int64_t OboeStreamEngine::getHardwareTimestampUs() {
     std::lock_guard<std::mutex> lock(mStreamMutex);
-    if (!mStream || mSampleRate <= 0) return 0;
+    if (!mStream || mStreamDisconnected.load(std::memory_order_acquire) || mSampleRate <= 0) return 0;
 
     int64_t framePosition = 0;
     int64_t timeNanoseconds = 0;
@@ -247,6 +343,7 @@ void OboeStreamEngine::onErrorAfterClose(
     oboe::AudioStream * /* audioStream */,
     oboe::Result error
 ) {
+    mStreamDisconnected.store(true, std::memory_order_release);
     __android_log_print(ANDROID_LOG_WARN, LOG_TAG,
                         "Oboe stream closed due to error/disconnect: %s",
                         oboe::convertToText(error));
@@ -256,12 +353,52 @@ void OboeStreamEngine::onErrorAfterClose(
     }
 }
 
+int32_t OboeStreamEngine::getActualSampleRate() const noexcept {
+    std::lock_guard<std::mutex> lock(mStreamMutex);
+    return mStream ? mStream->getSampleRate() : mSampleRate;
+}
+
+bool OboeStreamEngine::isStreamOpen() const noexcept {
+    std::lock_guard<std::mutex> lock(mStreamMutex);
+    return mStream != nullptr && !mStreamDisconnected.load(std::memory_order_acquire);
+}
+
+bool OboeStreamEngine::isExclusive() const noexcept {
+    std::lock_guard<std::mutex> lock(mStreamMutex);
+    return mStream != nullptr &&
+           !mStreamDisconnected.load(std::memory_order_acquire) &&
+           mStream->getSharingMode() == oboe::SharingMode::Exclusive;
+}
+
+const char* OboeStreamEngine::getSharingModeName() const noexcept {
+    std::lock_guard<std::mutex> lock(mStreamMutex);
+    if (!mStream || mStreamDisconnected.load(std::memory_order_acquire)) return "Closed";
+    return mStream->getSharingMode() == oboe::SharingMode::Exclusive ? "Exclusive" : "Shared";
+}
+
+const char* OboeStreamEngine::getAudioApiName() const noexcept {
+    std::lock_guard<std::mutex> lock(mStreamMutex);
+    if (!mStream || mStreamDisconnected.load(std::memory_order_acquire)) return "None";
+    return mStream->getAudioApi() == oboe::AudioApi::AAudio ? "AAudio" : "OpenSLES";
+}
+
+int32_t OboeStreamEngine::getFramesPerBurst() const noexcept {
+    std::lock_guard<std::mutex> lock(mStreamMutex);
+    return mStream ? mStream->getFramesPerBurst() : 0;
+}
+
+int32_t OboeStreamEngine::getBufferSizeInFrames() const noexcept {
+    std::lock_guard<std::mutex> lock(mStreamMutex);
+    return mStream ? mStream->getBufferSizeInFrames() : 0;
+}
+
 const char* OboeStreamEngine::getLastOpenResultText() const noexcept {
-    if (mStream) {
+    std::lock_guard<std::mutex> lock(mStreamMutex);
+    if (mStream && !mStreamDisconnected.load(std::memory_order_acquire)) {
         if (mStream->getSharingMode() == oboe::SharingMode::Exclusive) {
             return "OK (Exclusive MMAP Bit-Exact)";
         } else {
-            static char sMsg[128];
+            thread_local char sMsg[128];
             snprintf(sMsg, sizeof(sMsg), "Shared OK (Exclusive rejected by HAL: %s)", oboe::convertToText(mExclusiveOpenResult));
             return sMsg;
         }

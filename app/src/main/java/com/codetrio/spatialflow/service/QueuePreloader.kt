@@ -1,8 +1,11 @@
 package com.codetrio.spatialflow.service
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Log
+import android.util.LruCache
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
 import androidx.media3.common.util.UnstableApi
@@ -10,6 +13,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
+import com.codetrio.spatialflow.data.network.NetworkHub
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.util.SongDownloader
 import kotlinx.coroutines.CancellationException
@@ -20,7 +24,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Lookahead Audio Stream Preloader.
@@ -40,31 +43,37 @@ class QueuePreloader(
     }
 
     private var preloaderJob: Job? = null
-    // Cache URI with expiry timestamp (TTL: 4 hours max to stay safely under 6-hour YouTube token expiry)
-    private val resolvedUrlCache = ConcurrentHashMap<Long, Pair<Uri, Long>>()
+    // Bounded caches with expiry timestamp (TTL: 4h max or GoogleVideo expire= param)
+    private val resolvedUrlCache = LruCache<Long, Pair<Uri, Long>>(128)
+    private val resolvedVideoIdCache = LruCache<String, Pair<Uri, Long>>(128)
 
     fun getResolvedUri(songId: Long): Uri? {
-        val entry = resolvedUrlCache[songId] ?: return null
-        val now = System.currentTimeMillis()
-        if (now > entry.second) {
+        val entry = resolvedUrlCache.get(songId) ?: return null
+        val uri = entry.first
+        if (System.currentTimeMillis() > entry.second || NetworkHub.isStreamUrlExpiring(uri.toString())) {
             resolvedUrlCache.remove(songId)
             Log.d(TAG, "Evicted expired pre-resolved stream URL for songId: $songId")
             return null
         }
+        return uri
+    }
+
+    fun getResolvedUriByVideoId(videoId: String): Uri? {
+        val entry = resolvedVideoIdCache.get(videoId) ?: return null
         val uri = entry.first
-        // Safety check for GoogleVideo URL expire query parameter
-        val expireParam = uri.getQueryParameter("expire")?.toLongOrNull()
-        if (expireParam != null && (expireParam * 1000L) <= now + 30000L) {
-            resolvedUrlCache.remove(songId)
-            Log.d(TAG, "Evicted expiring GoogleVideo token for songId: $songId")
+        if (System.currentTimeMillis() > entry.second || NetworkHub.isStreamUrlExpiring(uri.toString())) {
+            resolvedVideoIdCache.remove(videoId)
             return null
         }
         return uri
     }
 
     fun putResolvedUri(songId: Long, uri: Uri) {
-        val expiryTime = System.currentTimeMillis() + CACHE_EXPIRY_MS
-        resolvedUrlCache[songId] = uri to expiryTime
+        resolvedUrlCache.put(songId, uri to NetworkHub.extractStreamExpiryMs(uri.toString(), CACHE_EXPIRY_MS))
+    }
+
+    fun putResolvedUriByVideoId(videoId: String, uri: Uri) {
+        resolvedVideoIdCache.put(videoId, uri to NetworkHub.extractStreamExpiryMs(uri.toString(), CACHE_EXPIRY_MS))
     }
 
     fun invalidate(songId: Long) {
@@ -73,7 +82,8 @@ class QueuePreloader(
     }
 
     fun invalidateAll() {
-        resolvedUrlCache.clear()
+        resolvedUrlCache.evictAll()
+        resolvedVideoIdCache.evictAll()
         Log.d(TAG, "Invalidated all pre-resolved cache")
     }
 
@@ -130,6 +140,9 @@ class QueuePreloader(
         val localUri = SongDownloader.getDownloadedSongUri(context, song)
         if (localUri != null) {
             putResolvedUri(songId, localUri)
+            if (!song.videoId.isNullOrEmpty()) {
+                putResolvedUriByVideoId(song.videoId!!, localUri)
+            }
             Log.d(TAG, "Preloader linked offline file for '${song.title}': $localUri")
             return
         }
@@ -146,11 +159,14 @@ class QueuePreloader(
             if (!resolvedUrl.isNullOrEmpty()) {
                 val uri = resolvedUrl.toUri()
                 putResolvedUri(songId, uri)
+                putResolvedUriByVideoId(videoId, uri)
                 Log.d(TAG, "Pre-resolved stream URL for '${song.title}'")
 
-                // 3. Pre-cache initial 512KB audio chunk into SimpleCache on unmetered connections
+                // 3. Pre-cache initial chunk into SimpleCache for unmetered HTTP/HTTPS streams
                 val isLowData = com.codetrio.spatialflow.util.QualityModeSelector.getActiveQualityMode(context) == com.codetrio.spatialflow.util.QualityMode.LOW
-                if (!isLowData) {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val isCellular = cm?.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+                if (!isLowData && !isCellular && (resolvedUrl.startsWith("http://") || resolvedUrl.startsWith("https://"))) {
                     preCacheChunk(resolvedUrl)
                 }
             }
@@ -163,7 +179,7 @@ class QueuePreloader(
                 ensureActive()
                 val dataSpec = DataSpec.Builder()
                     .setUri(streamUrl)
-                    .setLength(512 * 1024) // 512KB first chunk
+                    .setLength(1024 * 1024) // 1MB first chunk for instant start
                     .build()
 
                 val cacheWriter = CacheWriter(
@@ -192,6 +208,6 @@ class QueuePreloader(
 
     fun clearCache() {
         cancel()
-        resolvedUrlCache.clear()
+        invalidateAll()
     }
 }

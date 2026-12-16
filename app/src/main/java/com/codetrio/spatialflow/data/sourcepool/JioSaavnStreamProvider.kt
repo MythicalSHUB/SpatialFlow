@@ -22,12 +22,14 @@ import kotlin.math.abs
 object JioSaavnStreamProvider {
 
     private const val TAG = "JioSaavnProvider"
-    private const val BASE_URL = "https://www.jiosaavn.com/api.php"
+    private val BASE_URL: String
+        get() = com.codetrio.spatialflow.BuildConfig.JIOSAAVN_API_URL.trim()
+    fun isConfigured(): Boolean = BASE_URL.isNotBlank()
     private const val DES_SECRET_KEY = "38346591"
     private val SUFFIX_REGEX = Regex("_(48|96|160|320)\\.(mp4|aac|mp3)$")
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        com.codetrio.spatialflow.data.network.NetworkHub.newApiBuilder()
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(4, TimeUnit.SECONDS)
             .callTimeout(5, TimeUnit.SECONDS)
@@ -54,7 +56,7 @@ object JioSaavnStreamProvider {
     ): LosslessStreamResult? = withContext(Dispatchers.IO) {
         val cleanTitle = title.trim()
         val cleanArtist = artist?.trim().orEmpty()
-        if (cleanTitle.isBlank()) return@withContext null
+        if (cleanTitle.isBlank() || !isConfigured()) return@withContext null
 
         val searchQuery = if (cleanArtist.isNotBlank()) "$cleanTitle $cleanArtist" else cleanTitle
         Log.d(TAG, "Resolving JioSaavn stream for: \"$searchQuery\"")
@@ -120,7 +122,50 @@ object JioSaavnStreamProvider {
         }
     }
 
-    private fun searchSongs(query: String): List<SaavnTrackCandidate> {
+    /**
+     * Resolves a stream directly by JioSaavn song ID.
+     */
+    fun resolveById(trackId: String): LosslessStreamResult? {
+        val cleanId = trackId.trim()
+        if (cleanId.isBlank()) return null
+        val url = "$BASE_URL?__call=song.getDetails&cc=in&_marker=0%3F_marker%3D0&_format=json&pids=$cleanId"
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            .header("Accept", "application/json")
+            .header("X-Forwarded-For", "49.36.0.1")
+            .header("Cookie", "explicit_content=1")
+            .get()
+            .build()
+        return try {
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val body = response.body.string()
+                val root = JSONObject(body)
+                val songObj = root.optJSONObject(cleanId) ?: return null
+                val moreInfo = songObj.optJSONObject("more_info") ?: return null
+                val encrypted = moreInfo.optString("encrypted_media_url")
+                if (encrypted.isBlank()) return null
+                val decrypted = decryptUrl(encrypted)
+                if (decrypted.isBlank()) return null
+                val stream320 = formatStreamUrl(decrypted, "320")
+                if (stream320.isBlank() || (!stream320.startsWith("http://") && !stream320.startsWith("https://"))) return null
+                LosslessStreamResult(
+                    url = stream320,
+                    formatTag = "AAC • 320 kbps",
+                    trackId = cleanId,
+                    bitDepth = 16,
+                    sampleRateHz = 44100,
+                    providerName = "JioSaavn"
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "resolveById failed for $cleanId: ${e.message}")
+            null
+        }
+    }
+
+    fun searchSongs(query: String): List<SaavnTrackCandidate> {
         val encodedQuery = URLEncoder.encode(query, StandardCharsets.UTF_8.toString())
         val url = "$BASE_URL?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=android&q=$encodedQuery&p=1&n=10"
 

@@ -4,10 +4,8 @@
 package com.codetrio.spatialflow
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
@@ -18,16 +16,15 @@ import android.os.Bundle
 import android.os.IBinder
 import android.provider.OpenableColumns
 import android.util.Log
+import android.view.MotionEvent
 import android.view.View
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.AnimatedContentTransitionScope
-import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Spring
@@ -35,16 +32,11 @@ import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,18 +63,19 @@ import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSiz
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -90,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -103,41 +97,42 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.codetrio.spatialflow.data.repository.SharedSongMetadata
+import com.codetrio.spatialflow.data.repository.SharedSongRepository
+import com.codetrio.spatialflow.domain.error.DataError
+import com.codetrio.spatialflow.domain.error.onFailure
+import com.codetrio.spatialflow.domain.error.onSuccess
 import com.codetrio.spatialflow.model.SongItem
+import com.codetrio.spatialflow.player.queue.YouTubeQueue
 import com.codetrio.spatialflow.service.AudioPlaybackService
 import com.codetrio.spatialflow.ui.EffectsScreenEntryPoint
 import com.codetrio.spatialflow.ui.PlayerBottomSheetCompose
 import com.codetrio.spatialflow.ui.TagEditorScreenEntryPoint
-import com.codetrio.spatialflow.ui.components.CrashReportBottomSheet
-import com.codetrio.spatialflow.ui.components.TelegramJoinDialog
-import com.codetrio.spatialflow.ui.explore.ExploreScreen
-import com.codetrio.spatialflow.ui.explore.GoogleSignInScreen
-import com.codetrio.spatialflow.data.repository.SharedSongRepository
-import com.codetrio.spatialflow.data.repository.SharedSongMetadata
-import com.codetrio.spatialflow.domain.error.DataError
-import com.codetrio.spatialflow.domain.error.onFailure
-import com.codetrio.spatialflow.domain.error.onSuccess
-import com.codetrio.spatialflow.player.queue.YouTubeQueue
-import com.codetrio.spatialflow.util.DeepLinkManager
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
-import androidx.core.net.toUri
-import android.view.MotionEvent
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
+import com.codetrio.spatialflow.ui.animation.AppMotion
 import com.codetrio.spatialflow.ui.animation.BackGestureTracker
 import com.codetrio.spatialflow.ui.animation.BackSwipeEdge
-import androidx.compose.runtime.CompositionLocalProvider
 import com.codetrio.spatialflow.ui.animation.LocalNavController
 import com.codetrio.spatialflow.ui.animation.ScreenWrapper
 import com.codetrio.spatialflow.ui.animation.aospSharedAxisEnter
 import com.codetrio.spatialflow.ui.animation.aospSharedAxisExit
 import com.codetrio.spatialflow.ui.animation.aospSharedAxisPopEnter
 import com.codetrio.spatialflow.ui.animation.aospSharedAxisPopExit
+import com.codetrio.spatialflow.ui.animation.defaultMotionEnter
+import com.codetrio.spatialflow.ui.animation.defaultMotionExit
 import com.codetrio.spatialflow.ui.animation.mainRootDirection
 import com.codetrio.spatialflow.ui.animation.mainRootEnterTransition
 import com.codetrio.spatialflow.ui.animation.mainRootExitTransition
+import com.codetrio.spatialflow.ui.components.CrashReportBottomSheet
+import com.codetrio.spatialflow.ui.components.SpatialSplashScreen
+import com.codetrio.spatialflow.ui.components.TelegramJoinDialog
+import com.codetrio.spatialflow.ui.components.YoutubeConnectionBanner
+import com.codetrio.spatialflow.ui.components.LiquidGlassShaderStyle
+import com.codetrio.spatialflow.ui.components.rememberLiquidGlassSettings
+import com.codetrio.spatialflow.ui.components.rememberThrottledBackdrop
+import com.codetrio.spatialflow.ui.components.throttledLayerBackdrop
+import com.codetrio.spatialflow.ui.explore.ExploreScreen
+import com.codetrio.spatialflow.ui.explore.GoogleSignInScreen
 import com.codetrio.spatialflow.ui.library.LibraryScreen
 import com.codetrio.spatialflow.ui.onboarding.OnboardingScreen
 import com.codetrio.spatialflow.ui.settingsGraph
@@ -154,20 +149,31 @@ import com.codetrio.spatialflow.update.GitHubReleaseClient
 import com.codetrio.spatialflow.update.UpdateBottomSheet
 import com.codetrio.spatialflow.update.UpdateManager
 import com.codetrio.spatialflow.update.VersionUtils
+import com.codetrio.spatialflow.util.ConnectionStatus
 import com.codetrio.spatialflow.util.CrashHandler
+import com.codetrio.spatialflow.util.DeepLinkManager
+import com.codetrio.spatialflow.util.rememberConnectionStatus
 import com.codetrio.spatialflow.viewmodel.ExploreViewModel
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import com.codetrio.spatialflow.viewmodel.SpotifyViewModel
-import com.codetrio.spatialflow.ui.components.YoutubeConnectionBanner
-import com.codetrio.spatialflow.util.ConnectionStatus
-import com.codetrio.spatialflow.util.rememberConnectionStatus
-import com.codetrio.spatialflow.ui.components.rememberThrottledBackdrop
-import com.codetrio.spatialflow.ui.components.throttledLayerBackdrop
 import com.google.android.material.color.DynamicColors
+import com.shashwat.liquidass.drawBackdrop
+import com.shashwat.liquidass.effects.blur
+import com.shashwat.liquidass.effects.colorControls
+import com.shashwat.liquidass.effects.ios27Glass
+import com.shashwat.liquidass.effects.lens
+import com.shashwat.liquidass.effects.vibrancy
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
 
 @AndroidEntryPoint
 class MainActivity : AppCompatActivity() {
@@ -178,6 +184,7 @@ class MainActivity : AppCompatActivity() {
     private val lastFmViewModel: com.codetrio.spatialflow.viewmodel.LastFmViewModel by viewModels()
 
     private var navController: NavController? = null
+    private var systemScaleObserver: android.database.ContentObserver? = null
     private var previousDestination = "explore"
     private var isNavigating = false
 
@@ -204,11 +211,13 @@ class MainActivity : AppCompatActivity() {
             isServiceBound = true
             audioService?.let {
                 playerViewModel.audioService = it
+                it.hapticManager.attachView(window.decorView)
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             Log.d(TAG, "Service disconnected")
+            audioService?.hapticManager?.detachView()
             isServiceBound = false
             audioService = null
         }
@@ -217,12 +226,11 @@ class MainActivity : AppCompatActivity() {
     @RequiresApi(Build.VERSION_CODES.Q)
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
-        enableEdgeToEdge()
-
-        val splashStartTime = System.currentTimeMillis()
-        splashScreen.setKeepOnScreenCondition {
-            System.currentTimeMillis() - splashStartTime < SPLASH_DURATION
+        splashScreen.setKeepOnScreenCondition { false }
+        splashScreen.setOnExitAnimationListener { splashScreenViewProvider ->
+            splashScreenViewProvider.remove()
         }
+        enableEdgeToEdge()
 
         DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
@@ -246,11 +254,26 @@ class MainActivity : AppCompatActivity() {
         startAudioService()
         // Permissions are now handled in Onboarding Screen
 
-        setContent {
+        systemScaleObserver = AppMotion.followSystemScale(this)
+        AppMotion.syncFromPrefs(getSharedPreferences("AppSettings", MODE_PRIVATE))
+
+        val motionRecomposer = window.decorView.createLifecycleAwareWindowRecomposer(
+            AppMotion.durationScale,
+            lifecycle,
+        )
+        setContent(parent = motionRecomposer) {
             @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
             val windowSizeClass = calculateWindowSizeClass(this)
             
             val prefs = remember { getSharedPreferences("AppSettings", MODE_PRIVATE) }
+            val animationsEnabled by prefs.observeKey(AppMotion.KEY_ANIMATIONS_ENABLED, true)
+            val animationSpeed by prefs.observeKey(AppMotion.KEY_ANIMATION_SPEED, 1f)
+            val elementBlurEnabled by prefs.observeKey(AppMotion.KEY_ELEMENT_BLUR, true)
+            LaunchedEffect(animationsEnabled, animationSpeed, elementBlurEnabled) {
+                AppMotion.enabled = animationsEnabled
+                AppMotion.speed = animationSpeed.coerceIn(0.5f, 2f)
+                AppMotion.elementBlur = elementBlurEnabled
+            }
             val hasSeenOnboarding by prefs.observeKey("has_seen_onboarding_1_8", false)
             val themeMode by prefs.observeKey("theme_mode", "system")
             val systemDark = isSystemInDarkTheme()
@@ -262,57 +285,84 @@ class MainActivity : AppCompatActivity() {
 
             var crashLog by remember { mutableStateOf<String?>(null) }
             LaunchedEffect(Unit) {
-                if (CrashHandler.hasCrashReport(this@MainActivity)) {
-                    crashLog = CrashHandler.getCrashReport(this@MainActivity)
-                }
-            }
-
-            val currentSong by playerViewModel.currentSong.collectAsStateWithLifecycle()
-            val playerBackgroundColor by playerViewModel.playerBackgroundColor.collectAsStateWithLifecycle()
-
-            // Debounce dynamic album color updates to prevent full-app root recomposition storms
-            // when artwork palette and canvas extract colors in rapid succession during track change.
-            var settledDynamicColor by remember { mutableStateOf<Int?>(null) }
-            LaunchedEffect(currentSong?.id, playerBackgroundColor) {
-                if (currentSong == null) {
-                    settledDynamicColor = null
-                } else {
-                    if (settledDynamicColor == null) {
-                        kotlinx.coroutines.delay(200)
+                val report = withContext(Dispatchers.IO) {
+                    if (CrashHandler.hasCrashReport(this@MainActivity)) {
+                        CrashHandler.getCrashReport(this@MainActivity)
                     } else {
-                        kotlinx.coroutines.delay(350)
+                        null
                     }
-                    settledDynamicColor = playerBackgroundColor
+                }
+                if (report != null) {
+                    crashLog = report
                 }
             }
-            val dynamicAlbumColor = if (currentSong != null) settledDynamicColor else null
+
+            var showSplashScreen by rememberSaveable { mutableStateOf(true) }
+            var dynamicAlbumColor by remember { mutableStateOf<Int?>(null) }
+
+            // Strictly isolate dynamic color collection from root composition during splash.
+            // Guarantees ZERO root recompositions while the startup animation is blossoming.
+            LaunchedEffect(showSplashScreen) {
+                if (!showSplashScreen) {
+                    combine(
+                        playerViewModel.currentSong,
+                        playerViewModel.playerBackgroundColor
+                    ) { song, color ->
+                        if (song != null) color else null
+                    }.collectLatest { color ->
+                        if (dynamicAlbumColor != null) {
+                            delay(350.milliseconds)
+                        }
+                        dynamicAlbumColor = color
+                    }
+                }
+            }
 
             var showTelegramDialog by remember { mutableStateOf(false) }
-            var showSpotifyUpdateBottomSheet by remember { mutableStateOf(false) }
             var showSupportBottomSheet by remember { mutableStateOf(false) }
             val isSupporter by prefs.observeKey("is_supporter", false)
-            val hasSeenSpotifyAnnouncement by prefs.observeKey("has_seen_spotify_announcement_1_8_2", false)
+            val supportDateFormat = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US) }
 
-            LaunchedEffect(hasSeenOnboarding, hasSeenSpotifyAnnouncement) {
-                if (hasSeenOnboarding && !hasSeenSpotifyAnnouncement && !com.codetrio.spatialflow.data.spotify.SpotifyPrefs.isConnected(this@MainActivity)) {
-                    kotlinx.coroutines.delay(500)
-                    showSpotifyUpdateBottomSheet = true
-                } else if (hasSeenOnboarding) {
-                    val tgPrefs = getSharedPreferences("telegram_prefs", MODE_PRIVATE)
-                    val hasShownDialog = tgPrefs.getBoolean("has_shown_join_dialog", false)
-                    if (!hasShownDialog) {
-                        showTelegramDialog = true
-                    } else {
-                        // At most 1x per day at random times (e.g. 35% probability per session)
-                        val todayStr = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
-                        val lastPromptDate = prefs.getString("last_support_sheet_date", "")
-                        if (lastPromptDate != todayStr) {
-                            if (kotlin.random.Random.nextFloat() < 0.35f) {
-                                kotlinx.coroutines.delay(2500)
-                                prefs.edit().putString("last_support_sheet_date", todayStr).apply()
-                                showSupportBottomSheet = true
+            LaunchedEffect(hasSeenOnboarding) {
+                if (hasSeenOnboarding) {
+                    val promptToday = withContext(Dispatchers.IO) {
+                        val tgPrefs = getSharedPreferences("telegram_prefs", MODE_PRIVATE)
+                        val hasShownDialog = tgPrefs.getBoolean("has_shown_join_dialog", false)
+                        if (!hasShownDialog) {
+                            "telegram"
+                        } else {
+                            // At most 2x per day at random times (with >= 4h gap between prompts)
+                            val todayStr = supportDateFormat.format(java.util.Date())
+                            val lastPromptDate = prefs.getString("last_support_sheet_date", "")
+                            val countToday = if (lastPromptDate == todayStr) {
+                                prefs.getInt("support_sheet_count_today", 1)
+                            } else {
+                                0
+                            }
+                            val lastShownMs = prefs.getLong("last_support_sheet_time_ms", 0L)
+                            val minGapMs = 4 * 60 * 60 * 1000L
+                            val canShowAgainToday = lastPromptDate != todayStr ||
+                                (System.currentTimeMillis() - lastShownMs >= minGapMs)
+                            if (countToday < 2 && canShowAgainToday && kotlin.random.Random.nextFloat() < 0.35f) {
+                                "$todayStr:${countToday + 1}"
+                            } else {
+                                null
                             }
                         }
+                    }
+                    if (promptToday == "telegram") {
+                        showTelegramDialog = true
+                    } else if (promptToday != null) {
+                        kotlinx.coroutines.delay(2500)
+                        val parts = promptToday.split(":")
+                        val dateStr = parts.getOrNull(0).orEmpty()
+                        val newCount = parts.getOrNull(1)?.toIntOrNull() ?: 1
+                        prefs.edit {
+                            putString("last_support_sheet_date", dateStr)
+                            putInt("support_sheet_count_today", newCount)
+                            putLong("last_support_sheet_time_ms", System.currentTimeMillis())
+                        }
+                        showSupportBottomSheet = true
                     }
                 }
             }
@@ -321,8 +371,9 @@ class MainActivity : AppCompatActivity() {
             val supportedHighestFps = com.codetrio.spatialflow.util.rememberSupportedHighestFps()
             val isHighRefreshRateSupported = supportedHighestFps > 60.5f
 
+            // Pin to high refresh rate during splash for 120 FPS buttery-smooth motion
             com.codetrio.spatialflow.util.ApplyRefreshRate(
-                isEnabled = forceHighRefreshRate && isHighRefreshRateSupported,
+                isEnabled = (showSplashScreen || forceHighRefreshRate) && isHighRefreshRateSupported,
                 targetFps = supportedHighestFps
             )
 
@@ -331,26 +382,8 @@ class MainActivity : AppCompatActivity() {
                 dynamicAlbumColor = dynamicAlbumColor,
                 windowSizeClass = windowSizeClass
             ) {
-                if (showSpotifyUpdateBottomSheet) {
-                    com.codetrio.spatialflow.ui.spotify.SpotifyFeatureUpdateBottomSheet(
-                        onConnectSpotify = {
-                            prefs.edit().putBoolean("has_seen_spotify_announcement_1_8_2", true).apply()
-                            showSpotifyUpdateBottomSheet = false
-                            navigateToSpotifySignIn()
-                        },
-                        onOpenAccount = {
-                            prefs.edit().putBoolean("has_seen_spotify_announcement_1_8_2", true).apply()
-                            showSpotifyUpdateBottomSheet = false
-                            navController?.navigate("account")
-                        },
-                        onDismiss = {
-                            prefs.edit().putBoolean("has_seen_spotify_announcement_1_8_2", true).apply()
-                            showSpotifyUpdateBottomSheet = false
-                        }
-                    )
-                }
-
-                if (showTelegramDialog) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (showTelegramDialog) {
                     TelegramJoinDialog(
                         onDismiss = {
                             val tgPrefs = getSharedPreferences("telegram_prefs", MODE_PRIVATE)
@@ -364,7 +397,7 @@ class MainActivity : AppCompatActivity() {
                             try {
                                 com.codetrio.spatialflow.util.TelegramHelper.openTelegram(this@MainActivity, domain = "SpatialFlow")
                             } catch (e: Exception) {
-                                android.widget.Toast.makeText(this@MainActivity, "Could not open Telegram", android.widget.Toast.LENGTH_SHORT).show()
+                                com.codetrio.spatialflow.ui.SnackbarController.showMessage("Could not open Telegram")
                             }
                         }
                     )
@@ -383,7 +416,7 @@ class MainActivity : AppCompatActivity() {
                                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://supportspatialflow.vercel.app/"))
                                 this@MainActivity.startActivity(intent)
                             } catch (_: Exception) {
-                                android.widget.Toast.makeText(this@MainActivity, "Could not open browser", android.widget.Toast.LENGTH_SHORT).show()
+                                com.codetrio.spatialflow.ui.SnackbarController.showMessage("Could not open browser")
                             }
                         }
                     )
@@ -392,31 +425,48 @@ class MainActivity : AppCompatActivity() {
                     CrashReportBottomSheet(
                         crashLog = log,
                         onDismiss = {
-                            CrashHandler.clearCrashReport(this@MainActivity)
                             crashLog = null
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                CrashHandler.clearCrashReport(this@MainActivity)
+                            }
                         },
                         onReport = {
-                            CrashHandler.clearCrashReport(this@MainActivity)
                             crashLog = null
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                CrashHandler.clearCrashReport(this@MainActivity)
+                            }
                         }
                     )
                 }
                 val hideNavLabels by prefs.observeKey("hide_nav_labels", false)
                 val dynamicNavStyle by prefs.observeKey("dynamic_nav_style", false)
+                val allInOneLiquidGlass by prefs.observeKey("all_in_one_liquid_glass", false)
                 val isBlurEnabled by prefs.observeKey("navigation_blur", true)
                 val navBarBlurOption by prefs.observeKey("nav_bar_blur_option", "blur")
+                val miniPlayerTheme by prefs.observeKey("mini_player_theme", "blur")
                 val slideNavOnScroll by prefs.observeKey("slide_nav_on_scroll", true)
                 val navStyle by prefs.observeKey("nav_style", "docked")
 
-                val appHazeState = rememberSpatialHazeState(isBlurEnabled)
+                val appHazeState = rememberSpatialHazeState(isBlurEnabled || allInOneLiquidGlass)
 
-                val globalFrostedBg = if (isDarkTheme) androidx.compose.ui.graphics.Color(0xFF101014) else androidx.compose.ui.graphics.Color(0xFFFAFAFD)
+                val globalFrostedBg = MaterialTheme.colorScheme.background
                 val backdropNavGlass = rememberThrottledBackdrop(globalFrostedBg)
+                val lgSettings = rememberLiquidGlassSettings()
+                val isSystemDark = isSystemInDarkTheme()
 
                 CompositionLocalProvider(
                     LocalAppHazeState provides appHazeState,
                     LocalAppBackdrop provides backdropNavGlass
                 ) {
+                    val composeView = androidx.compose.ui.platform.LocalView.current
+                    val serviceState by playerViewModel.audioServiceState.collectAsStateWithLifecycle()
+                    DisposableEffect(composeView, serviceState) {
+                        val haptic = serviceState?.hapticManager ?: playerViewModel.hapticManager
+                        haptic?.attachView(composeView)
+                        onDispose {
+                            haptic?.detachView()
+                        }
+                    }
                     val currentNavController = rememberNavController()
                 LaunchedEffect(currentNavController) {
                     navController = currentNavController
@@ -435,11 +485,20 @@ class MainActivity : AppCompatActivity() {
 
                 val configuration = androidx.compose.ui.platform.LocalConfiguration.current
                 val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-                val isWideScreen = windowSizeClass?.widthSizeClass != androidx.compose.material3.windowsizeclass.WindowWidthSizeClass.Compact
+                val isWideScreen = windowSizeClass.widthSizeClass != androidx.compose.material3.windowsizeclass.WindowWidthSizeClass.Compact
                 val useNavRail = isWideScreen || isLandscape
 
-                val isRailVisible by remember(useNavRail, isPlayerExpanded) {
-                    derivedStateOf { useNavRail && !isPlayerExpanded && (playerExpansionFractionState.value < 0.1f) }
+                val navBackStackEntry by currentNavController.currentBackStackEntryAsState()
+                val currentDestination = navBackStackEntry?.destination
+                val currentRoute = currentDestination?.route
+                val isNavDestination = hasSeenOnboarding &&
+                    currentRoute != "onboarding" &&
+                    (currentRoute == null || currentRoute in MAIN_NAV_ROUTES)
+
+                val isRailVisible by remember(useNavRail, isPlayerExpanded, isNavDestination) {
+                    derivedStateOf {
+                        useNavRail && isNavDestination && !isPlayerExpanded && (playerExpansionFractionState.value < 0.1f)
+                    }
                 }
 
                     Row(modifier = Modifier.fillMaxSize()) {
@@ -448,9 +507,6 @@ class MainActivity : AppCompatActivity() {
                             enter = slideInHorizontally(initialOffsetX = { -it }) + fadeIn(),
                             exit = slideOutHorizontally(targetOffsetX = { -it }) + fadeOut()
                         ) {
-                            val navBackStackEntry by currentNavController.currentBackStackEntryAsState()
-                            val currentDestination = navBackStackEntry?.destination
-
                             val isRailBlurActive = appHazeState != null && isBlurEnabled && navBarBlurOption == "blur"
                             androidx.compose.material3.NavigationRail(
                                 modifier = Modifier.spatialHazeEffect(
@@ -461,13 +517,7 @@ class MainActivity : AppCompatActivity() {
                                 containerColor = if (isRailBlurActive) MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f) else MaterialTheme.colorScheme.surfaceContainer
                             ) {
                                 Spacer(modifier = Modifier.weight(1f))
-                                val items = listOf(
-                                    Triple("explore", "Explore", R.drawable.ic_explore),
-                                    Triple("library", "Library", R.drawable.ic_library_music),
-                                    Triple("effects", "Effects", R.drawable.ic_equalizer),
-                                    Triple("settings", "Settings", R.drawable.ic_settings)
-                                )
-                                items.forEach { (route, label, iconResId) ->
+                                MAIN_NAV_ITEMS.forEach { (route, label, iconResId) ->
                                     val selected = currentDestination?.route == route
                                     androidx.compose.material3.NavigationRailItem(
                                         selected = selected,
@@ -496,6 +546,7 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
 
+                        @android.annotation.SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
                         Scaffold(
                             modifier = Modifier.weight(1f),
                             contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -505,7 +556,7 @@ class MainActivity : AppCompatActivity() {
                             val navBackStackEntry by currentNavController.currentBackStackEntryAsState()
                             val currentDestination = navBackStackEntry?.destination
 
-                            val showBottomBar = currentDestination?.route in listOf("explore", "library", "effects", "settings", "appearance")
+                            val showBottomBar = currentDestination?.route in MAIN_NAV_ROUTES
 
                             val density = LocalDensity.current
                             val navigationBarsHeightPx = WindowInsets.navigationBars.getBottom(density).toFloat()
@@ -580,18 +631,19 @@ class MainActivity : AppCompatActivity() {
                             ) { if (it) 20.dp else 28.dp }
                             val bottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-                            val isNavBarFrostedActive by remember(isBlurEnabled, navBarBlurOption, appHazeState) {
+                            val isNavBarFrostedActive by remember(allInOneLiquidGlass, isBlurEnabled, navBarBlurOption, appHazeState) {
                                 derivedStateOf {
-                                    appHazeState != null && isBlurEnabled && (navBarBlurOption == "frosted" || navBarBlurOption == "blur") && (playerExpansionFractionState.value < 0.5f)
+                                    !allInOneLiquidGlass && appHazeState != null && isBlurEnabled && (navBarBlurOption == "frosted" || navBarBlurOption == "blur") && (playerExpansionFractionState.value < 0.5f)
                                 }
                             }
-                            val isNavBarLiquidActive by remember(navBarBlurOption) {
+                            val isNavBarLiquidActive by remember(allInOneLiquidGlass, navBarBlurOption) {
                                 derivedStateOf {
-                                    (navBarBlurOption == "liquid") && (playerExpansionFractionState.value < 0.5f)
+                                    (allInOneLiquidGlass || navBarBlurOption == "liquid") && (playerExpansionFractionState.value < 0.5f)
                                 }
                             }
                             val isNavBarBlurActive = isNavBarFrostedActive || isNavBarLiquidActive
                             val isDockedNavBlurActive = isNavBarFrostedActive
+                            val isDockedGlassActive = isNavBarLiquidActive || isDockedNavBlurActive
 
                             val isDark = isSystemInDarkTheme()
                             val navBarShape = RoundedCornerShape(
@@ -602,6 +654,10 @@ class MainActivity : AppCompatActivity() {
                             )
                             val navBarFrostedBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF101014) else androidx.compose.ui.graphics.Color(0xFFFAFAFD)
                             val navBarFrostedTint = if (isDark) androidx.compose.ui.graphics.Color(0xCC121218) else androidx.compose.ui.graphics.Color(0xE6FFFFFF)
+
+                            val dockedBlurPx = remember(density) { with(density) { 4f.dp.toPx() } }
+                            val dockedLensHeightPx = remember(density) { with(density) { 14f.dp.toPx() } }
+                            val dockedLensAmountPx = remember(density) { with(density) { 24f.dp.toPx() } }
 
                             if (isFloatingNav) {
                                 Column(
@@ -636,6 +692,7 @@ class MainActivity : AppCompatActivity() {
                                             (1f - (animatedBaseTranslationState.value / total)).coerceIn(0f, 1f)
                                         }
                                     }
+                                    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
                                     Row(
                                         modifier = Modifier.height(64.dp),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -645,6 +702,7 @@ class MainActivity : AppCompatActivity() {
                                             items = spatialNavItems,
                                             currentRoute = activeTabRoute,
                                             onItemSelect = { route ->
+                                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                                                 if (route == "explore") {
                                                     exploreViewModel.resetToHome()
                                                 }
@@ -659,7 +717,7 @@ class MainActivity : AppCompatActivity() {
                                                 }
                                             },
                                             hideLabels = false,
-                                            navVisibilityFraction = if (isFloatingNav) navVisibilityFractionState.value else 1f,
+                                            navVisibilityFractionProvider = { navVisibilityFractionState.value },
                                             hazeState = appHazeState,
                                             isBlurActive = isNavBarFrostedActive,
                                             frostedBg = navBarFrostedBg,
@@ -703,6 +761,58 @@ class MainActivity : AppCompatActivity() {
                                     )
                                 }
                             } else {
+                                val dockedOpticsModifier = when {
+                                    isNavBarLiquidActive -> {
+                                        Modifier.drawBackdrop(
+                                            backdrop = backdropNavGlass,
+                                            shape = { navBarShape },
+                                            backdropScale = lgSettings.backdropScale,
+                                            fpsLimit = lgSettings.fpsLimit,
+                                            effects = {
+                                                if (lgSettings.shaderStyle == LiquidGlassShaderStyle.IOS27_GLASS) {
+                                                    val scaledBlur = (with(density) { lgSettings.blurRadiusDp.dp.toPx() }) * contentScale
+                                                    if (scaledBlur > 0f) blur(scaledBlur)
+                                                    ios27Glass(
+                                                        glassColor = navBarFrostedBg.copy(alpha = 0.45f),
+                                                        look = lgSettings.toIos27Look(isSystemDark),
+                                                        isDark = isSystemDark
+                                                    )
+                                                } else {
+                                                    if (lgSettings.vibrancy) vibrancy()
+                                                    colorControls(
+                                                        brightness = lgSettings.brightness,
+                                                        contrast = lgSettings.contrast,
+                                                        saturation = lgSettings.saturation
+                                                    )
+                                                    val scaledBlur = (with(density) { lgSettings.blurRadiusDp.dp.toPx() }) * contentScale
+                                                    if (scaledBlur > 0f) blur(scaledBlur)
+                                                    lens(
+                                                        refractionHeight = (with(density) { lgSettings.refractionHeightDp.dp.toPx() }) * contentScale,
+                                                        refractionAmount = (with(density) { lgSettings.refractionAmountDp.dp.toPx() }) * contentScale,
+                                                        depthEffect = lgSettings.depthEffect,
+                                                        chromaticAberration = lgSettings.chromaticAberration,
+                                                        dispersion = if (lgSettings.chromaticAberration) lgSettings.dispersion else 0f
+                                                    )
+                                                }
+                                            },
+                                            onDrawSurface = if (lgSettings.shaderStyle == LiquidGlassShaderStyle.IOS27_GLASS) {
+                                                null
+                                            } else {
+                                                { drawRect(navBarFrostedBg.copy(alpha = 0.45f)) }
+                                            }
+                                        )
+                                    }
+                                    isDockedNavBlurActive -> {
+                                        Modifier.spatialHazeEffect(
+                                            state = appHazeState,
+                                            backgroundColor = navBarFrostedBg,
+                                            tint = navBarFrostedTint,
+                                            enabled = true
+                                        )
+                                    }
+                                    else -> Modifier
+                                }
+
                                 Surface(
                                     modifier = Modifier
                                         .graphicsLayer {
@@ -713,15 +823,11 @@ class MainActivity : AppCompatActivity() {
                                             this.alpha = if (translationY >= totalSlideDistPx - 1f) 0f else 1f
                                         }
                                         .clip(navBarShape)
-                                        .spatialHazeEffect(
-                                            state = appHazeState,
-                                            backgroundColor = navBarFrostedBg,
-                                            tint = navBarFrostedTint,
-                                            enabled = isDockedNavBlurActive
-                                        ),
-                                    color = if (isDockedNavBlurActive) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.surfaceContainer,
-                                    shadowElevation = if (isDockedNavBlurActive) 0.dp else navElevation,
-                                    tonalElevation = if (isDockedNavBlurActive) 0.dp else navElevation
+                                        .then(dockedOpticsModifier),
+                                    shape = navBarShape,
+                                    color = if (isDockedGlassActive) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.surfaceContainer,
+                                    shadowElevation = if (isDockedGlassActive) 0.dp else navElevation,
+                                    tonalElevation = 0.dp
                                 ) {
                                     Column(modifier = Modifier.fillMaxWidth()) {
                                         NavigationBar(
@@ -733,17 +839,13 @@ class MainActivity : AppCompatActivity() {
                                             tonalElevation = 0.dp
                                         ) {
 
-                                            val items = listOf(
-                                                Triple("explore", "Explore", R.drawable.ic_explore),
-                                                Triple("library", "Library", R.drawable.ic_library_music),
-                                                Triple("effects", "Effects", R.drawable.ic_equalizer),
-                                                Triple("settings", "Settings", R.drawable.ic_settings)
-                                            )
-                                            items.forEach { (route, label, iconResId) ->
+                                            val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+                                            MAIN_NAV_ITEMS.forEach { (route, label, iconResId) ->
                                                 val selected = currentDestination?.route == route
                                                 NavigationBarItem(
                                                     selected = selected,
                                                     onClick = {
+                                                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                                                         if (route == "explore") {
                                                             exploreViewModel.resetToHome()
                                                         }
@@ -758,7 +860,14 @@ class MainActivity : AppCompatActivity() {
                                                         }
                                                     },
                                                     icon = { Icon(painter = painterResource(id = iconResId), contentDescription = label, modifier = Modifier.size(navIconSize)) },
-                                                    label = if (hideNavLabels) null else { { Text(label) } }
+                                                    label = if (hideNavLabels) null else { { Text(label) } },
+                                                    colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
+                                                        indicatorColor = if (isDockedGlassActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.primaryContainer,
+                                                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
                                                 )
                                             }
                                         }
@@ -779,68 +888,27 @@ class MainActivity : AppCompatActivity() {
 
                         }
                     }
-                ) { paddingValues ->
-                        val navBackStackEntry by currentNavController.currentBackStackEntryAsState()
-                        val currentDestination = navBackStackEntry?.destination
-                        val showBottomBar = currentDestination?.route in listOf("explore", "library", "effects", "settings")
-
-                        val playerExpansionFractionState = remember { mutableStateOf(0f) }
-                        LaunchedEffect(playerViewModel) {
-                            playerViewModel.playerExpansionFraction.collect {
-                                playerExpansionFractionState.value = it
-                            }
-                        }
-
-                        // Base padding target not considering expansion
-                        val baseTargetPadding = if (showBottomBar && isBottomNavVisible) {
-                            paddingValues.calculateBottomPadding()
-                        } else {
-                            0.dp
-                        }
-
-                        val animatedBasePaddingState = animateDpAsState(
-                            targetValue = baseTargetPadding,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessLow
-                            ),
-                            label = "BottomNavPadding"
-                        )
-
-                        // Final padding does not scale down during expansion to prevent massive Layout invalidation
-                        // The player sheet covers the NavHost anyway, so keeping padding static is optimal
-                        val finalPadding = animatedBasePaddingState.value
-
-                        val isHazeSourceEnabled by remember(isBlurEnabled) {
+                ) { _ ->
+                        val needsAppHaze = isBlurEnabled && !allInOneLiquidGlass && (
+                            (navBarBlurOption == "blur" || navBarBlurOption == "frosted") ||
+                                (miniPlayerTheme == "blur" || miniPlayerTheme == "frosted")
+                            )
+                        val isHazeSourceEnabled by remember(needsAppHaze) {
                             derivedStateOf {
-                                isBlurEnabled && (playerExpansionFractionState.value < 0.99f)
+                                needsAppHaze && (playerExpansionFractionState.value < 0.99f)
                             }
                         }
 
                         Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .pointerInput(Unit) {
-                                    awaitPointerEventScope {
-                                        while (true) {
-                                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                                            val change = event.changes.firstOrNull()
-                                            if (change != null && change.pressed) {
-                                                val width = size.width
-                                                BackGestureTracker.lastEdge = if (change.position.x > width / 2f) {
-                                                    BackSwipeEdge.RIGHT
-                                                } else {
-                                                    BackSwipeEdge.LEFT
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                            modifier = Modifier.fillMaxSize()
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .throttledLayerBackdrop(backdropNavGlass)
+                                .throttledLayerBackdrop(
+                                        backdrop = backdropNavGlass,
+                                        frozen = { playerExpansionFractionState.value >= 0.05f }
+                                    )
                                     .spatialHazeSource(
                                         state = appHazeState,
                                         enabled = isHazeSourceEnabled
@@ -871,43 +939,51 @@ class MainActivity : AppCompatActivity() {
                                         startDestination = if (hasSeenOnboarding) "explore" else "onboarding",
                                         modifier = Modifier.fillMaxSize(),
                                         enterTransition = {
-                                            val from = initialState.destination.route
-                                            val to = targetState.destination.route
-                                            val dir = mainRootDirection(from, to)
-                                            if (dir != null) {
-                                                mainRootEnterTransition(from, to, aospSharedAxisEnter())
-                                            } else {
-                                                aospSharedAxisEnter()
+                                            defaultMotionEnter {
+                                                val from = initialState.destination.route
+                                                val to = targetState.destination.route
+                                                val dir = mainRootDirection(from, to)
+                                                if (dir != null) {
+                                                    mainRootEnterTransition(from, to, aospSharedAxisEnter())
+                                                } else {
+                                                    aospSharedAxisEnter()
+                                                }
                                             }
                                         },
                                         exitTransition = {
-                                            val from = initialState.destination.route
-                                            val to = targetState.destination.route
-                                            val dir = mainRootDirection(from, to)
-                                            if (dir != null) {
-                                                mainRootExitTransition(from, to, aospSharedAxisExit())
-                                            } else {
-                                                aospSharedAxisExit()
+                                            defaultMotionExit {
+                                                val from = initialState.destination.route
+                                                val to = targetState.destination.route
+                                                val dir = mainRootDirection(from, to)
+                                                if (dir != null) {
+                                                    mainRootExitTransition(from, to, aospSharedAxisExit())
+                                                } else {
+                                                    aospSharedAxisExit()
+                                                }
                                             }
                                         },
                                         popEnterTransition = {
-                                            val from = initialState.destination.route
-                                            val to = targetState.destination.route
-                                            val dir = mainRootDirection(from, to)
-                                            if (dir != null) {
-                                                mainRootEnterTransition(from, to, aospSharedAxisPopEnter())
-                                            } else {
-                                                aospSharedAxisPopEnter()
+                                            defaultMotionEnter {
+                                                val from = initialState.destination.route
+                                                val to = targetState.destination.route
+                                                val dir = mainRootDirection(from, to)
+                                                if (dir != null) {
+                                                    mainRootEnterTransition(from, to, aospSharedAxisPopEnter())
+                                                } else {
+                                                    aospSharedAxisPopEnter()
+                                                }
                                             }
                                         },
                                         popExitTransition = {
-                                            val from = initialState.destination.route
-                                            val to = targetState.destination.route
-                                            val dir = mainRootDirection(from, to)
-                                            if (dir != null) {
-                                                mainRootExitTransition(from, to, aospSharedAxisPopExit())
-                                            } else {
-                                                aospSharedAxisPopExit()
+                                            defaultMotionExit {
+                                                val from = initialState.destination.route
+                                                val to = targetState.destination.route
+                                                val dir = mainRootDirection(from, to)
+                                                if (dir != null) {
+                                                    mainRootExitTransition(from, to, aospSharedAxisPopExit())
+                                                } else {
+                                                    aospSharedAxisPopExit()
+                                                }
                                             }
                                         }
                                     ) {
@@ -999,21 +1075,8 @@ class MainActivity : AppCompatActivity() {
                                             onNavigateUp = { currentNavController.navigateUp() },
                                         )
                                     }
-                                    composableWithBlur("lastfm_signin") {
-                                        com.codetrio.spatialflow.ui.lastfm.LastFmSignInScreen(
-                                            lastFmViewModel = lastFmViewModel,
-                                            onSignInSuccess = { currentNavController.navigateUp() },
-                                            onNavigateUp = { currentNavController.navigateUp() },
-                                        )
-                                    }
-                                    composableWithBlur("deezer_signin") {
-                                        com.codetrio.spatialflow.ui.settings.deezer.DeezerSignInScreen(
-                                            onSignInSuccess = { currentNavController.navigateUp() },
-                                            onNavigateUp = { currentNavController.navigateUp() },
-                                        )
-                                    }
-                                    composableWithBlur("tidal_signin") {
-                                        com.codetrio.spatialflow.ui.settings.tidal.TidalSignInScreen(
+                                    composableWithBlur("discord_signin") {
+                                        com.codetrio.spatialflow.ui.settings.discord.DiscordSignInScreen(
                                             onSignInSuccess = { currentNavController.navigateUp() },
                                             onNavigateUp = { currentNavController.navigateUp() },
                                         )
@@ -1030,8 +1093,7 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
 
-                            val currentRoute = currentDestination?.route
-                            if (currentRoute != "onboarding" && currentRoute != "google_signin" && currentRoute != "spotify_signin" && currentRoute != "lastfm_signin") {
+                            if (currentRoute != "onboarding" && currentRoute != "google_signin" && currentRoute != "spotify_signin" && currentRoute != "lastfm_signin" && currentRoute != "muzo_signin") {
                                 PlayerBottomSheetCompose(
                                     activity = this@MainActivity,
                                     viewModel = playerViewModel
@@ -1045,6 +1107,13 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
+
+                    if (showSplashScreen) {
+                        SpatialSplashScreen(
+                            onFinish = { showSplashScreen = false }
+                        )
+                    }
+                }
             }
         }
     }
@@ -1157,7 +1226,7 @@ class MainActivity : AppCompatActivity() {
             if (cameFromOutside) {
                 exploreViewModel.cameFromLibrary = true
             }
-            exploreViewModel.loadAlbum(albumId!!)
+            exploreViewModel.loadAlbum(albumId)
         } else if (!albumTitle.isNullOrBlank() || !albumName.isNullOrBlank() || !artistName.isNullOrBlank()) {
             if (cameFromOutside) {
                 exploreViewModel.cameFromLibrary = true
@@ -1281,6 +1350,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         setupSystemBars()
         checkAwaitingSupporterStatus()
+        AudioPlaybackService.currentInstance?.syncVisualizerTap()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -1328,6 +1398,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        systemScaleObserver?.let { contentResolver.unregisterContentObserver(it) }
+        systemScaleObserver = null
         super.onDestroy()
         if (isServiceBound) {
             try {
@@ -1374,13 +1446,7 @@ class MainActivity : AppCompatActivity() {
             .putBoolean("awaiting_supporter_reward", false)
             .apply()
         if (!alreadySupporter) {
-            runOnUiThread {
-                android.widget.Toast.makeText(
-                    this@MainActivity,
-                    "Thank you for supporting SpatialFlow! Supporter badge unlocked.",
-                    android.widget.Toast.LENGTH_LONG
-                ).show()
-            }
+            com.codetrio.spatialflow.ui.SnackbarController.showMessage("Thank you for supporting SpatialFlow! Supporter badge unlocked.")
         }
     }
 
@@ -1488,16 +1554,41 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     if (scheme == "spatialflow") {
-                        if (uri.host == "lastfm-auth") {
+                        if (host == "muzo-connect") {
+                            val authError = uri.getQueryParameter("error")
+                            if (!authError.isNullOrBlank()) {
+                                com.codetrio.spatialflow.data.muzo.MuzoAccountManager.clearPendingConnect(applicationContext)
+                                com.codetrio.spatialflow.ui.SnackbarController.showMessage("Muzo Data sign-in cancelled")
+                                return true
+                            }
+                            val code = uri.getQueryParameter("code").orEmpty()
+                            val state = uri.getQueryParameter("state").orEmpty()
+                            if (code.isNotBlank() && state.isNotBlank()) {
+                                lifecycleScope.launch {
+                                    com.codetrio.spatialflow.data.muzo.MuzoAccountManager
+                                        .completeConnectFlow(applicationContext, code, state)
+                                        .onSuccess { label ->
+                                            com.codetrio.spatialflow.ui.SnackbarController.showMessage("Connected to Muzo Data ($label)")
+                                        }
+                                        .onFailure { err ->
+                                            val msg = if (err is SecurityException) {
+                                                "Muzo Data authorization expired. Please try again."
+                                            } else {
+                                                err.message ?: "Muzo Data connection failed"
+                                            }
+                                            com.codetrio.spatialflow.ui.SnackbarController.showMessage(msg)
+                                        }
+                                }
+                                return true
+                            }
+                        } else if (uri.host == "lastfm-auth") {
                             val token = uri.getQueryParameter("token")
                             if (!token.isNullOrBlank()) {
                                 lastFmViewModel.loginWithToken(token) { success, error ->
-                                    runOnUiThread {
-                                        if (success) {
-                                            android.widget.Toast.makeText(this@MainActivity, "Connected to Last.fm successfully!", android.widget.Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            android.widget.Toast.makeText(this@MainActivity, "Last.fm authorization failed: $error", android.widget.Toast.LENGTH_LONG).show()
-                                        }
+                                    if (success) {
+                                        com.codetrio.spatialflow.ui.SnackbarController.showMessage("Connected to Last.fm successfully!")
+                                    } else {
+                                        com.codetrio.spatialflow.ui.SnackbarController.showMessage("Last.fm authorization failed: $error")
                                     }
                                 }
                                 return true
@@ -1556,12 +1647,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            if (navController != null && intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) {
-                try {
-                    navController?.navigate("library")
-                } catch (e: Exception) {
-                    Log.e(TAG, "Navigation request failed in handleIntent", e)
-                }
+            if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) {
+                playerViewModel.expandPlayer()
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error handling intent safely", e)
@@ -1735,6 +1822,8 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Permission denied querying metadata for external uri", e)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to query metadata for external uri", e)
             }
@@ -1813,6 +1902,13 @@ class MainActivity : AppCompatActivity() {
         private const val SPLASH_DURATION = 800L
         private const val KEY_PREVIOUS_DESTINATION = "key_previous_destination"
         const val EXTRA_OPEN_PLAYER = "open_player"
+        private val MAIN_NAV_ROUTES = setOf("explore", "library", "effects", "settings", "appearance")
+        private val MAIN_NAV_ITEMS = listOf(
+            Triple("explore", "Explore", R.drawable.ic_explore),
+            Triple("library", "Library", R.drawable.ic_library_music),
+            Triple("effects", "Effects", R.drawable.ic_equalizer),
+            Triple("settings", "Settings", R.drawable.ic_settings)
+        )
     }
 }
 
@@ -1822,6 +1918,7 @@ fun NavGraphBuilder.composableWithBlur(
     exitTransition: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition?)? = null,
     popEnterTransition: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition?)? = null,
     popExitTransition: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition?)? = null,
+    enableBlur: Boolean = true,
     content: @Composable AnimatedContentScope.(NavBackStackEntry) -> Unit
 ) {
     composable(
@@ -1834,7 +1931,8 @@ fun NavGraphBuilder.composableWithBlur(
         val navController = LocalNavController.current
         ScreenWrapper(
             navController = navController,
-            animatedVisibilityScope = this
+            animatedVisibilityScope = this,
+            enableBlur = enableBlur
         ) {
             content(backStackEntry)
         }

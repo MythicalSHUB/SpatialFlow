@@ -11,6 +11,8 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioMixerAttributes
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.annotation.RequiresApi
 import kotlinx.coroutines.CoroutineDispatcher
@@ -41,9 +43,10 @@ object UsbDacManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val executor = Executors.newSingleThreadExecutor()
 
-    private var appContext: Context? = null
+    internal var appContext: Context? = null
     private var audioManager: AudioManager? = null
     private var usbManager: UsbManager? = null
+    private var bluetoothTracker: com.codetrio.spatialflow.service.dac.bluetooth.BluetoothAudioTracker? = null
 
     private val _liveDacStats = MutableStateFlow(HardwareDacStats())
     val liveDacStats: StateFlow<HardwareDacStats> = _liveDacStats.asStateFlow()
@@ -76,8 +79,11 @@ object UsbDacManager {
 
     private var clockDriftJob: Job? = null
 
+    @Volatile
     var activeDacDevice: AudioDeviceInfo? = null
         private set
+
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     var mixerAttributesProvider: MixerAttributesProvider? = null
 
@@ -100,6 +106,20 @@ object UsbDacManager {
         updateCombinedLiveState()
     }
 
+    fun clearSourceStats() {
+        _liveSourceStats.value = SourceAudioStats()
+        val runtime = _runtimeState.value
+        _runtimeState.value = runtime.copy(
+            trackTitle = null,
+            trackArtist = null,
+            codec = null,
+            formatTag = null,
+            bitrateBps = 0,
+            isPlaying = false
+        )
+        updateCombinedLiveState()
+    }
+
     fun setPlaybackActive(isPlaying: Boolean) {
         _liveSourceStats.value = _liveSourceStats.value.copy(isPlaying = isPlaying)
         _runtimeState.value = _runtimeState.value.copy(isPlaying = isPlaying)
@@ -115,14 +135,11 @@ object UsbDacManager {
         val hw = _liveDacStats.value
         val src = _liveSourceStats.value
         val pipe = _livePipelineStats.value
-        val mode = appContext?.let { com.codetrio.spatialflow.util.QualityModeSelector.getPlaybackMode(it) }
-            ?: com.codetrio.spatialflow.util.PlaybackMode.DSP
         val isUsbDac = hw.isUsbDac
         _liveState.value = AudioPipelineLiveState(
             source = src,
             pipeline = pipe,
             hardware = hw,
-            playbackMode = if (isUsbDac) mode else com.codetrio.spatialflow.util.PlaybackMode.DSP,
             isDirectDacActive = isUsbDac,
             isBitPerfectActive = isUsbDac && hw.isBitPerfectVerified
         )
@@ -136,9 +153,14 @@ object UsbDacManager {
         delayMs: Long = 300L,
         onInspect: () -> Unit = {
             inspectConnectedDevices()
-            try {
-                com.codetrio.spatialflow.service.AudioPlaybackService.currentInstance?.checkAndApplyDacRouting()
-            } catch (_: Exception) {}
+            val service = com.codetrio.spatialflow.service.AudioPlaybackService.currentInstance
+            if (service != null) {
+                mainHandler.post {
+                    try {
+                        service.checkAndApplyDacRouting()
+                    } catch (_: Exception) {}
+                }
+            }
         }
     ) {
         deviceCallbackJob?.cancel()
@@ -163,6 +185,17 @@ object UsbDacManager {
         appContext = context.applicationContext
         audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager
+
+        val btTracker = com.codetrio.spatialflow.service.dac.bluetooth.BluetoothAudioTracker(context)
+        bluetoothTracker = btTracker
+        btTracker.start()
+        scope.launch {
+            btTracker.telemetry.collect {
+                if (activeDacDevice == null) {
+                    onAudioDeviceChangedDebounced()
+                }
+            }
+        }
 
         audioManager?.registerAudioDeviceCallback(audioDeviceCallback, null)
 
@@ -197,31 +230,41 @@ object UsbDacManager {
             lastAppliedAttributes = null
             lastAppliedDeviceId = null
         }
-        activeDacDevice = usbDevice
-        val isConnected = usbDevice != null
-        _isDacConnected.value = isConnected
+        if (usbDevice != null) {
+            activeDacDevice = usbDevice
+            _isDacConnected.value = true
+        } else {
+            _isDacConnected.value = false
+            activeDacDevice = null
+        }
+
+        val usbProbe = appContext?.let { com.codetrio.spatialflow.service.dac.usb.UsbDirectProbe.probe(it) }
 
         if (usbDevice != null) {
             val matchedUsb = findMatchingUsbHardware(usbDevice)
-            val productName = (matchedUsb?.productName ?: usbDevice.productName?.toString()?.trim()).takeIf { !it.isNullOrBlank() }
+            val productName = (matchedUsb?.productName ?: usbProbe?.productName?.takeIf { it != "No USB Audio Device" } ?: usbDevice.productName?.toString()?.trim()).takeIf { !it.isNullOrBlank() }
                 ?: if (usbDevice.type == AudioDeviceInfo.TYPE_USB_DEVICE) "External USB DAC" else "USB-C Audio Adapter"
 
             val manufacturer = matchedUsb?.manufacturerName
-            val vid = matchedUsb?.vendorId?.let { "0x" + it.toString(16).padStart(4, '0').uppercase() }
-            val pid = matchedUsb?.productId?.let { "0x" + it.toString(16).padStart(4, '0').uppercase() }
+            val vid = (matchedUsb?.vendorId ?: usbProbe?.vendorId)?.let { "0x" + it.toString(16).padStart(4, '0').uppercase() }
+            val pid = (matchedUsb?.productId ?: usbProbe?.productId)?.let { "0x" + it.toString(16).padStart(4, '0').uppercase() }
 
-            // Extract genuine supported sample rates from AudioDeviceInfo
+            // Extract genuine supported sample rates from AudioDeviceInfo & USB Audio Class capabilities
             val rawRates = usbDevice.sampleRates.toList().filter { it > 0 }.sorted()
-            val sampleRates = if (rawRates.isNotEmpty() && !(rawRates.size == 1 && rawRates[0] == 48000)) {
-                rawRates
+            val activeRate = if (NativeOboeEngine.isStreamOpen) {
+                NativeOboeEngine.actualSampleRate.takeIf { it > 0 } ?: 0
+            } else 0
+            val maxCalculatedSr = usbProbe?.maxCalculatedSampleRate ?: 48000
+            val sampleRates = if (rawRates.isNotEmpty() && !rawRates.all { it <= 48000 }) {
+                if (activeRate > 0 && !rawRates.contains(activeRate)) (rawRates + activeRate).sorted() else rawRates
             } else {
-                // When rawRates is empty or solely [48000] (Android framework default policy profile),
-                // query standard high-res rates supported by USB Audio Class devices
-                listOf(44100, 48000, 88200, 96000, 176400, 192000)
+                val standardHiRes = listOf(44100, 48000, 88200, 96000, 176400, 192000).filter { it <= maxOf(192000, maxCalculatedSr) }
+                (rawRates + standardHiRes + (if (activeRate > 0) listOf(activeRate) else emptyList())).distinct().sorted()
             }
 
-            // Extract genuine supported bit depths
-            val encodings = usbDevice.encodings.toList().mapNotNull { enc ->
+            // Extract genuine supported bit depths blending descriptor probe
+            val probeDepths = usbProbe?.supportedBitDepths?.map { "$it-bit PCM" } ?: emptyList()
+            val encodings = (usbDevice.encodings.toList().mapNotNull { enc ->
                 when (enc) {
                     AudioFormat.ENCODING_PCM_16BIT -> "16-bit PCM"
                     AudioFormat.ENCODING_PCM_24BIT_PACKED -> "24-bit Packed PCM"
@@ -229,7 +272,7 @@ object UsbDacManager {
                     AudioFormat.ENCODING_PCM_FLOAT -> "32-bit Float PCM"
                     else -> null
                 }
-            }.distinct()
+            } + probeDepths).distinct()
 
             var isBitPerfect = false
             var mixerSummary = "Standard Direct Route (AudioFlinger Mixer)"
@@ -251,13 +294,10 @@ object UsbDacManager {
             } else {
                 sampleRates.firstOrNull { it == 48000 } ?: sampleRates.firstOrNull() ?: 48000
             }
-            val mode = appContext?.let { com.codetrio.spatialflow.util.QualityModeSelector.getPlaybackMode(it) }
-                ?: com.codetrio.spatialflow.util.PlaybackMode.DSP
+
+            val directSupport = DirectAudioProbe.probeDirectSupport(am, hardwareRate, 2, usbDevice)
 
             val (verificationStatus, verificationDetails) = when {
-                mode == com.codetrio.spatialflow.util.PlaybackMode.DSP -> {
-                    Pair(BitPerfectVerificationStatus.DSP_ACTIVE, "32-bit Float Studio DSP active (EQ / Spatial / Limiter)")
-                }
                 currentConfiguredRate > 0 && !sampleRates.contains(currentConfiguredRate) -> {
                     Pair(BitPerfectVerificationStatus.UNSUPPORTED_SAMPLE_RATE, "DAC does not support source rate of ${currentConfiguredRate}Hz without resampling")
                 }
@@ -265,10 +305,10 @@ object UsbDacManager {
                     Pair(BitPerfectVerificationStatus.VERIFIED, "Direct Bit-Perfect HAL Verified: Byte-exact ${hardwareRate}Hz to DAC")
                 }
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
-                    Pair(BitPerfectVerificationStatus.FALLBACK_SYSTEM_MIXER, "Mixer Fallback: Operating in shared AudioFlinger mixer mode")
+                    Pair(BitPerfectVerificationStatus.FALLBACK_SYSTEM_MIXER, "Mixer Fallback: Operating in shared AudioFlinger mixer mode (${directSupport.description})")
                 }
                 else -> {
-                    Pair(BitPerfectVerificationStatus.FALLBACK_SYSTEM_MIXER, "Android ${Build.VERSION.RELEASE} (AudioTrack direct route without API 34 Bit-Perfect HAL)")
+                    Pair(BitPerfectVerificationStatus.FALLBACK_SYSTEM_MIXER, "Android ${Build.VERSION.RELEASE} (AudioTrack direct route: ${directSupport.description})")
                 }
             }
 
@@ -278,6 +318,10 @@ object UsbDacManager {
                 vendorIdHex = vid,
                 productIdHex = pid,
                 isUsbDac = true,
+                isBluetooth = false,
+                uacVersion = usbProbe?.uacVersion,
+                isDirectUsbCapable = usbProbe?.isViable == true,
+                directSupportDescription = directSupport.description,
                 supportedSampleRates = sampleRates,
                 supportedEncodings = encodings.ifEmpty { listOf("16-bit PCM", "24-bit PCM", "32-bit Float PCM") },
                 isBitPerfectVerified = verificationStatus == BitPerfectVerificationStatus.VERIFIED,
@@ -304,38 +348,106 @@ object UsbDacManager {
             }
         } else {
             lastAnnouncedDeviceId = null
-            val mode = appContext?.let { com.codetrio.spatialflow.util.QualityModeSelector.getPlaybackMode(it) }
-                ?: com.codetrio.spatialflow.util.PlaybackMode.DSP
-            val speakerStatus = if (mode == com.codetrio.spatialflow.util.PlaybackMode.DSP) {
-                BitPerfectVerificationStatus.DSP_ACTIVE
-            } else {
-                BitPerfectVerificationStatus.UNAVAILABLE_NO_DAC
+            val btDevice = devices.firstOrNull { dev ->
+                dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
             }
-            val speakerDetails = if (mode == com.codetrio.spatialflow.util.PlaybackMode.DSP) {
-                "Internal Speaker • 32-bit DSP Active"
-            } else {
-                "Bit-Perfect Unavailable: No external USB DAC connected"
+            val wiredDevice = devices.firstOrNull { dev ->
+                dev.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || dev.type == AudioDeviceInfo.TYPE_WIRED_HEADSET
             }
 
-            // Built-in speaker or standard output
-            _liveDacStats.value = HardwareDacStats(
-                deviceName = "Internal Speaker / Standard Audio",
-                manufacturer = Build.MANUFACTURER,
-                vendorIdHex = null,
-                productIdHex = null,
-                isUsbDac = false,
-                supportedSampleRates = listOf(44100, 48000),
-                supportedEncodings = listOf("16-bit PCM"),
-                isBitPerfectVerified = false,
-                verificationStatus = speakerStatus,
-                verificationDetails = speakerDetails,
-                activeHardwareSampleRateHz = 48000,
-                activeHardwareEncoding = "16-bit Integer PCM",
-                mixerModeSummary = "Android System Mixer (AudioFlinger 48kHz)"
-            )
+            if (btDevice != null) {
+                val btTelemetry = bluetoothTracker?.telemetry?.value ?: com.codetrio.spatialflow.service.dac.bluetooth.BluetoothTelemetry()
+                val btName = (btDevice.productName?.toString()?.trim() ?: btTelemetry.deviceName).takeIf { !it.isNullOrBlank() } ?: "Bluetooth Headphones"
+                val btRate = btTelemetry.sampleRateHz ?: 48000
+                val btBitDepth = btTelemetry.bitDepth ?: 16
+                val codecLabel = if (btTelemetry.hasNamedCodec) btTelemetry.codecName else "System Managed"
+                val mixerSummary = "Bluetooth A2DP • $codecLabel"
+                val verificationDetails = if (btTelemetry.hasNamedCodec) {
+                    btTelemetry.formattedSummary()
+                } else {
+                    "Bluetooth A2DP transport (${btName})"
+                }
+
+                _liveDacStats.value = HardwareDacStats(
+                    deviceName = btName,
+                    manufacturer = null,
+                    vendorIdHex = null,
+                    productIdHex = null,
+                    isUsbDac = false,
+                    isBluetooth = true,
+                    bluetoothCodec = codecLabel,
+                    bluetoothMode = btTelemetry.mode,
+                    supportedSampleRates = if (btTelemetry.sampleRateHz != null) listOf(btTelemetry.sampleRateHz) else listOf(44100, 48000),
+                    supportedEncodings = listOf("$btBitDepth-bit PCM"),
+                    isBitPerfectVerified = false,
+                    verificationStatus = BitPerfectVerificationStatus.FALLBACK_SYSTEM_MIXER,
+                    verificationDetails = verificationDetails,
+                    activeHardwareSampleRateHz = btRate,
+                    activeHardwareEncoding = "$btBitDepth-bit PCM",
+                    mixerModeSummary = mixerSummary
+                )
+            } else if (wiredDevice != null) {
+                val wiredName = (wiredDevice.productName?.toString()?.trim()).takeIf { !it.isNullOrBlank() } ?: "Wired Headphones"
+                val directSupport = DirectAudioProbe.probeDirectSupport(am, 48000, 2, wiredDevice)
+                _liveDacStats.value = HardwareDacStats(
+                    deviceName = wiredName,
+                    manufacturer = Build.MANUFACTURER,
+                    vendorIdHex = null,
+                    productIdHex = null,
+                    isUsbDac = false,
+                    isBluetooth = false,
+                    directSupportDescription = directSupport.description,
+                    supportedSampleRates = listOf(44100, 48000),
+                    supportedEncodings = listOf("16-bit PCM"),
+                    isBitPerfectVerified = false,
+                    verificationStatus = BitPerfectVerificationStatus.FALLBACK_SYSTEM_MIXER,
+                    verificationDetails = "3.5mm Headphone Jack (${directSupport.description})",
+                    activeHardwareSampleRateHz = 48000,
+                    activeHardwareEncoding = "16-bit Integer PCM",
+                    mixerModeSummary = "Analog Output (System Audio)"
+                )
+            } else {
+                val speakerStatus = BitPerfectVerificationStatus.UNAVAILABLE_NO_DAC
+                val speakerDetails = "Bit-Perfect Unavailable: No external USB DAC connected"
+
+                // Built-in speaker or standard output
+                _liveDacStats.value = HardwareDacStats(
+                    deviceName = "Internal Speaker / Standard Audio",
+                    manufacturer = Build.MANUFACTURER,
+                    vendorIdHex = null,
+                    productIdHex = null,
+                    isUsbDac = false,
+                    isBluetooth = false,
+                    supportedSampleRates = listOf(44100, 48000),
+                    supportedEncodings = listOf("16-bit PCM"),
+                    isBitPerfectVerified = false,
+                    verificationStatus = speakerStatus,
+                    verificationDetails = speakerDetails,
+                    activeHardwareSampleRateHz = 48000,
+                    activeHardwareEncoding = "16-bit Integer PCM",
+                    mixerModeSummary = "Android System Mixer (AudioFlinger 48kHz)"
+                )
+            }
         }
         updateCombinedLiveState()
         startClockDriftMonitoring()
+    }
+
+    /**
+     * Returns true strictly when no USB DAC is connected, Bluetooth is the active output route,
+     * and the negotiated codec/stream is verified Hi-Res or Lossless (>16-bit, >48 kHz, or
+     * LDAC/SSC/LHDC/aptX HD/Lossless/Adaptive). Standard SBC/AAC/aptX returns false.
+     */
+    fun isHighResBluetoothActive(): Boolean {
+        if (_isDacConnected.value || !_liveDacStats.value.isBluetooth) return false
+        val am = audioManager
+        if (am != null) {
+            @Suppress("DEPRECATION")
+            if (am.mode != AudioManager.MODE_NORMAL || am.isBluetoothScoOn) return false
+        }
+        return bluetoothTracker?.telemetry?.value?.isHiResOrLossless == true
     }
 
     private fun findMatchingUsbHardware(deviceInfo: AudioDeviceInfo): UsbDevice? {
@@ -530,22 +642,18 @@ object UsbDacManager {
             } catch (_: Exception) {}
         }
 
+        val isOboeStreamOpen = NativeOboeEngine.isStreamOpen
         val bitPerfectResult: BitPerfectResult = when {
             !isUsbDac -> BitPerfectResult.Unavailable
             !isBitPerfectMode -> BitPerfectResult.Fallback("DSP active (AudioFlinger Mixer)")
-            NativeOboeEngine.isStreamOpen && NativeOboeEngine.isExclusive -> {
+            isUsbDac && isOboeStreamOpen -> {
                 val rate = NativeOboeEngine.actualSampleRate.takeIf { it > 0 } ?: sampleRateHz
                 val depth = NativeOboeEngine.bitDepth.takeIf { it > 0 } ?: bitDepth
-                BitPerfectResult.Verified(rate, depth)
-            }
-            NativeOboeEngine.isStreamOpen && !NativeOboeEngine.isExclusive -> {
-                val rate = NativeOboeEngine.actualSampleRate.takeIf { it > 0 } ?: sampleRateHz
-                val reason = if (rate == sampleRateHz) {
-                    "Oboe AAudio Shared (${rate} Hz Bit-Matched: ${NativeOboeEngine.lastError})"
+                if (NativeOboeEngine.isExclusive || rate == sampleRateHz) {
+                    BitPerfectResult.Verified(rate, depth)
                 } else {
-                    "Oboe AAudio Shared (AudioFlinger Resampling to ${rate} Hz: ${NativeOboeEngine.lastError})"
+                    BitPerfectResult.Fallback("Oboe AAudio Resampling (${sampleRateHz} Hz → ${rate} Hz)")
                 }
-                BitPerfectResult.Fallback(reason)
             }
             !dacSupportsRate -> BitPerfectResult.Fallback("DAC hardware does not support ${sampleRateHz / 1000.0} kHz (Resampling to ${outputRate / 1000.0} kHz)")
             !isNativeRateEnabled -> BitPerfectResult.Fallback("Native sample rate disabled")
@@ -592,11 +700,39 @@ object UsbDacManager {
         }
 
         val outputDepth = if (isUsbDac) {
-            if (NativeOboeEngine.isStreamOpen && NativeOboeEngine.bitDepth > 0) NativeOboeEngine.bitDepth else bitDepth
+            if (isOboeStreamOpen && NativeOboeEngine.bitDepth > 0) NativeOboeEngine.bitDepth else bitDepth
         } else 16
 
         val prevSrc = _liveSourceStats.value
-        val isOboeVerified = isUsbDac && NativeOboeEngine.isStreamOpen && NativeOboeEngine.isExclusive
+        val trueSourceDepth = if (prevSrc.bitDepth > 0 && encoding == androidx.media3.common.C.ENCODING_PCM_FLOAT) {
+            prevSrc.bitDepth
+        } else {
+            bitDepth
+        }
+        val isOboeBitMatched = isUsbDac && isOboeStreamOpen && (
+            NativeOboeEngine.isExclusive ||
+            NativeOboeEngine.actualSampleRate == sampleRateHz
+        )
+        val isOboeVerified = isOboeBitMatched
+        val isOboeDirect = isOboeBitMatched && !NativeOboeEngine.isExclusive
+        val isOboeExclusive = isUsbDac && isOboeStreamOpen && NativeOboeEngine.isExclusive
+        val isBluetooth = !isUsbDac && hw.isBluetooth
+        val effectiveOutputRate = if (isUsbDac) outputRate else if (isBluetooth) hw.activeHardwareSampleRateHz else 48000
+        val effectiveOutputDepth = if (isUsbDac) {
+            outputDepth
+        } else if (isBluetooth) {
+            if (hw.activeHardwareEncoding.contains("24")) 24 else if (hw.activeHardwareEncoding.contains("32")) 32 else 16
+        } else {
+            16
+        }
+        val effectiveOutputEncoding = if (isUsbDac) {
+            if (verified || nativeRateMatched || isOboeVerified) encodingName else "16-bit PCM (Mixer)"
+        } else if (isBluetooth) {
+            hw.activeHardwareEncoding
+        } else {
+            "16-bit Integer PCM"
+        }
+
         val newRuntimeState = BitPerfectRuntimeState(
             trackTitle = prevSrc.title,
             trackArtist = prevSrc.artist,
@@ -605,36 +741,44 @@ object UsbDacManager {
             bitrateBps = prevSrc.bitrateBps,
             isPlaying = prevSrc.isPlaying,
             sourceEncoding = encodingName,
-            sourceBitDepth = bitDepth,
+            sourceBitDepth = trueSourceDepth,
             sourceSampleRate = sampleRateHz,
-            outputEncoding = if (isUsbDac) (if (verified || nativeRateMatched || isOboeVerified) encodingName else "16-bit PCM (Mixer)") else "16-bit Integer PCM",
-            outputBitDepth = outputDepth,
-            outputSampleRate = outputRate,
+            outputEncoding = effectiveOutputEncoding,
+            outputBitDepth = effectiveOutputDepth,
+            outputSampleRate = effectiveOutputRate,
             channels = channelCount,
+            isBluetooth = isBluetooth,
+            bluetoothCodec = hw.bluetoothCodec,
+            bluetoothMode = hw.bluetoothMode,
             directPlaybackSupported = directSupported,
-            nativeRateMatched = nativeRateMatched || isOboeVerified,
-            resamplerActive = isResamplerActive && !isOboeVerified,
-            dspActive = !isBitPerfectMode || !isUsbDac,
+            nativeRateMatched = (nativeRateMatched || isOboeVerified) && !isBluetooth,
+            resamplerActive = isResamplerActive && !isOboeVerified && !isBluetooth,
+            dspActive = false,
             softwareVolumeActive = false,
             usbExclusiveActive = isUsbDac && (verified || isOboeVerified),
-            mixerBitPerfectActive = verified || isOboeVerified,
-            verifiedBitPerfect = verified || isOboeVerified,
-            oboeExclusiveActive = isOboeVerified,
-            failureReason = failureReason,
+            mixerBitPerfectActive = isUsbDac && (verified || isOboeVerified),
+            verifiedBitPerfect = isUsbDac && (verified || isOboeVerified),
+            oboeExclusiveActive = isOboeExclusive,
+            oboeDirectActive = isOboeDirect,
+            failureReason = if (isBluetooth) "Bluetooth wireless transport" else failureReason,
             bitPerfectResult = bitPerfectResult
         )
         _runtimeState.value = newRuntimeState
 
-        if (isUsbDac && NativeOboeEngine.isStreamOpen) {
-            val oboeSummary = if (NativeOboeEngine.isExclusive) {
-                "Oboe AAudio Exclusive MMAP (Bit-Exact)"
-            } else {
-                "Oboe AAudio Shared (${NativeOboeEngine.sharingMode})"
+        if (isUsbDac && (NativeOboeEngine.isStreamOpen || isOboeVerified)) {
+            val oboeSummary = when {
+                isOboeExclusive -> "Oboe AAudio Exclusive MMAP (Bit-Exact)"
+                isOboeDirect -> "Oboe AAudio Direct Bit-Matched (${outputRate}Hz)"
+                else -> "Oboe AAudio Shared (${NativeOboeEngine.sharingMode})"
             }
             _liveDacStats.value = hw.copy(
-                isBitPerfectVerified = NativeOboeEngine.isExclusive,
-                verificationStatus = if (NativeOboeEngine.isExclusive) BitPerfectVerificationStatus.VERIFIED else BitPerfectVerificationStatus.FALLBACK_SYSTEM_MIXER,
-                verificationDetails = if (NativeOboeEngine.isExclusive) "Oboe AAudio MMAP Exclusive Route (Bit-Exact ${outputRate}Hz)" else "Oboe AAudio Shared (${NativeOboeEngine.sharingMode}: ${NativeOboeEngine.lastError})",
+                isBitPerfectVerified = isOboeVerified,
+                verificationStatus = if (isOboeVerified) BitPerfectVerificationStatus.VERIFIED else BitPerfectVerificationStatus.FALLBACK_SYSTEM_MIXER,
+                verificationDetails = when {
+                    isOboeExclusive -> "Oboe AAudio MMAP Exclusive Route (Bit-Exact ${outputRate}Hz)"
+                    isOboeDirect -> "Oboe AAudio Direct Bit-Matched (${outputRate}Hz)"
+                    else -> "Oboe AAudio Shared (${NativeOboeEngine.sharingMode}: ${NativeOboeEngine.lastError})"
+                },
                 activeHardwareSampleRateHz = outputRate,
                 activeHardwareEncoding = "$outputDepth-bit Direct PCM",
                 mixerModeSummary = oboeSummary
@@ -643,12 +787,12 @@ object UsbDacManager {
 
         _liveSourceStats.value = prevSrc.copy(
             sampleRateHz = sampleRateHz,
-            bitDepth = bitDepth,
+            bitDepth = trueSourceDepth,
             channelCount = channelCount
         )
         _livePipelineStats.value = PipelineAudioStats(
             pcmEncoding = encodingName,
-            sampleRateHz = outputRate,
+            sampleRateHz = effectiveOutputRate,
             channelCount = channelCount,
             isDspBypassed = isBitPerfectMode && isUsbDac,
             activeProcessors = if (isBitPerfectMode && isUsbDac) emptyList() else listOf("Studio DSP")
@@ -659,20 +803,34 @@ object UsbDacManager {
     }
 
     /**
-     * Called when native Oboe establishes an exclusive AAudio MMAP bit-perfect stream to the DAC.
+     * Called when native Oboe establishes an active stream to the DAC.
+     * Truthfully records whether stream is Exclusive MMAP or Shared AAudio.
      */
-    fun onOboeExclusiveActive(sampleRateHz: Int, bitDepth: Int) {
+    fun onOboeStreamActive(sampleRateHz: Int, bitDepth: Int, isExclusive: Boolean) {
         val hw = _liveDacStats.value
         val src = _liveSourceStats.value
         val runtime = _runtimeState.value
 
+        val isBitMatched = (sampleRateHz == src.sampleRateHz || src.sampleRateHz <= 0)
+        val isVerifiedDirect = isExclusive || isBitMatched
+
+        val modeSummary = when {
+            isExclusive -> "Oboe AAudio Exclusive MMAP (Bypassing AudioFlinger)"
+            isBitMatched -> "Oboe AAudio Direct Bit-Matched (${sampleRateHz}Hz)"
+            else -> "Oboe AAudio Shared (${NativeOboeEngine.sharingMode})"
+        }
+
         _liveDacStats.value = hw.copy(
-            isBitPerfectVerified = true,
-            verificationStatus = BitPerfectVerificationStatus.VERIFIED,
-            verificationDetails = "Oboe AAudio MMAP Exclusive Route (Bit-Perfect)",
+            isBitPerfectVerified = isVerifiedDirect,
+            verificationStatus = if (isVerifiedDirect) BitPerfectVerificationStatus.VERIFIED else BitPerfectVerificationStatus.FALLBACK_SYSTEM_MIXER,
+            verificationDetails = when {
+                isExclusive -> "Oboe AAudio MMAP Exclusive Route (Bit-Perfect)"
+                isBitMatched -> "Oboe AAudio Direct Bit-Matched (${sampleRateHz}Hz)"
+                else -> "Oboe AAudio Shared (${NativeOboeEngine.sharingMode})"
+            },
             activeHardwareSampleRateHz = sampleRateHz,
             activeHardwareEncoding = "$bitDepth-bit Direct PCM",
-            mixerModeSummary = "Oboe AAudio Exclusive MMAP (Bypassing AudioFlinger)"
+            mixerModeSummary = modeSummary
         )
 
         _runtimeState.value = runtime.copy(
@@ -680,19 +838,52 @@ object UsbDacManager {
             sourceSampleRate = src.sampleRateHz.takeIf { it > 0 } ?: sampleRateHz,
             outputBitDepth = bitDepth,
             outputSampleRate = sampleRateHz,
-            nativeRateMatched = true,
-            resamplerActive = false,
+            nativeRateMatched = isBitMatched,
+            resamplerActive = !isBitMatched,
             dspActive = false,
-            usbExclusiveActive = true,
-            mixerBitPerfectActive = true,
-            verifiedBitPerfect = true,
-            oboeExclusiveActive = true,
-            bitPerfectResult = BitPerfectResult.Verified(sampleRateHz, bitDepth),
-            failureReason = null
+            usbExclusiveActive = isVerifiedDirect,
+            mixerBitPerfectActive = isVerifiedDirect,
+            verifiedBitPerfect = isVerifiedDirect,
+            oboeExclusiveActive = isExclusive,
+            oboeDirectActive = !isExclusive && isBitMatched,
+            bitPerfectResult = if (isVerifiedDirect) BitPerfectResult.Verified(sampleRateHz, bitDepth) else BitPerfectResult.Fallback("Oboe AAudio Shared Mode"),
+            failureReason = if (isVerifiedDirect) null else "Oboe AAudio Shared Mode"
         )
 
         updateCombinedLiveState()
-        Log.i(TAG, "Oboe Exclusive Bit-Perfect stream active: ${sampleRateHz}Hz, ${bitDepth}-bit")
+        Log.i(TAG, "Oboe Stream active: ${sampleRateHz}Hz, ${bitDepth}-bit (isExclusive=$isExclusive, isBitMatched=$isBitMatched)")
+    }
+
+    /**
+     * Clears active Oboe telemetry flags and re-evaluates fallback mixer configuration
+     * when Oboe closes, fails bit-exact negotiation, or falls back to DefaultAudioSink.
+     */
+    fun onOboeStreamInactive() {
+        val runtime = _runtimeState.value
+        if (runtime.oboeExclusiveActive || runtime.oboeDirectActive) {
+            _runtimeState.value = runtime.copy(
+                oboeExclusiveActive = false,
+                oboeDirectActive = false
+            )
+        }
+        if (lastKnownSampleRate > 0 && activeDacDevice != null) {
+            onDecoderFormatChanged(
+                sampleRateHz = lastKnownSampleRate,
+                bitDepth = lastKnownBitDepth,
+                encoding = lastKnownEncoding,
+                channelCount = lastKnownChannels
+            )
+        } else {
+            inspectConnectedDevices()
+            updateCombinedLiveState()
+        }
+    }
+
+    /**
+     * Backward-compatible delegation.
+     */
+    fun onOboeExclusiveActive(sampleRateHz: Int, bitDepth: Int) {
+        onOboeStreamActive(sampleRateHz, bitDepth, isExclusive = NativeOboeEngine.isExclusive)
     }
 
     /**

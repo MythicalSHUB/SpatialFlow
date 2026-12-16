@@ -27,10 +27,23 @@ internal object SongCanvasProvider {
         cache.clear()
     }
 
-    private fun cacheKey(prefix: String, vararg parts: String): String {
-        val normalized = parts.map { it.trim().lowercase(Locale.ROOT) }.joinToString("|")
-        return "$prefix|$normalized"
+    internal fun isValidMuzoVideoId(videoId: String?): Boolean =
+        !videoId.isNullOrBlank() && !videoId.all { it.isDigit() }
+
+    internal fun buildCacheKey(
+        prefix: String,
+        vararg parts: String,
+        muzoActive: Boolean = com.codetrio.spatialflow.data.muzo.MuzoAccountManager.hasKey() &&
+            com.codetrio.spatialflow.data.muzo.MuzoAccountManager.canvasEnabled.value,
+    ): String {
+        val normalized = parts.joinToString("|") { it.trim().lowercase(Locale.ROOT) }
+        return "$prefix|$normalized|muzo=$muzoActive"
     }
+
+    private fun cacheKey(prefix: String, vararg parts: String): String =
+        buildCacheKey(prefix, *parts)
+
+    private val ALL_PROVIDERS = listOf("spotify", "apple_music")
 
     private suspend fun getPreferredCanvasOrder(): List<String> {
         val context = runCatching { SpatialFlowApplication.instance }.getOrNull()
@@ -38,9 +51,9 @@ internal object SongCanvasProvider {
             val prefs = context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
             val orderRaw = prefs.getString("canvas_provider_order", null)
             if (!orderRaw.isNullOrBlank()) {
-                val list = orderRaw.split(",").map { it.trim() }.filter { it in listOf("spotify", "apple_music") }
+                val list = orderRaw.split(",").map { it.trim() }.filter { it in ALL_PROVIDERS }
                 if (list.isNotEmpty()) {
-                    return (list + listOf("spotify", "apple_music")).distinct()
+                    return (list + ALL_PROVIDERS).distinct()
                 }
             }
         }
@@ -63,10 +76,41 @@ internal object SongCanvasProvider {
         storefront: String = "us",
     ): CanvasArtwork? {
         val order = getPreferredCanvasOrder()
-        val key = cacheKey("sa", song, artist, storefront, videoId ?: "", order.joinToString(","))
+        val muzoActive = com.codetrio.spatialflow.data.muzo.MuzoAccountManager.hasKey() &&
+            com.codetrio.spatialflow.data.muzo.MuzoAccountManager.canvasEnabled.value
+        val key = buildCacheKey("sa", song, artist, storefront, videoId ?: "", order.joinToString(","), muzoActive = muzoActive)
         cache[key]?.let { entry ->
             if (entry.expiresAtMs > System.currentTimeMillis()) return entry.value
             cache.remove(key)
+        }
+
+        // Muzo Data API 9:16 Canvas resolution for genuine online YouTube video IDs
+        if (muzoActive && isValidMuzoVideoId(videoId)) {
+            try {
+                val muzoCanvas = com.codetrio.spatialflow.data.muzo.MuzoApiClient.resolveCanvas(videoId!!)
+                if (muzoCanvas != null && muzoCanvas.hasCanvas) {
+                    val candidateUrls = buildList {
+                        muzoCanvas.canvasUrls.forEach { if (it.isNotBlank()) add(it) }
+                        if (muzoCanvas.canvasUrl.isNotBlank()) add(muzoCanvas.canvasUrl)
+                    }.distinct()
+
+                    val workingUrl = candidateUrls.firstOrNull()
+
+                    if (!workingUrl.isNullOrBlank()) {
+                        val fallback = candidateUrls.firstOrNull { it != workingUrl }
+                        val artwork = CanvasArtwork(
+                            name = song,
+                            artist = artist,
+                            videoUrl = fallback ?: workingUrl,
+                            videoUrlVertical = workingUrl,
+                            animated = fallback ?: workingUrl,
+                            animatedVertical = workingUrl
+                        )
+                        cache[key] = CacheEntry(value = artwork, expiresAtMs = System.currentTimeMillis() + TTL_MS)
+                        return artwork
+                    }
+                }
+            } catch (_: Exception) {}
         }
 
         var value: CanvasArtwork? = null
@@ -79,9 +123,6 @@ internal object SongCanvasProvider {
             if (result.hasValidVideo()) {
                 value = result
                 break
-            } else if (result != null && value == null) {
-                // Keep static artwork as last-resort fallback if no video is found
-                value = result
             }
         }
 

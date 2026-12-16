@@ -2,41 +2,49 @@
 
 package com.codetrio.spatialflow.ui.explore
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.drawable.BitmapDrawable
-import android.widget.Toast
+import androidx.activity.ComponentActivity
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Login
-import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PersonOutline
-import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.*
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.codetrio.spatialflow.data.muzocloud.MuzoCloudClient
+import com.codetrio.spatialflow.ui.SettingsViewModel
+import androidx.compose.material.icons.filled.SwitchAccount
+import com.codetrio.spatialflow.ui.animation.LocalNavController
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import com.codetrio.spatialflow.ui.components.LiquidGlassActionPill
 import com.codetrio.spatialflow.ui.components.LiquidGlassPillIconButton
 import com.codetrio.spatialflow.ui.components.rememberThrottledBackdrop
 import com.codetrio.spatialflow.ui.components.throttledLayerBackdrop
+import com.codetrio.spatialflow.ui.muzocloud.MuzoCloudViewModel
+import com.codetrio.spatialflow.ui.settings.AccountContentRegionRow
+import com.codetrio.spatialflow.ui.settings.AccountDiagnosticsDialog
+import com.codetrio.spatialflow.ui.settings.AccountSyncAndPrivacyGroup
+import com.codetrio.spatialflow.ui.settings.AllConnectorsGroup
+import com.codetrio.spatialflow.ui.settings.DataSaverRow
+import com.codetrio.spatialflow.ui.settings.SettingsGroupCard
+import com.codetrio.spatialflow.ui.settings.SpatialFlowLiveBottomSheet
+import com.codetrio.spatialflow.ui.settings.YtmRegionSelectorBottomSheet
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,14 +54,14 @@ import androidx.palette.graphics.Palette
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
-import com.codetrio.spatialflow.R
-import com.codetrio.spatialflow.ui.account.AppIconPickerBottomSheet
+import com.codetrio.spatialflow.ui.theme.stableStatusBars
+import com.codetrio.spatialflow.ui.theme.stableStatusBarsPadding
 import com.codetrio.spatialflow.data.innertube.AccountManager
 import com.codetrio.spatialflow.data.innertube.OnlineSong
 import com.codetrio.spatialflow.data.innertube.UserProfile
 import com.codetrio.spatialflow.data.spotify.SpotifyPrefs
-import com.codetrio.spatialflow.ui.spotify.SpotifyManualTokenBottomSheet
 import com.codetrio.spatialflow.viewmodel.AccountViewModel
+import com.codetrio.spatialflow.viewmodel.LastFmViewModel
 import com.codetrio.spatialflow.viewmodel.SpotifyAuthState
 import com.codetrio.spatialflow.viewmodel.SpotifyViewModel
 import kotlinx.coroutines.Dispatchers
@@ -84,7 +92,7 @@ fun AccountScreen(
     
     val surfaceColor = MaterialTheme.colorScheme.surface
     val accountBackdrop = rememberThrottledBackdrop(surfaceColor)
-    val topBarPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp
+    val topBarPadding = WindowInsets.stableStatusBars.asPaddingValues().calculateTopPadding() + 68.dp
 
     Box(
         modifier = Modifier
@@ -113,7 +121,7 @@ fun AccountScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .stableStatusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -144,7 +152,10 @@ fun AccountSettingsSection(
     val context = LocalContext.current
     val isYtLoggedIn = remember(userProfile) { AccountManager.isLoggedIn(context) }
     val ytAccountName = userProfile?.name ?: AccountManager.getAccountName(context)
-    val token = remember { AccountManager.getAuthCookie(context) ?: "No persistent credentials detected" }
+
+    LaunchedEffect(Unit) {
+        MuzoCloudClient.ensureInitialized(context)
+    }
 
     // Spotify State
     val spotifyAuthState by (spotifyViewModel?.authState?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(SpotifyAuthState.NOT_CONNECTED) })
@@ -155,14 +166,26 @@ fun AccountSettingsSection(
     val spotifyName = spotifyAccountNameState.ifEmpty { SpotifyPrefs.getAccountName(context).ifEmpty { "Spotify User" } }
     val spotifyAvatarUrl = spotifyAccountAvatarUrlState ?: SpotifyPrefs.getAccountAvatarUrl(context)
 
-    var syncEnabled by remember { mutableStateOf(AccountManager.isSyncEnabled(context)) }
-    var showTokenAlert by remember { mutableStateOf(false) }
-    var showAppIconPicker by remember { mutableStateOf(false) }
-    var showManualYtSheet by remember { mutableStateOf(false) }
-    var showManualSpotifySheet by remember { mutableStateOf(false) }
+    val navController = LocalNavController.current
+    val hostActivity = remember(context) {
+        var cur: Context? = context
+        while (cur is ContextWrapper && cur !is ComponentActivity) {
+            cur = cur.baseContext
+        }
+        cur as? ComponentActivity
+    }
+    val lastFmViewModel: LastFmViewModel? = hostActivity?.let { viewModel(viewModelStoreOwner = it) }
+    val settingsViewModel: SettingsViewModel? = hostActivity?.let { viewModel(viewModelStoreOwner = it) }
+    val muzoCloudViewModel: MuzoCloudViewModel? = hostActivity?.let { viewModel(viewModelStoreOwner = it) }
 
-    val youtubeRed = Color(0xFFFF0000)
-    val spotifyGreen = Color(0xFF1DB954)
+    val ytCookies by (settingsViewModel?.ytCookies?.collectAsStateWithLifecycle() ?: remember { mutableStateOf<String?>(null) })
+    val dataSaver by (settingsViewModel?.dataSaver?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) })
+    val pauseHistory by (settingsViewModel?.pauseHistory?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) })
+
+    var showAccountSwitcherSheet by remember { mutableStateOf(false) }
+    var showLiveBottomSheet by remember { mutableStateOf(false) }
+    var showRegionBottomSheet by remember { mutableStateOf(false) }
+    var showDiagnosticsDialog by remember { mutableStateOf(false) }
 
     var extractedColor by remember { mutableStateOf<Color?>(null) }
     LaunchedEffect(userProfile?.avatarUrl) {
@@ -205,19 +228,15 @@ fun AccountSettingsSection(
         label = "backdrop_color"
     )
 
-    val avatarMorphState = rememberExpressiveShapeMorph(
-        segmentDurationMillis = 1000,
-        rotationDurationMillis = 12000
-    )
-    val avatarMorphShape = avatarMorphState.morphShape
-
+    val listState = rememberLazyListState()
     androidx.compose.foundation.lazy.LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = contentTopPadding, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Top Avatar Hero
-        item {
+        item(key = "account-hero", contentType = "account_hero") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -228,20 +247,19 @@ fun AccountSettingsSection(
                     modifier = Modifier.size(250.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    // Expressive shape morphing backdrop BEHIND the avatar
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(avatarMorphShape)
-                            .background(animatedBackdropColor.copy(alpha = 0.5f))
-                    )
+                    MorphingAccountBackdrop(color = animatedBackdropColor.copy(alpha = 0.5f))
 
-                    // Hero circular avatar floating on top
+                    // Hero circular avatar floating on top; tapping switches/manages YouTube channel when signed in.
                     Box(
                         modifier = Modifier
                             .size(145.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                            .clickable(
+                                enabled = isYtLoggedIn,
+                                onClickLabel = if (isYtLoggedIn) "Switch YouTube Account" else null
+                            ) {
+                                showAccountSwitcherSheet = true
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         if (isYtLoggedIn && !userProfile?.avatarUrl.isNullOrEmpty()) {
@@ -250,6 +268,8 @@ fun AccountSettingsSection(
                                 contentDescription = "Profile Picture",
                                 size = ImageSemanticSize.ThumbnailLarge,
                                 shape = CircleShape,
+                                innerBorder = null,
+                                showShimmer = false,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -259,16 +279,25 @@ fun AccountSettingsSection(
                                 contentDescription = "Spotify Picture",
                                 size = ImageSemanticSize.ThumbnailLarge,
                                 shape = CircleShape,
+                                innerBorder = null,
+                                showShimmer = false,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
-                            Icon(
-                                Icons.Default.PersonOutline,
-                                contentDescription = null,
-                                modifier = Modifier.size(72.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.PersonOutline,
+                                    contentDescription = if (isYtLoggedIn) "Switch YouTube Account" else null,
+                                    modifier = Modifier.size(72.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -288,11 +317,31 @@ fun AccountSettingsSection(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = 4.dp)
                 )
+                val savedAccountsCount by produceState(initialValue = 0, context, isYtLoggedIn) {
+                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { com.codetrio.spatialflow.data.innertube.AccountManager.getSavedAccounts(context).size }.getOrDefault(0)
+                    }
+                }
+                if (isYtLoggedIn || savedAccountsCount > 0) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    FilledTonalButton(
+                        onClick = { showAccountSwitcherSheet = true },
+                        shapes = ExpressiveButtonTokens.shapes()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SwitchAccount,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Switch Account / Channel")
+                    }
+                }
             }
         }
 
-        // Connected Accounts Section using Material 3 Expressive ListItem Segmented Shapes
-        item {
+        // Connected Accounts Section (shared across Settings, Muzo Cloud & Explore Account)
+        item(key = "connected-accounts", contentType = "connected_accounts") {
             Column {
                 Text(
                     text = "Connected Accounts",
@@ -301,268 +350,25 @@ fun AccountSettingsSection(
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
 
-                Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                    // YouTube Music ListItem
-                    val ytCardBg = if (isYtLoggedIn) youtubeRed.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainer
-                    ListItem(
-                        onClick = {
-                            if (!isYtLoggedIn) onNavigateToSignIn()
-                        },
-                        leadingContent = {
-                            if (isYtLoggedIn && !userProfile?.avatarUrl.isNullOrEmpty()) {
-                                SpatialImage(
-                                    model = userProfile.avatarUrl,
-                                    contentDescription = "YT Avatar",
-                                    size = ImageSemanticSize.AvatarSmall,
-                                    shape = CircleShape,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(44.dp)
-                                )
-                            } else {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = youtubeRed,
-                                    modifier = Modifier.size(44.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(8.dp)) {
-                                        Icon(
-                                            painter = painterResource(id = R.drawable.ic_youtube_music),
-                                            contentDescription = "YouTube Music",
-                                            tint = Color.White,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
-                                }
-                            }
-                        },
-                        trailingContent = {
-                            if (isYtLoggedIn) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    val clipboardManager = LocalClipboardManager.current
-                                    IconButton(
-                                        onClick = {
-                                            val ytCookie = AccountManager.getAuthCookie(context) ?: ""
-                                            if (ytCookie.isNotEmpty()) {
-                                                clipboardManager.setText(AnnotatedString(ytCookie))
-                                                Toast.makeText(context, "YouTube Music cookie copied to clipboard", Toast.LENGTH_SHORT).show()
-                                            }
-                                        },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.ContentCopy,
-                                            contentDescription = "Copy YouTube Cookie",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { viewModel.logout() },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.PowerSettingsNew,
-                                            contentDescription = "Disconnect YouTube",
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                            } else {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    IconButton(
-                                        onClick = { showManualYtSheet = true },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.VpnKey,
-                                            contentDescription = "Manual Cookie Login",
-                                            tint = youtubeRed,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    Button(
-                                        onClick = onNavigateToSignIn,
-                                        shape = RoundedCornerShape(14.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = youtubeRed, contentColor = Color.White),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                                    ) {
-                                        Text("Sign In", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                    }
-                                }
-                            }
-                        },
-                        shapes = ListItemDefaults.segmentedShapes(index = 0, count = 2),
-                        colors = ListItemDefaults.colors(containerColor = ytCardBg),
-                        supportingContent = {
-                            Text(
-                                text = if (isYtLoggedIn) ytAccountName else "Tap to sign in to YouTube Music",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("YouTube Music", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isYtLoggedIn) Color(0xFF2E7D32) else MaterialTheme.colorScheme.surfaceContainerHighest
-                            ) {
-                                Text(
-                                    text = if (isYtLoggedIn) "Connected" else "Not Linked",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isYtLoggedIn) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    // Spotify ListItem
-                    val spotifyCardBg = if (isSpotifyConnected) spotifyGreen.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainer
-                    ListItem(
-                        onClick = {
-                            if (!isSpotifyConnected) onNavigateToSpotifySignIn()
-                        },
-                        leadingContent = {
-                            if (isSpotifyConnected && !spotifyAvatarUrl.isNullOrEmpty()) {
-                                SpatialImage(
-                                    model = spotifyAvatarUrl,
-                                    contentDescription = "Spotify Avatar",
-                                    size = ImageSemanticSize.AvatarSmall,
-                                    shape = CircleShape,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(44.dp)
-                                )
-                            } else {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = spotifyGreen,
-                                    modifier = Modifier.size(44.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(8.dp)) {
-                                        Icon(
-                                            painter = painterResource(id = R.drawable.ic_spotify_logo),
-                                            contentDescription = "Spotify Logo",
-                                            tint = Color.Black,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
-                                }
-                            }
-                        },
-                        trailingContent = {
-                            if (isSpotifyConnected) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    val clipboardManager = LocalClipboardManager.current
-                                    IconButton(
-                                        onClick = {
-                                            val spDc = SpotifyPrefs.getSpDc(context)
-                                            val spToken = SpotifyPrefs.getAccessToken(context)
-                                            val copyText = if (spDc.isNotEmpty()) "sp_dc=$spDc" else spToken
-                                            if (copyText.isNotEmpty()) {
-                                                clipboardManager.setText(AnnotatedString(copyText))
-                                                Toast.makeText(context, "Spotify token copied to clipboard", Toast.LENGTH_SHORT).show()
-                                            }
-                                        },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.ContentCopy,
-                                            contentDescription = "Copy Spotify Token",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            spotifyViewModel?.logout() ?: SpotifyPrefs.clearAll(context)
-                                        },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.PowerSettingsNew,
-                                            contentDescription = "Disconnect Spotify",
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                            } else {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    IconButton(
-                                        onClick = { showManualSpotifySheet = true },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.VpnKey,
-                                            contentDescription = "Manual Token Login",
-                                            tint = spotifyGreen,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    Button(
-                                        onClick = onNavigateToSpotifySignIn,
-                                        shape = RoundedCornerShape(14.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = spotifyGreen, contentColor = Color.Black),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                                    ) {
-                                        Text("Connect", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                    }
-                                }
-                            }
-                        },
-                        shapes = ListItemDefaults.segmentedShapes(index = 1, count = 2),
-                        colors = ListItemDefaults.colors(containerColor = spotifyCardBg),
-                        supportingContent = {
-                            Text(
-                                text = if (isSpotifyConnected) spotifyName else "Tap to sign in to Spotify",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Spotify", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSpotifyConnected) Color(0xFF2E7D32) else MaterialTheme.colorScheme.surfaceContainerHighest
-                            ) {
-                                Text(
-                                    text = if (isSpotifyConnected) "Connected" else "Not Linked",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isSpotifyConnected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                }
+                AllConnectorsGroup(
+                    onNavigateRoute = { route ->
+                        onClose()
+                        navController?.navigate(route)
+                    },
+                    ytCookies = ytCookies,
+                    onYtCookiesChange = { settingsViewModel?.setYtCookies(it) },
+                    accountViewModel = viewModel,
+                    spotifyViewModel = spotifyViewModel,
+                    lastFmViewModel = lastFmViewModel,
+                    onSignInYouTube = onNavigateToSignIn,
+                    onSignInSpotify = onNavigateToSpotifySignIn,
+                    middleSlot = { AccountContentRegionRow(onClick = { showRegionBottomSheet = true }) }
+                )
             }
         }
 
         if (history.isNotEmpty()) {
-            item {
+            item(key = "recent-history", contentType = "recent_history") {
                 Column {
                     Text(
                         text = "Recent Listening History", 
@@ -571,14 +377,17 @@ fun AccountSettingsSection(
                         modifier = Modifier.padding(bottom = 12.dp)
                     )
                     
+                    val historyRowState = rememberLazyListState()
                     androidx.compose.foundation.lazy.LazyRow(
+                        state = historyRowState,
                         contentPadding = PaddingValues(vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         this.itemsIndexed(
                             items = history,
-                            key = { index, song -> "acct_history_${index}_${song.videoId}" }
+                            key = { index, song -> "acct_history_${index}_${song.videoId}" },
+                            contentType = { _, _ -> "history_song" }
                         ) { index, song ->
                             Column(
                                 modifier = Modifier
@@ -630,68 +439,85 @@ fun AccountSettingsSection(
             }
         }
 
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                ListItem(
-                    onClick = {
-                        val next = !syncEnabled
-                        syncEnabled = next
-                        viewModel.toggleSync(next)
-                    },
-                    leadingContent = { Icon(Icons.Default.CloudSync, null) },
-                    trailingContent = {
-                        Switch(checked = syncEnabled, onCheckedChange = null)
-                    },
-                    shapes = ListItemDefaults.segmentedShapes(index = 0, count = 2),
-                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    content = {
-                        Column {
-                            Text("Sync Playlists", fontWeight = FontWeight.Medium, style = MaterialTheme.typography.titleMedium)
-                            Text("Auto-update library states with remote servers", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+        item(key = "data-saving", contentType = "data_saving") {
+            Column {
+                Text(
+                    text = "Data Saving",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                SettingsGroupCard(
+                    listOf {
+                        DataSaverRow(
+                            checked = dataSaver,
+                            onToggle = { settingsViewModel?.setDataSaver(it) }
+                        )
                     }
                 )
+            }
+        }
 
-                ListItem(
-                    onClick = { showTokenAlert = true },
-                    leadingContent = { Icon(Icons.Default.VpnKey, null) },
-                    shapes = ListItemDefaults.segmentedShapes(index = 1, count = 2),
-                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    content = {
-                        Column {
-                            Text("Diagnostics Tool", fontWeight = FontWeight.Medium, style = MaterialTheme.typography.titleMedium)
-                            Text("Inspect background security context", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
+        item(key = "account-settings", contentType = "account_settings") {
+            Column {
+                Text(
+                    text = "Sync & Privacy",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                AccountSyncAndPrivacyGroup(
+                    pauseHistory = pauseHistory,
+                    onPauseHistoryToggle = { settingsViewModel?.setPauseHistory(it) },
+                    accountViewModel = viewModel,
+                    muzoCloudViewModel = muzoCloudViewModel,
+                    onOpenLiveStatus = { showLiveBottomSheet = true },
+                    onOpenDiagnostics = { showDiagnosticsDialog = true }
                 )
             }
         }
     }
 
-    if (showTokenAlert) {
-        AlertDialog(
-            onDismissRequest = { showTokenAlert = false },
-            title = { Text("Authentication Signature") },
-            text = { Text(token, fontSize = 11.sp, style = MaterialTheme.typography.labelSmall) },
-            confirmButton = {
-                TextButton(onClick = { showTokenAlert = false }) { Text("Done") }
+    if (showDiagnosticsDialog) {
+        AccountDiagnosticsDialog(
+            onDismissRequest = { showDiagnosticsDialog = false }
+        )
+    }
+
+    if (showLiveBottomSheet) {
+        SpatialFlowLiveBottomSheet(
+            onDismissRequest = { showLiveBottomSheet = false }
+        )
+    }
+
+    if (showRegionBottomSheet) {
+        YtmRegionSelectorBottomSheet(
+            onDismissRequest = { showRegionBottomSheet = false }
+        )
+    }
+
+    if (showAccountSwitcherSheet) {
+        AccountSwitcherBottomSheet(
+            viewModel = viewModel,
+            onDismissRequest = { showAccountSwitcherSheet = false },
+            onAddAccount = {
+                showAccountSwitcherSheet = false
+                onNavigateToSignIn()
             }
         )
     }
+}
 
-    if (showManualYtSheet) {
-        YouTubeManualCookieBottomSheet(
-            onDismissRequest = { showManualYtSheet = false },
-            accountViewModel = viewModel,
-            onLoginSuccess = { showManualYtSheet = false }
-        )
-    }
-
-    if (showManualSpotifySheet && spotifyViewModel != null) {
-        SpotifyManualTokenBottomSheet(
-            onDismissRequest = { showManualSpotifySheet = false },
-            spotifyViewModel = spotifyViewModel,
-            onLoginSuccess = { showManualSpotifySheet = false }
-        )
-    }
+@Composable
+private fun MorphingAccountBackdrop(color: Color) {
+    val avatarMorphState = rememberExpressiveShapeMorph(
+        segmentDurationMillis = 1000,
+        rotationDurationMillis = 12000
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clip(avatarMorphState.morphShape)
+            .background(color)
+    )
 }

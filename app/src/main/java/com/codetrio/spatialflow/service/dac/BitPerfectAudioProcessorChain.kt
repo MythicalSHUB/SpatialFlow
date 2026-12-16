@@ -3,8 +3,10 @@ package com.codetrio.spatialflow.service.dac
 import androidx.annotation.OptIn
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
 
 /**
  * Audiophile Bit-Perfect AudioProcessorChain for Media3 DefaultAudioSink.
@@ -16,21 +18,39 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
  * - Bypasses silence skipping.
  *
  * In Standard DSP mode:
- * - Sequentially executes user-configured DSP processors (telemetry, 8D spatial, reverb, balance, etc.).
+ * - Sequentially executes user-configured DSP processors (telemetry, balance, filter, spatial, 8D, reverb).
+ * - Followed by silence skipping and SonicAudioProcessor for precise playback speed and pitch manipulation.
  */
 @OptIn(UnstableApi::class)
 class BitPerfectAudioProcessorChain(
     private val telemetryProcessor: AudioTelemetryProcessor,
-    private val dspProcessors: Array<AudioProcessor>,
+    private val balanceProcessor: AudioProcessor,
+    private val filterProcessor: AudioProcessor,
+    private val spatialAudioProcessor: AudioProcessor,
+    private val eightDProcessor: AudioProcessor,
+    private val reverbProcessor: AudioProcessor,
     private val isBitPerfectProvider: () -> Boolean
 ) : DefaultAudioSink.AudioProcessorChain {
 
+    private val silenceSkippingAudioProcessor = SilenceSkippingAudioProcessor()
+    private val sonicAudioProcessor = SonicAudioProcessor()
+
+    private val emptyProcessors: Array<AudioProcessor> = emptyArray()
+    private val activeProcessors: Array<AudioProcessor> by lazy {
+        arrayOf(
+            telemetryProcessor,
+            balanceProcessor,
+            filterProcessor,
+            spatialAudioProcessor,
+            eightDProcessor,
+            reverbProcessor,
+            silenceSkippingAudioProcessor,
+            sonicAudioProcessor
+        )
+    }
+
     override fun getAudioProcessors(): Array<AudioProcessor> {
-        return if (isBitPerfectProvider()) {
-            emptyArray()
-        } else {
-            arrayOf(telemetryProcessor, *dspProcessors)
-        }
+        return if (isBitPerfectProvider()) emptyProcessors else activeProcessors
     }
 
     override fun applyPlaybackParameters(playbackParameters: PlaybackParameters): PlaybackParameters {
@@ -38,16 +58,36 @@ class BitPerfectAudioProcessorChain(
         return if (isBitPerfectProvider()) {
             PlaybackParameters.DEFAULT
         } else {
+            sonicAudioProcessor.setSpeed(playbackParameters.speed)
+            sonicAudioProcessor.setPitch(playbackParameters.pitch)
             playbackParameters
         }
     }
 
     override fun applySkipSilenceEnabled(skipSilenceEnabled: Boolean): Boolean {
         // In Bit-Perfect mode, never skip silence to prevent buffer slicing
-        return if (isBitPerfectProvider()) false else skipSilenceEnabled
+        return if (isBitPerfectProvider()) {
+            false
+        } else {
+            silenceSkippingAudioProcessor.setEnabled(skipSilenceEnabled)
+            skipSilenceEnabled
+        }
     }
 
-    override fun getMediaDuration(playoutDuration: Long): Long = playoutDuration
+    override fun getMediaDuration(playoutDuration: Long): Long {
+        return if (isBitPerfectProvider()) {
+            playoutDuration
+        } else {
+            sonicAudioProcessor.getMediaDuration(playoutDuration)
+        }
+    }
 
-    override fun getSkippedOutputFrameCount(): Long = 0L
+    override fun getSkippedOutputFrameCount(): Long {
+        return if (isBitPerfectProvider()) {
+            0L
+        } else {
+            silenceSkippingAudioProcessor.skippedFrames
+        }
+    }
 }
+

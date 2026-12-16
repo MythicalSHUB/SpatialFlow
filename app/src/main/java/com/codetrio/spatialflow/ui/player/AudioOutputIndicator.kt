@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Usb
@@ -30,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,31 +46,40 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.codetrio.spatialflow.service.cast.CastManager
 import com.codetrio.spatialflow.ui.settings.DacCapabilitiesBottomSheet
 import com.codetrio.spatialflow.util.QualityModeSelector
 
 /**
  * Pure floating audio output indication below player controls.
  * Features:
- *  - Expressive entry and exit animation when external audio connects or disconnects.
- *  - Automatically hidden when playing from phone speaker (only shown for external audio).
+ *  - Expressive entry and exit animation when external audio or Google Cast connects/disconnects.
+ *  - Automatically hidden when playing from phone speaker (only shown for external audio or active Cast).
  *  - Displays strictly (Icon + Device Name) with no extra prefix words.
  *  - Zero container / no box / no border (pure unboxed typography).
- *  - Interactive tap to open Bluetooth / audio settings / live DAC inspector.
+ *  - Interactive tap to open Cast BottomSheet (when casting) or DAC Capabilities inspector.
  */
 @Composable
 fun AudioOutputIndicator(
     contentColor: Color,
     modifier: Modifier = Modifier,
-    outputInfo: AudioOutputInfo? = rememberAudioOutputDevice()
+    outputInfo: AudioOutputInfo? = rememberAudioOutputDevice(),
+    onOpenCastSheet: (() -> Unit)? = null,
+    highlightColor: Color = MaterialTheme.colorScheme.primary,
+    secondaryColor: Color = contentColor.copy(alpha = 0.70f)
 ) {
+    val castState by CastManager.liveState.collectAsStateWithLifecycle()
+    val isCasting = castState.isConnected
+
     var lastOutputInfo by remember { mutableStateOf<AudioOutputInfo?>(null) }
-    if (outputInfo != null) {
-        lastOutputInfo = outputInfo
+    SideEffect {
+        if (outputInfo != null) {
+            lastOutputInfo = outputInfo
+        }
     }
 
     AnimatedVisibility(
-        visible = outputInfo != null && outputInfo.type != AudioOutputType.SPEAKER,
+        visible = isCasting || (outputInfo != null && outputInfo.type != AudioOutputType.SPEAKER),
         modifier = Modifier.fillMaxWidth(),
         enter = fadeIn(
             animationSpec = spring(
@@ -107,7 +118,7 @@ fun AudioOutputIndicator(
             )
         )
     ) {
-        val currentOutput = outputInfo ?: lastOutputInfo ?: return@AnimatedVisibility
+        val currentOutput = outputInfo ?: lastOutputInfo
 
         val context = LocalContext.current
         val interactionSource = remember { MutableInteractionSource() }
@@ -120,19 +131,25 @@ fun AudioOutputIndicator(
         val dacLiveState by com.codetrio.spatialflow.service.dac.UsbDacManager.liveState.collectAsStateWithLifecycle()
         val runtimeState by com.codetrio.spatialflow.service.dac.UsbDacManager.runtimeState.collectAsStateWithLifecycle()
         // Bit-Perfect output is strictly exclusive to physical USB DAC devices. Wireless (Bluetooth) devices must never show or use Bit-Perfect.
-        val isUsbOutput = currentOutput.type == AudioOutputType.USB_DAC
+        val isUsbOutput = !isCasting && currentOutput?.type == AudioOutputType.USB_DAC
         val isBitPerfectVerified = isUsbOutput && runtimeState.verifiedBitPerfect
-        val isBitPerfectMode = isUsbOutput && (dacLiveState.playbackMode == com.codetrio.spatialflow.util.PlaybackMode.BIT_PERFECT)
-        val isStudioSound = !isBitPerfectMode && QualityModeSelector.isStudioSoundModeEnabled(context)
+        val isBitPerfectMode = isUsbOutput && QualityModeSelector.isBitPerfectActive(context)
 
-        val iconVector = when (currentOutput.type) {
-            AudioOutputType.SPEAKER -> Icons.Rounded.PhoneAndroid
-            AudioOutputType.BLUETOOTH -> Icons.Rounded.Bluetooth
-            AudioOutputType.HEADPHONES -> Icons.Rounded.Headphones
-            AudioOutputType.USB_DAC -> Icons.Rounded.Usb
+        val iconVector = when {
+            isCasting -> Icons.Rounded.CastConnected
+            currentOutput?.type == AudioOutputType.SPEAKER -> Icons.Rounded.PhoneAndroid
+            currentOutput?.type == AudioOutputType.BLUETOOTH -> Icons.Rounded.Bluetooth
+            currentOutput?.type == AudioOutputType.HEADPHONES -> Icons.Rounded.Headphones
+            currentOutput?.type == AudioOutputType.USB_DAC -> Icons.Rounded.Usb
+            else -> Icons.Rounded.PhoneAndroid
         }
 
-        val isHighlighted = isBitPerfectVerified || isStudioSound
+        val isHighlighted = isCasting || isBitPerfectVerified
+        val activeName = if (isCasting) {
+            castState.connectedDeviceName ?: "Cast Device"
+        } else {
+            currentOutput?.deviceName ?: return@AnimatedVisibility
+        }
 
         Row(
             modifier = modifier
@@ -141,26 +158,30 @@ fun AudioOutputIndicator(
                     interactionSource = interactionSource,
                     indication = ripple(bounded = true, color = contentColor.copy(alpha = 0.20f))
                 ) {
-                    showDacSheet = true
+                    if (isCasting && onOpenCastSheet != null) {
+                        onOpenCastSheet()
+                    } else {
+                        showDacSheet = true
+                    }
                 },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
             Icon(
                 imageVector = iconVector,
-                contentDescription = currentOutput.deviceName,
-                tint = if (isHighlighted) MaterialTheme.colorScheme.primary else contentColor.copy(alpha = 0.70f),
+                contentDescription = activeName,
+                tint = if (isHighlighted) highlightColor else secondaryColor,
                 modifier = Modifier.size(15.dp)
             )
 
             Spacer(modifier = Modifier.width(6.dp))
 
             val labelText = when {
-                isUsbOutput && runtimeState.verifiedBitPerfect -> "${currentOutput.deviceName} • ${runtimeState.qualityTierBadge}"
-                isUsbOutput && runtimeState.resamplerActive -> "${currentOutput.deviceName} • Resampled"
-                isBitPerfectMode -> "${currentOutput.deviceName} • Standby"
-                isStudioSound -> "${currentOutput.deviceName} • SpatialFX"
-                else -> currentOutput.deviceName
+                isCasting -> "$activeName • Cast"
+                isUsbOutput && runtimeState.verifiedBitPerfect -> "$activeName • ${runtimeState.qualityTierBadge}"
+                isUsbOutput && runtimeState.resamplerActive -> "$activeName • Resampled"
+                isBitPerfectMode -> "$activeName • Bit-Perfect"
+                else -> activeName
             }
 
             Text(
@@ -170,7 +191,7 @@ fun AudioOutputIndicator(
                     fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.Medium,
                     letterSpacing = 0.1.sp
                 ),
-                color = if (isHighlighted) MaterialTheme.colorScheme.primary else contentColor.copy(alpha = 0.65f),
+                color = if (isHighlighted) highlightColor else secondaryColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

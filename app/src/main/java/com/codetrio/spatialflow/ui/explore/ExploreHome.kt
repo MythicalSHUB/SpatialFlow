@@ -1,7 +1,16 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.explore
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
+import com.codetrio.spatialflow.ui.theme.stableStatusBars
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,11 +20,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -29,7 +40,6 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -45,12 +55,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codetrio.spatialflow.data.innertube.HomeSection
@@ -93,7 +105,15 @@ fun ExploreHome(
     onMoodClick: (String, String, String?) -> Unit,
     onGenresClick: () -> Unit,
     onNavigateToSpotifySignIn: () -> Unit,
-    onNavigateToSpotifyPlaylist: (String) -> Unit = {}
+    onNavigateToSpotifyPlaylist: (String) -> Unit = {},
+    onSearchClick: () -> Unit = {},
+    onVoiceSearchClick: () -> Unit = {},
+    searchQuery: String = "",
+    homeMoods: List<String> = emptyList(),
+    currentMood: String? = null,
+    onMoodFilterClick: (String?) -> Unit = {},
+    onClearSearch: () -> Unit = {},
+    onItemLongClick: ((SearchItem) -> Unit)? = null
 ) {
     // 1. ISOLATED LOCAL STATEFLOW COLLECTIONS
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
@@ -103,8 +123,22 @@ fun ExploreHome(
 
     val isLoadingMoreHome by viewModel.isLoadingMoreHome.collectAsStateWithLifecycle()
 
-    val currentOnlineSong by viewModel.currentOnlineSong.collectAsStateWithLifecycle()
-    val currentSongId = currentOnlineSong?.videoId
+    // Read only inside leaf indicators via provider so track changes never recompose ExploreHome.
+    val currentOnlineSongState = viewModel.currentOnlineSong.collectAsStateWithLifecycle()
+    val currentSongIdProvider: () -> String? = remember(currentOnlineSongState) {
+        { currentOnlineSongState.value?.videoId }
+    }
+
+    val onRefreshHome: () -> Unit = remember(viewModel, spotifyViewModel) {
+        {
+            viewModel.refreshHomeFeed()
+            spotifyViewModel?.reload()
+            Unit
+        }
+    }
+    val onLoadMoreHome = remember(viewModel) {
+        { viewModel.loadMoreHomeSections() }
+    }
 
     ExploreHomeContent(
         homeSections = homeSections,
@@ -113,15 +147,13 @@ fun ExploreHome(
         accountVM = accountVM,
         spotifyViewModel = spotifyViewModel,
         effectiveExplorePriority = effectiveExplorePriority,
-        currentSongId = currentSongId,
+        currentSongId = null,
+        currentSongIdProvider = currentSongIdProvider,
         isLoadingMoreHome = isLoadingMoreHome,
         homeListState = homeListState,
         isLandscape = isLandscape,
-        onRefreshHomeFeed = {
-            viewModel.refreshHomeFeed()
-            spotifyViewModel?.reload()
-        },
-        onLoadMoreHomeSections = { viewModel.loadMoreHomeSections() },
+        onRefreshHomeFeed = onRefreshHome,
+        onLoadMoreHomeSections = onLoadMoreHome,
         onSongTouchDown = onSongTouchDown,
         onSongClick = onSongClick,
         onAlbumClick = onAlbumClick,
@@ -134,7 +166,15 @@ fun ExploreHome(
         onMoodClick = onMoodClick,
         onGenresClick = onGenresClick,
         onNavigateToSpotifySignIn = onNavigateToSpotifySignIn,
-        onNavigateToSpotifyPlaylist = onNavigateToSpotifyPlaylist
+        onNavigateToSpotifyPlaylist = onNavigateToSpotifyPlaylist,
+        onSearchClick = onSearchClick,
+        onVoiceSearchClick = onVoiceSearchClick,
+        searchQuery = searchQuery,
+        homeMoods = homeMoods,
+        currentMood = currentMood,
+        onMoodFilterClick = onMoodFilterClick,
+        onClearSearch = remember(viewModel) { { viewModel.clearSearch() } },
+        onItemLongClick = onItemLongClick
     )
 }
 
@@ -142,7 +182,7 @@ fun ExploreHome(
  * Pure Stateless UI component for Explore Home.
  * Accepts narrow primitives and models to maximize recomposition skipping.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ExploreHomeContent(
     homeSections: List<HomeSection>,
@@ -151,7 +191,7 @@ fun ExploreHomeContent(
     accountVM: AccountViewModel,
     spotifyViewModel: SpotifyViewModel?,
     effectiveExplorePriority: String,
-    currentSongId: String?,
+    currentSongId: String? = null,
     isLoadingMoreHome: Boolean,
     homeListState: LazyListState,
     isLandscape: Boolean,
@@ -169,11 +209,22 @@ fun ExploreHomeContent(
     onMoodClick: (String, String, String?) -> Unit,
     onGenresClick: () -> Unit,
     onNavigateToSpotifySignIn: () -> Unit,
-    onNavigateToSpotifyPlaylist: (String) -> Unit = {}
+    onNavigateToSpotifyPlaylist: (String) -> Unit = {},
+    onSearchClick: () -> Unit = {},
+    onVoiceSearchClick: () -> Unit = {},
+    searchQuery: String = "",
+    homeMoods: List<String> = emptyList(),
+    currentMood: String? = null,
+    onMoodFilterClick: (String?) -> Unit = {},
+    onClearSearch: () -> Unit = {},
+    onItemLongClick: ((SearchItem) -> Unit)? = null,
+    currentSongIdProvider: (() -> String?)? = null
 ) {
     val pullToRefreshState = rememberPullToRefreshState()
     val spotifyAuthState by spotifyViewModel?.authState?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(null) }
     val spotifyHomeFeed by spotifyViewModel?.homeFeed?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(null) }
+    val statusBarPadding = WindowInsets.stableStatusBars.asPaddingValues()
+    val topBarHeight = statusBarPadding.calculateTopPadding() + 56.dp
 
     PullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -184,19 +235,39 @@ fun ExploreHomeContent(
             PullToRefreshDefaults.LoadingIndicator(
                 state = pullToRefreshState,
                 isRefreshing = isRefreshing,
-                modifier = Modifier.align(Alignment.TopCenter)
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset { IntOffset(0, (topBarHeight + 6.dp).roundToPx()) }
             )
         }
     ) {
         when {
             homeSections.isNotEmpty() || spotifyViewModel != null -> {
+                val keyedYtSections = remember(homeSections) { buildKeyedYtSections(homeSections) }
+                val rowStates = remember { mutableMapOf<String, LazyListState>() }
+                val currentOnLoadMore by rememberUpdatedState(onLoadMoreHomeSections)
                 LazyColumn(
                     state = homeListState,
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Transparent),
-                    contentPadding = PaddingValues(bottom = 120.dp)
+                    contentPadding = PaddingValues(top = topBarHeight, bottom = 120.dp)
                 ) {
+                    item(key = "home-search-bar", contentType = "search_bar") {
+                        ExploreSearchBarRow(
+                            searchQuery = searchQuery,
+                            onSearchClick = onSearchClick,
+                            onVoiceSearchClick = onVoiceSearchClick,
+                            isRefreshing = isRefreshing,
+                            homeMoods = homeMoods,
+                            currentMood = currentMood,
+                            onMoodClick = onMoodFilterClick,
+                            onClearSearch = onClearSearch
+                        )
+                    }
+
                     item(key = "greeting-banner", contentType = "greeting") {
                         AccountGreetingHost(accountVM = accountVM)
                     }
@@ -205,12 +276,15 @@ fun ExploreHomeContent(
                         renderSpotifySectionsHost(
                             spotifyAuthState = spotifyAuthState,
                             spotifySections = spotifyHomeFeed?.sections.orEmpty(),
+                            rowStates = rowStates,
                             onNavigateToSpotifySignIn = onNavigateToSpotifySignIn,
                             onNavigateToSpotifyPlaylist = onNavigateToSpotifyPlaylist
                         )
                         renderYtSections(
-                            homeSections = homeSections,
+                            keyedSections = keyedYtSections,
+                            rowStates = rowStates,
                             currentSongId = currentSongId,
+                            currentSongIdProvider = currentSongIdProvider,
                             onSongTouchDown = onSongTouchDown,
                             onSongClick = onSongClick,
                             onAlbumClick = onAlbumClick,
@@ -219,12 +293,17 @@ fun ExploreHomeContent(
                             onSongMenuClick = onSongMenuClick,
                             onSectionClick = onSectionClick,
                             onRadioClick = onRadioClick,
-                            onSaveClick = onSaveClick
+                            onSaveClick = onSaveClick,
+                            onItemLongClick = onItemLongClick
                         )
                     } else {
+                        val headYt = keyedYtSections.take(2)
+                        val tailYt = keyedYtSections.drop(2)
                         renderYtSections(
-                            homeSections = homeSections,
+                            keyedSections = headYt,
+                            rowStates = rowStates,
                             currentSongId = currentSongId,
+                            currentSongIdProvider = currentSongIdProvider,
                             onSongTouchDown = onSongTouchDown,
                             onSongClick = onSongClick,
                             onAlbumClick = onAlbumClick,
@@ -233,13 +312,31 @@ fun ExploreHomeContent(
                             onSongMenuClick = onSongMenuClick,
                             onSectionClick = onSectionClick,
                             onRadioClick = onRadioClick,
-                            onSaveClick = onSaveClick
+                            onSaveClick = onSaveClick,
+                            onItemLongClick = onItemLongClick
                         )
                         renderSpotifySectionsHost(
                             spotifyAuthState = spotifyAuthState,
                             spotifySections = spotifyHomeFeed?.sections.orEmpty(),
+                            rowStates = rowStates,
                             onNavigateToSpotifySignIn = onNavigateToSpotifySignIn,
                             onNavigateToSpotifyPlaylist = onNavigateToSpotifyPlaylist
+                        )
+                        renderYtSections(
+                            keyedSections = tailYt,
+                            rowStates = rowStates,
+                            currentSongId = currentSongId,
+                            currentSongIdProvider = currentSongIdProvider,
+                            onSongTouchDown = onSongTouchDown,
+                            onSongClick = onSongClick,
+                            onAlbumClick = onAlbumClick,
+                            onArtistClick = onArtistClick,
+                            onPlaylistClick = onPlaylistClick,
+                            onSongMenuClick = onSongMenuClick,
+                            onSectionClick = onSectionClick,
+                            onRadioClick = onRadioClick,
+                            onSaveClick = onSaveClick,
+                            onItemLongClick = onItemLongClick
                         )
                     }
 
@@ -252,11 +349,12 @@ fun ExploreHomeContent(
                                     .padding(vertical = 16.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(24.dp),
-                                    strokeWidth = 2.dp
+                                LoadingIndicator(
+                                    modifier = Modifier.size(24.dp)
                                 )
                             }
+                        } else {
+                            Spacer(modifier = Modifier.height(1.dp))
                         }
                     }
                 }
@@ -266,12 +364,12 @@ fun ExploreHomeContent(
                         val layoutInfo = homeListState.layoutInfo
                         val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                         val total = layoutInfo.totalItemsCount
-                        total > 0 && lastVisible >= total - 3
+                        total > 0 && lastVisible >= total - 4
                     }
                     .distinctUntilChanged()
                     .collect { shouldLoadMore ->
                         if (shouldLoadMore) {
-                            onLoadMoreHomeSections()
+                            currentOnLoadMore()
                         }
                     }
                 }
@@ -297,8 +395,7 @@ fun ExploreHomeContent(
                         )
                         Button(
                             onClick = onRefreshHomeFeed,
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
+                            shapes = ExpressiveButtonTokens.shapes()) {
                             Text("Load Home Feed")
                         }
                     }
@@ -316,10 +413,11 @@ private fun AccountGreetingHost(
     WelcomeGreetingBanner(userName = userProfile?.name)
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 private fun LazyListScope.renderSpotifySectionsHost(
     spotifyAuthState: SpotifyAuthState?,
     spotifySections: List<SpotifyHomeSection>,
+    rowStates: MutableMap<String, LazyListState>,
     onNavigateToSpotifySignIn: () -> Unit,
     onNavigateToSpotifyPlaylist: (String) -> Unit
 ) {
@@ -342,19 +440,37 @@ private fun LazyListScope.renderSpotifySectionsHost(
             items = spotifySections,
             key = { index, section -> "sp_sec_${index}_${section.uri.ifEmpty { section.title?.hashCode()?.toString() ?: "sec" }}" },
             contentType = { _, _ -> "spotify_section" }
-        ) { _, spotifySection ->
+        ) { index, spotifySection ->
+            val spKey = "sp_sec_${index}_${spotifySection.uri.ifEmpty { spotifySection.title?.hashCode()?.toString() ?: "sec" }}"
+            val rowState = rowStates.getOrPut(spKey) {
+                LazyListState(prefetchStrategy = LazyListPrefetchStrategy(nestedPrefetchItemCount = 4))
+            }
             SpotifyHomeSectionRow(
                 section = spotifySection,
-                onPlaylistClick = onNavigateToSpotifyPlaylist
+                onPlaylistClick = onNavigateToSpotifyPlaylist,
+                rowState = rowState
             )
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+private fun buildKeyedYtSections(homeSections: List<HomeSection>): List<Pair<String, HomeSection>> {
+    val seenCounts = HashMap<String, Int>(homeSections.size)
+    return homeSections.map { section ->
+        val base = "yt_sec_${section.browseEndpoint.orEmpty()}_${section.params.orEmpty()}_${section.title.hashCode()}"
+        val count = seenCounts.getOrDefault(base, 0)
+        seenCounts[base] = count + 1
+        val uniqueKey = if (count == 0) base else "${base}_$count"
+        uniqueKey to section
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 private fun LazyListScope.renderYtSections(
-    homeSections: List<HomeSection>,
+    keyedSections: List<Pair<String, HomeSection>>,
+    rowStates: MutableMap<String, LazyListState>,
     currentSongId: String?,
+    currentSongIdProvider: (() -> String?)? = null,
     onSongTouchDown: (OnlineSong) -> Unit,
     onSongClick: (OnlineSong, List<OnlineSong>, Int) -> Unit,
     onAlbumClick: (OnlineAlbum) -> Unit,
@@ -363,12 +479,13 @@ private fun LazyListScope.renderYtSections(
     onSongMenuClick: (OnlineSong) -> Unit,
     onSectionClick: (browseId: String, params: String?, title: String) -> Unit,
     onRadioClick: (SearchItem) -> Unit,
-    onSaveClick: (SearchItem) -> Unit
+    onSaveClick: (SearchItem) -> Unit,
+    onItemLongClick: ((SearchItem) -> Unit)? = null
 ) {
     itemsIndexed(
-        items = homeSections,
-        key = { index, section -> "yt_sec_${index}_${section.browseEndpoint ?: section.title.hashCode()}" },
-        contentType = { _, section ->
+        items = keyedSections,
+        key = { _, (uniqueKey, _) -> uniqueKey },
+        contentType = { _, (_, section) ->
             when {
                 section.title.contains("personalized mix", ignoreCase = true) -> "bento_section"
                 section.title.contains("speed dial", ignoreCase = true) -> "speed_dial_section"
@@ -379,10 +496,15 @@ private fun LazyListScope.renderYtSections(
                 else -> "carousel_section"
             }
         }
-    ) { _, section ->
+    ) { _, (uniqueKey, section) ->
+        val rowState = rowStates.getOrPut(uniqueKey) {
+            LazyListState(prefetchStrategy = LazyListPrefetchStrategy(nestedPrefetchItemCount = 4))
+        }
         HomeSectionRow(
             section = section,
             currentSongId = currentSongId,
+            currentSongIdProvider = currentSongIdProvider,
+            rowState = rowState,
             onSongTouchDown = onSongTouchDown,
             onSongClick = onSongClick,
             onAlbumClick = onAlbumClick,
@@ -391,14 +513,10 @@ private fun LazyListScope.renderYtSections(
             onSongMenuClick = onSongMenuClick,
             onSectionClick = onSectionClick,
             onRadioClick = onRadioClick,
-            onSaveClick = onSaveClick
+            onSaveClick = onSaveClick,
+            onItemLongClick = onItemLongClick
         )
     }
 }
-
-private val NewReleasesGradient = listOf(Color(0xFF2E1A47), Color(0xFF160B24))
-private val ChartsGradient = listOf(Color(0xFF4C1D1D), Color(0xFF240E0E))
-private val MoodsGenresGradient = listOf(Color(0xFF0F3040), Color(0xFF081820))
-private val PodcastsGradient = listOf(Color(0xFF4A1E30), Color(0xFF240F18))
 
 

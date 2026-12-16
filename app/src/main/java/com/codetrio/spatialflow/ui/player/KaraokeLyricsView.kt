@@ -1,10 +1,15 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.player
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -34,7 +39,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -58,6 +62,11 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import com.codetrio.spatialflow.ui.player.share.ShareFlightSource
+import com.codetrio.spatialflow.ui.player.share.ShareLyricsAlignment
+import com.codetrio.spatialflow.ui.player.share.fullBoundsInWindow
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -78,20 +87,23 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -153,6 +165,15 @@ private const val ACTIVE_WORD_LIFT_DP = 1.2f
 private const val LONG_WORD_THRESHOLD_MS = 500L
 private const val MAX_WORD_SCALE_BOOST = 0.065f
 
+// ── Apple Music Line Spring Wave Physics Constants (mass 1, stiffness 100, damping 18) ──
+private const val SPRING_GAMMA = 9.0f
+private const val SPRING_OMEGA = 4.3589f
+private const val SPRING_GAMMA_OVER_OMEGA = 2.06474f
+
+// ── Static Precompiled Regex Singletons for Zero-Allocation Line Tokenizing ──
+private val BRACKET_REGEX = Regex("""^(.+?)\s*((\([^\)]+\)\s*|\[[^\]]+\]\s*|\{[^\}]+\}\s*)+)$""")
+private val WHITESPACE_REGEX = Regex("[ \\t]+")
+
 /**
  * Apple Music-styled High-precision Karaoke Canvas View.
  * Features 35% focus anchoring, first-focus smooth fade-in, manual drag auto-resume,
@@ -170,6 +191,7 @@ fun KaraokeLyricsView(
     contentColor: Color,
     modifier: Modifier = Modifier,
     onLineLongClick: ((LyricLine) -> Unit)? = null,
+    onShareLine: ((LyricLine, ShareFlightSource?) -> Unit)? = null,
     footerContent: @Composable () -> Unit = {}
 ) {
     val coroutineScope = rememberCoroutineScope()
@@ -185,6 +207,7 @@ fun KaraokeLyricsView(
     }
 
     // ── Sub-frame clock state ──
+    val lineCoordinates = remember { mutableMapOf<Int, LayoutCoordinates>() }
     var interpolatedPositionMs by remember { mutableFloatStateOf(currentPositionProvider().toFloat()) }
     val currentPositionMsProvider = remember { { interpolatedPositionMs.toLong() } }
 
@@ -307,26 +330,15 @@ fun KaraokeLyricsView(
         }
     }
 
-    var awaitingFirstFocus by remember(displayLyrics) { mutableStateOf(displayLyrics.isNotEmpty()) }
-    LaunchedEffect(awaitingFirstFocus) {
-        if (!awaitingFirstFocus) return@LaunchedEffect
-        delay(400L)
-        awaitingFirstFocus = false
-    }
-    val firstFocusAlpha by animateFloatAsState(
-        targetValue = if (awaitingFirstFocus) 0f else 1f,
-        animationSpec = tween(
-            durationMillis = if (awaitingFirstFocus) 0 else 200,
-            easing = LinearEasing,
-        ),
-        label = "firstFocusAlpha",
-    )
+    val firstFocusAlpha = 1f
 
     // ── Outer Container with Lyrics and Floating Controls ──
     Box(
         contentAlignment = Alignment.TopCenter,
         modifier = modifier.fillMaxSize()
     ) {
+        val parentDensity = LocalDensity.current
+
         // ── Edge-faded lyrics scroll container with initial first-focus fade ──
         Box(
             modifier = Modifier
@@ -335,35 +347,45 @@ fun KaraokeLyricsView(
                     compositingStrategy = CompositingStrategy.Offscreen
                     alpha = firstFocusAlpha
                 }
-                .drawWithContent {
-                    drawContent()
+                .drawWithCache {
                     val h = size.height
-                    if (h > 0f) {
+                    val fadeBrush = if (h > 0f) {
                         val topFadePx = 54.dp.toPx().coerceAtMost(h * 0.15f)
                         val bottomFadePx = 76.dp.toPx().coerceAtMost(h * 0.22f)
-
                         val topRatio = (topFadePx / h).coerceIn(0f, 0.35f)
                         val bottomRatio = (1f - (bottomFadePx / h)).coerceIn(topRatio, 1f)
-
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0.0f to Color.Transparent,
-                                topRatio to Color.Black,
-                                bottomRatio to Color.Black,
-                                1.0f to Color.Transparent,
-                            ),
-                            blendMode = BlendMode.DstIn
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            topRatio to Color.Black,
+                            bottomRatio to Color.Black,
+                            1.0f to Color.Transparent,
                         )
+                    } else null
+                    onDrawWithContent {
+                        drawContent()
+                        if (fadeBrush != null) {
+                            drawRect(
+                                brush = fadeBrush,
+                                blendMode = BlendMode.DstIn
+                            )
+                        }
                     }
                 }
         ) {
         var previousActiveIndex by remember { mutableIntStateOf(-1) }
+        val stagger = remember(displayLyrics.size) { LyricsStagger(displayLyrics.size + 2) }
+        LaunchedEffect(stagger) { stagger.run() }
+        val minAnchorOffsetPx = with(parentDensity) { 72.dp.toPx() }
 
-        // ── Native Spring Focal Scroll Engine (Pull Effect & Seek Bounce) ──
+        // ── Stagger Focal Scroll Engine (Sliding Up & Pushing Neighbours) ──
         LaunchedEffect(activeIndex, isUserInteracting, displayLyrics) {
-            if (isUserInteracting || displayLyrics.isEmpty() || activeIndex !in displayLyrics.indices) return@LaunchedEffect
+            if (isUserInteracting || displayLyrics.isEmpty() || activeIndex !in displayLyrics.indices) {
+                if (isUserInteracting) stagger.clear()
+                return@LaunchedEffect
+            }
 
-            val isSeek = previousActiveIndex == -1 || activeIndex != previousActiveIndex + 1
+            val isInitial = previousActiveIndex == -1
+            val isSeek = isInitial || abs(activeIndex - previousActiveIndex) > 1
             previousActiveIndex = activeIndex
 
             try {
@@ -371,43 +393,83 @@ fun KaraokeLyricsView(
                 val visibleInfo = listState.layoutInfo
                 val viewportHeight = visibleInfo.viewportSize.height
                 if (viewportHeight <= 0) return@LaunchedEffect
-                val targetOffset = (viewportHeight * 0.28f).toInt()
+                // Viewport anchoring: maxOf(viewportHeight * 0.055f, 72.dp)
+                val targetOffset = maxOf(viewportHeight * 0.055f, minAnchorOffsetPx).toInt()
 
-                val itemInfo = visibleInfo.visibleItemsInfo.firstOrNull { it.index == targetIndexInList }
-                if (itemInfo != null) {
-                    val scrollDistance = (itemInfo.offset - targetOffset).toFloat()
-                    if (abs(scrollDistance) > 3f) {
-                        listState.animateScrollBy(
-                            value = scrollDistance,
-                            animationSpec = if (isSeek) {
-                                spring(
-                                    dampingRatio = Spring.DampingRatioLowBouncy,
-                                    stiffness = Spring.StiffnessMedium,
-                                )
-                            } else {
-                                spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = 85f,
-                                    visibilityThreshold = 0.05f
-                                )
-                            }
-                        )
-                    }
-                } else {
+                if (isInitial) {
+                    stagger.clear()
+                    listState.scrollToItem(targetIndexInList, -targetOffset)
+                    return@LaunchedEffect
+                }
+
+                if (isSeek) {
+                    stagger.clear()
                     val firstVisible = listState.firstVisibleItemIndex
                     val distance = abs(targetIndexInList - firstVisible)
-                    if (distance > 15) {
-                        listState.scrollToItem((targetIndexInList - 2).coerceAtLeast(0), 0)
+                    if (distance > 12) {
+                        val staging = (targetIndexInList + if (targetIndexInList > firstVisible) -4 else 4)
+                            .coerceIn(0, displayLyrics.size)
+                        listState.scrollToItem(staging, 0)
                     }
+                    listState.animateScrollToItem(
+                        index = targetIndexInList,
+                        scrollOffset = -targetOffset
+                    )
+                    return@LaunchedEffect
+                }
+
+                // Sequential line playback: smooth scroll + critically-damped stagger holdBack
+                val itemInfo = visibleInfo.visibleItemsInfo.firstOrNull { it.index == targetIndexInList }
+                if (itemInfo != null) {
+                    // An interlude above the target collapses during this same scroll (same duration & easing),
+                    // and that collapse alone lifts the target by its height; subtract it to avoid overshoot.
+                    val collapsing = visibleInfo.visibleItemsInfo
+                        .filter { it.index in 1 until targetIndexInList && displayLyrics[it.index - 1].isInterlude }
+                        .sumOf { it.size }
+                    val distance = (itemInfo.offset - targetOffset - collapsing).toFloat()
+                    if (abs(distance) > 1.5f) {
+                        stagger.anchorRow = targetIndexInList
+                        listState.scroll {
+                            var previous = 0f
+                            androidx.compose.animation.core.animate(
+                                initialValue = 0f,
+                                targetValue = distance,
+                                animationSpec = tween(
+                                    durationMillis = 780,
+                                    easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+                                )
+                            ) { value, _ ->
+                                val consumed = scrollBy(value - previous)
+                                previous += consumed
+                                if (consumed != 0f) {
+                                    for (item in listState.layoutInfo.visibleItemsInfo) {
+                                        if (item.index > targetIndexInList) {
+                                            stagger.holdBack(item.index, consumed)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    stagger.clear()
                     listState.animateScrollToItem(
                         index = targetIndexInList,
                         scrollOffset = -targetOffset
                     )
                 }
             } catch (_: Exception) {
-                // Ignore scroll interruptions during fast seeks
+                // Ignore scroll interruptions during rapid seeking
             }
         }
+
+        val lineFlightBaseStyle = MaterialTheme.typography.headlineSmall.copy(
+            fontFamily = GoogleSansFlexLyricsActive,
+            fontSize = 32.sp,
+            fontWeight = FontWeight.Bold,
+            lineHeight = 42.sp,
+            letterSpacing = (-0.2).sp
+        )
 
         LazyColumn(
             state = listState,
@@ -416,7 +478,7 @@ fun KaraokeLyricsView(
                 .nestedScroll(nestedScrollConnection),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            item(key = "head_spacer") {
+            item(key = "head_spacer", contentType = "spacer") {
                 Spacer(modifier = Modifier.height(110.dp))
             }
 
@@ -446,37 +508,28 @@ fun KaraokeLyricsView(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .graphicsLayer { clip = false }
+                        .graphicsLayer {
+                            translationY = stagger.lagOf(index + 1)
+                            clip = false
+                        }
                 ) {
                     if (line.isInterlude) {
                         AnimatedVisibility(
                             visible = isInterludeVisible,
-                            enter = slideInVertically(
-                                initialOffsetY = { -it },
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioLowBouncy,
-                                    stiffness = Spring.StiffnessMediumLow
-                                )
-                            ) + fadeIn(
-                                animationSpec = tween(280)
+                            enter = fadeIn(
+                                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
                             ) + expandVertically(
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMediumLow
+                                animationSpec = tween(
+                                    durationMillis = 780,
+                                    easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
                                 )
                             ),
-                            exit = slideOutVertically(
-                                targetOffsetY = { -it },
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMedium
-                                )
-                            ) + fadeOut(
-                                animationSpec = tween(200)
+                            exit = fadeOut(
+                                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
                             ) + shrinkVertically(
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMedium
+                                animationSpec = tween(
+                                    durationMillis = 780,
+                                    easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
                                 )
                             )
                         ) {
@@ -487,13 +540,16 @@ fun KaraokeLyricsView(
                                 nextLineStartMs = lineEndMs,
                                 accentColor = accentColor,
                                 contentColor = contentColor,
+                                density = parentDensity,
                                 onClick = { onSeekTo(line.startTimeMs.toInt()) }
                             )
                         }
                     } else {
+                        val isAlignEnd = line.isRightAligned || isRtlText(line.content)
                         KaraokeLineItem(
                             line = line,
                             isActive = isActive,
+                            isPast = index < activeIndex,
                             distanceFromActive = distanceFromActive,
                             isUserInteracting = isUserInteracting,
                             isRomanizationEnabled = isRomanizationEnabled,
@@ -502,11 +558,32 @@ fun KaraokeLyricsView(
                             lineEndMs = lineEndMs,
                             accentColor = accentColor,
                             contentColor = contentColor,
+                            density = parentDensity,
                             onClick = {
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                 onSeekTo(line.startTimeMs.toInt())
                             },
-                            onLongClick = onLineLongClick?.let { callback -> { callback(line) } }
+                            onLongClick = {
+                                val coords = lineCoordinates[index]
+                                val flightSource = coords?.takeIf { it.isAttached }?.let { attached ->
+                                    ShareFlightSource(
+                                        lyricIndex = index,
+                                        text = line.content,
+                                        style = lineFlightBaseStyle,
+                                        alignment = if (isAlignEnd) ShareLyricsAlignment.END else ShareLyricsAlignment.START,
+                                        textColor = contentColor,
+                                        bounds = { attached.takeIf { it.isAttached }?.fullBoundsInWindow() }
+                                    )
+                                }
+                                if (onShareLine != null) {
+                                    onShareLine(line, flightSource)
+                                } else {
+                                    onLineLongClick?.invoke(line)
+                                }
+                            },
+                            modifier = Modifier.onPlaced { coords ->
+                                lineCoordinates[index] = coords
+                            }
                         )
                     }
                 }
@@ -515,13 +592,20 @@ fun KaraokeLyricsView(
                 BounceSpacer(index = index, activeIndex = activeIndex, listState = listState)
             }
 
-            item(key = "lyrics_footer") {
-                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            item(key = "lyrics_footer", contentType = "footer") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .graphicsLayer {
+                            translationY = stagger.lagOf(displayLyrics.size + 1)
+                        }
+                ) {
                     footerContent()
                 }
             }
 
-            item(key = "footer_spacer") {
+            item(key = "footer_spacer", contentType = "spacer") {
                 Spacer(modifier = Modifier.height(300.dp))
             }
         }
@@ -605,7 +689,7 @@ fun KaraokeLyricsView(
             onClick = {
                 isUserInteracting = false
             },
-            shape = CircleShape,
+            shapes = ExpressiveButtonTokens.shapes(),
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
                 contentColor = MaterialTheme.colorScheme.primary
@@ -621,6 +705,149 @@ fun KaraokeLyricsView(
 }
 }
 
+
+private data class KaraokeTimedSpan(
+    val startMs: Long,
+    val endMs: Long,
+    val startChar: Int,
+    val endChar: Int
+)
+
+/**
+ * Single-Text line sweep for main karaoke lyrics:
+ * 1 base Text + (ONLY on active/sweeping line) 1 Offscreen lit Text with reused Path.rewind()
+ * + DstIn gradient head — eliminating per-word FlowRow + per-word Offscreen FBO lag.
+ */
+@Composable
+private fun KaraokeLineSweepText(
+    words: List<VisualWord>,
+    isLineActive: Boolean,
+    currentPositionMsProvider: () -> Long,
+    softEdgePx: Float,
+    litColor: Color,
+    dimColor: Color,
+    textStyle: TextStyle,
+    modifier: Modifier = Modifier
+) {
+    val (fullText, timedSpans) = remember(words) {
+        val sb = StringBuilder()
+        val spans = ArrayList<KaraokeTimedSpan>(words.size)
+        for (w in words) {
+            val start = sb.length
+            sb.append(w.text)
+            val end = sb.length
+            if (w.isTimed && end > start) {
+                spans.add(
+                    KaraokeTimedSpan(
+                        startMs = w.startTimeMs,
+                        endMs = w.startTimeMs + w.durationMs.coerceAtLeast(1L),
+                        startChar = start,
+                        endChar = end
+                    )
+                )
+            }
+        }
+        sb.toString() to spans
+    }
+
+    val layoutHolder = remember(fullText, textStyle) { arrayOfNulls<TextLayoutResult>(1) }
+    val sungPath = remember { Path() }
+
+    Box(modifier = modifier) {
+        Text(
+            text = fullText,
+            style = textStyle,
+            color = dimColor,
+            softWrap = true,
+            maxLines = Int.MAX_VALUE,
+            onTextLayout = { layoutHolder[0] = it },
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (isLineActive && fullText.isNotEmpty()) {
+            Text(
+                text = fullText,
+                style = textStyle,
+                color = litColor,
+                softWrap = true,
+                maxLines = Int.MAX_VALUE,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        val layout = layoutHolder[0] ?: return@drawWithContent
+                        val pos = currentPositionMsProvider()
+                        val h = computeKaraokeSweepCharHead(pos, timedSpans, fullText.length)
+                        if (h <= 0f) return@drawWithContent
+                        if (h >= fullText.length.toFloat()) {
+                            drawContent()
+                            return@drawWithContent
+                        }
+
+                        val textLen = fullText.length
+                        val headOffset = h.toInt().coerceIn(0, textLen)
+                        val headLine = layout.getLineForOffset(headOffset.coerceAtMost(textLen - 1))
+                        val rtl = layout.getParagraphDirection(headLine) == androidx.compose.ui.text.style.ResolvedTextDirection.Rtl
+                        val flow = if (rtl) -1f else 1f
+
+                        val baseOffset = headOffset.coerceAtMost(textLen - 1)
+                        val frac = (h - headOffset).coerceIn(0f, 1f)
+                        val x0 = layout.getHorizontalPosition(baseOffset, true)
+                        val x1 = if (baseOffset + 1 <= layout.getLineEnd(headLine, true)) {
+                            layout.getHorizontalPosition((baseOffset + 1).coerceAtMost(textLen), true)
+                        } else x0
+                        val headX = x0 + (x1 - x0) * frac
+
+                        val lineTop = layout.getLineTop(headLine)
+                        val lineBottom = layout.getLineBottom(headLine)
+                        val fromX = headX - softEdgePx * flow
+                        val toX = headX + (softEdgePx * 0.25f) * flow
+
+                        sungPath.rewind()
+                        for (l in 0..headLine) {
+                            var left = layout.getLineLeft(l)
+                            var right = layout.getLineRight(l)
+                            if (l == headLine) {
+                                if (rtl) left = maxOf(toX, left) else right = minOf(toX, right)
+                            }
+                            if (right > left) {
+                                sungPath.addRect(Rect(left, layout.getLineTop(l), right, layout.getLineBottom(l)))
+                            }
+                        }
+
+                        clipPath(sungPath) { this@drawWithContent.drawContent() }
+
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0f to Color.Black,
+                                1f to Color.Transparent,
+                                startX = fromX,
+                                endX = toX
+                            ),
+                            topLeft = Offset(minOf(fromX, toX), lineTop),
+                            size = androidx.compose.ui.geometry.Size(abs(toX - fromX).coerceAtLeast(1f), (lineBottom - lineTop).coerceAtLeast(1f)),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+            )
+        }
+    }
+}
+
+private fun computeKaraokeSweepCharHead(posMs: Long, spans: List<KaraokeTimedSpan>, totalLen: Int): Float {
+    if (spans.isEmpty()) return totalLen.toFloat()
+    if (posMs <= spans.first().startMs) return 0f
+    if (posMs >= spans.last().endMs) return totalLen.toFloat()
+    for (s in spans) {
+        if (posMs < s.startMs) return s.startChar.toFloat()
+        if (posMs <= s.endMs) {
+            val dur = (s.endMs - s.startMs).coerceAtLeast(1L)
+            val t = ((posMs - s.startMs).toFloat() / dur).coerceIn(0f, 1f)
+            val smooth = t * t * (3f - 2f * t)
+            return s.startChar + (s.endChar - s.startChar) * smooth
+        }
+    }
+    return totalLen.toFloat()
+}
 
 private data class VisualWord(
     val text: String,
@@ -794,6 +1021,7 @@ private fun AnimatedWord(
 private fun KaraokeLineItem(
     line: LyricLine,
     isActive: Boolean,
+    isPast: Boolean = false,
     distanceFromActive: Int,
     isUserInteracting: Boolean = false,
     isRomanizationEnabled: Boolean = true,
@@ -802,8 +1030,10 @@ private fun KaraokeLineItem(
     lineEndMs: Long,
     accentColor: Color,
     contentColor: Color,
+    density: androidx.compose.ui.unit.Density = LocalDensity.current,
     onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null
+    onLongClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     val isKaraoke = line.isWordByWord && line.words.isNotEmpty()
 
@@ -831,18 +1061,30 @@ private fun KaraokeLineItem(
                     else -> 0.40f
                 }
             }
-            distanceFromActive == 1 -> 0.48f
-            distanceFromActive == 2 -> 0.28f
-            else -> 0.18f
+            isPast -> 0.24f
+            distanceFromActive == 1 -> 0.50f
+            distanceFromActive == 2 -> 0.42f
+            else -> 0.38f
         },
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessLow
+        animationSpec = tween(
+            durationMillis = 600,
+            easing = FastOutSlowInEasing
         ),
         label = "KaraokeAlpha"
     )
 
-    val scale = 1.0f
+    val scale by animateFloatAsState(
+        targetValue = when {
+            isVisuallyActive -> 1.06f
+            isPast -> 0.93f
+            else -> 0.98f
+        },
+        animationSpec = tween(
+            durationMillis = 600,
+            easing = FastOutSlowInEasing
+        ),
+        label = "KaraokeActiveScale"
+    )
 
     val blurRadius by animateDpAsState(
         targetValue = when {
@@ -851,9 +1093,9 @@ private fun KaraokeLineItem(
             distanceFromActive == 2 -> 2.0.dp
             else -> 3.5.dp
         },
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessLow
+        animationSpec = tween(
+            durationMillis = 600,
+            easing = FastOutSlowInEasing
         ),
         label = "KaraokeBlur"
     )
@@ -861,7 +1103,7 @@ private fun KaraokeLineItem(
     // Use TTML-sourced background vocals if available, fall back to bracket regex for plain lyrics
     val bracketMatch = remember(line.content, line.backgroundContent, line.isBackground) {
         if (line.backgroundContent != null || line.isBackground) null
-        else Regex("""^(.+?)\s*((\([^\)]+\)\s*|\[[^\]]+\]\s*|\{[^\}]+\}\s*)+)$""").find(line.content.trim())
+        else BRACKET_REGEX.find(line.content.trim())
     }
 
     val hasValidMainContent = remember(bracketMatch, line.isBackground) {
@@ -967,8 +1209,8 @@ private fun KaraokeLineItem(
                 true
             } else {
                 val pos = currentPositionMsProvider()
-                val hasStarted = pos >= (bgStartMs - 350L)
-                val hasEnded = pos >= (bgEndMs + 350L)
+                val hasStarted = pos >= (bgStartMs - 400L)
+                val hasEnded = pos >= (bgEndMs + 400L)
                 hasStarted && !hasEnded
             }
         }
@@ -983,7 +1225,6 @@ private fun KaraokeLineItem(
     }
     val isBracketActive = isBracketActiveState.value
 
-    val density = LocalDensity.current
     val dimColor = contentColor.copy(alpha = 0.45f)
     val litColor = contentColor
     val bgLitColor = contentColor.copy(alpha = 0.75f)
@@ -991,10 +1232,10 @@ private fun KaraokeLineItem(
 
     val mainTextStyle = MaterialTheme.typography.headlineMedium.copy(
         fontFamily = GoogleSansFlexLyricsActive,
-        fontSize = 42.sp,
-        fontWeight = FontWeight.Medium,
-        lineHeight = 52.sp,
-        letterSpacing = (-0.2).sp,
+        fontSize = 32.sp,
+        fontWeight = if (isVisuallyActive) FontWeight.Bold else FontWeight.SemiBold,
+        lineHeight = 40.sp,
+        letterSpacing = (-0.5).sp,
         platformStyle = PlatformTextStyle(includeFontPadding = false)
     )
 
@@ -1009,7 +1250,7 @@ private fun KaraokeLineItem(
                 if (wStart > lastIdx) {
                     val gapText = mainContent.substring(lastIdx, wStart)
                     if (gapText.isNotEmpty()) {
-                        val cleanGap = if (gapText.all { it.isWhitespace() }) " " else gapText.replace(Regex("[ \\t]+"), " ")
+                        val cleanGap = if (gapText.all { it.isWhitespace() }) " " else gapText.replace(WHITESPACE_REGEX, " ")
                         list.add(VisualWord(text = cleanGap, startTimeMs = 0L, durationMs = 0L, isTimed = false))
                     }
                 }
@@ -1019,7 +1260,7 @@ private fun KaraokeLineItem(
             }
             if (lastIdx < mainContent.length) {
                 val trailingText = mainContent.substring(lastIdx)
-                val cleanTrailing = trailingText.replace(Regex("[ \\t]+"), " ").trimEnd()
+                val cleanTrailing = trailingText.replace(WHITESPACE_REGEX, " ").trimEnd()
                 if (cleanTrailing.isNotEmpty()) {
                     list.add(VisualWord(text = cleanTrailing, startTimeMs = 0L, durationMs = 0L, isTimed = false))
                 }
@@ -1120,7 +1361,7 @@ private fun KaraokeLineItem(
     val isAlignEnd = line.isRightAligned || isRtl
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -1128,11 +1369,17 @@ private fun KaraokeLineItem(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(start = 28.dp, end = 28.dp, top = 10.dp, bottom = 10.dp)
+            .padding(
+                start = if (isAlignEnd) 28.dp else 20.dp,
+                end = if (isAlignEnd) 20.dp else 28.dp,
+                top = 14.dp,
+                bottom = 14.dp
+            )
             .graphicsLayer {
                 this.alpha = alpha
                 scaleX = scale
                 scaleY = scale
+                transformOrigin = TransformOrigin(if (isAlignEnd) 1f else 0f, 0.5f)
                 clip = false
             }
             .blur(blurRadius, edgeTreatment = BlurredEdgeTreatment.Unbounded),
@@ -1140,27 +1387,28 @@ private fun KaraokeLineItem(
     ) {
         // ── 1. Main Text Box ──
         if (isKaraoke) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = if (isAlignEnd) Arrangement.End else Arrangement.Start
-            ) {
-                visualWords.forEachIndexed { wordIndex, word ->
-                    AnimatedWord(
-                        word = word,
-                        wordIndex = wordIndex,
-                        isActive = isVisuallyActive,
-                        currentPositionMsProvider = currentPositionMsProvider,
-                        textColor = litColor,
-                        dimColor = dimColor,
-                        textStyle = mainTextStyle,
-                    )
-                }
-            }
+            KaraokeLineSweepText(
+                words = visualWords,
+                isLineActive = isVisuallyActive,
+                currentPositionMsProvider = currentPositionMsProvider,
+                softEdgePx = with(density) { 18.dp.toPx() },
+                litColor = litColor,
+                dimColor = dimColor,
+                textStyle = mainTextStyle.copy(
+                    textAlign = if (isAlignEnd) TextAlign.End else TextAlign.Start
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
         } else {
+            val animatedLineColor by animateColorAsState(
+                targetValue = if (isVisuallyActive) litColor else dimColor,
+                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+                label = "KaraokeLineColor"
+            )
             Text(
                 text = mainContent,
                 style = mainTextStyle,
-                color = if (isVisuallyActive) litColor else dimColor,
+                color = animatedLineColor,
                 textAlign = if (isAlignEnd) TextAlign.End else TextAlign.Start,
                 softWrap = true,
                 maxLines = Int.MAX_VALUE,
@@ -1367,22 +1615,18 @@ private fun KaraokeLineItem(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Spacer(modifier = Modifier.height(4.dp))
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (isAlignEnd) Arrangement.End else Arrangement.Start
-                    ) {
-                        bracketVisualWords.forEachIndexed { wordIndex, word ->
-                            AnimatedWord(
-                                word = word,
-                                wordIndex = wordIndex + visualWords.size,
-                                isActive = isBracketActive,
-                                currentPositionMsProvider = currentPositionMsProvider,
-                                textColor = bgLitColor,
-                                dimColor = bgDimColor,
-                                textStyle = bracketTextStyle,
-                            )
-                        }
-                    }
+                    KaraokeLineSweepText(
+                        words = bracketVisualWords,
+                        isLineActive = isBracketActive,
+                        currentPositionMsProvider = currentPositionMsProvider,
+                        softEdgePx = with(density) { 14.dp.toPx() },
+                        litColor = bgLitColor,
+                        dimColor = bgDimColor,
+                        textStyle = bracketTextStyle.copy(
+                            textAlign = if (isAlignEnd) TextAlign.End else TextAlign.Start
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -1531,6 +1775,7 @@ private fun InterludeItem(
     nextLineStartMs: Long,
     accentColor: Color,
     contentColor: Color,
+    density: androidx.compose.ui.unit.Density = LocalDensity.current,
     onClick: () -> Unit = {}
 ) {
     val duration = (nextLineStartMs - line.startTimeMs).coerceAtLeast(1)
@@ -1558,7 +1803,6 @@ private fun InterludeItem(
         label = "BreathScale"
     )
 
-    val density = LocalDensity.current
     val interludeStroke = remember(density) {
         Stroke(
             width = with(density) { 3.dp.toPx() },
@@ -1575,7 +1819,7 @@ private fun InterludeItem(
                 indication = null,
                 onClick = onClick
             )
-            .padding(start = 28.dp, end = 24.dp, top = 16.dp, bottom = 16.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -1612,34 +1856,14 @@ private fun BounceSpacer(
     activeIndex: Int,
     listState: LazyListState
 ) {
-    val targetHeightState = remember(index, activeIndex, listState) {
-        derivedStateOf {
-            val targetIndexInList = activeIndex + 1
-            val visibleInfo = listState.layoutInfo
-            val viewportHeight = visibleInfo.viewportSize.height
-            val anchor = viewportHeight * 0.28f
-            val activeItem = visibleInfo.visibleItemsInfo.firstOrNull { it.index == targetIndexInList }
-            val scrollDistance = (activeItem?.offset?.toFloat() ?: anchor) - anchor
-            val visibleCount = visibleInfo.visibleItemsInfo.size.coerceAtLeast(1)
-            val firstVisible = listState.firstVisibleItemIndex
-            val itemIndexInList = index + 1
-            val inWindow = itemIndexInList >= targetIndexInList - 1
-            val weight = if (inWindow) {
-                (1f - ((itemIndexInList - firstVisible).toFloat() / visibleCount.toFloat())).coerceIn(0f, 1f)
-            } else {
-                0f
-            }
-            val thisScroll = (scrollDistance / visibleCount).coerceIn(0f, 16f)
-            if (inWindow) (thisScroll * weight).coerceAtLeast(0f) else 0f
-        }
-    }
-
+    // Keying spacer height on (index, activeIndex) eliminates layout invalidation loops during scroll
+    val isCurrentOrAdjacent = index in (activeIndex - 1)..activeIndex
     val spacerHeight by animateDpAsState(
-        targetValue = targetHeightState.value.dp,
+        targetValue = if (isCurrentOrAdjacent) 8.dp else 6.dp,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = 100f,
-            visibilityThreshold = 0.01.dp
+            stiffness = Spring.StiffnessMedium,
+            visibilityThreshold = 0.5.dp
         ),
         label = "v2BounceSpacer"
     )
@@ -1703,11 +1927,19 @@ private fun drawBackgroundDimEffects(
         return
     }
 
-    val activeWord = lineWords.find { posMs >= it.absoluteStartTimeMs && posMs < (it.absoluteStartTimeMs + it.durationMs) }
-    if (activeWord == null) {
+    var activeWordIdx = -1
+    for (i in lineWords.indices) {
+        val w = lineWords[i]
+        if (posMs >= w.absoluteStartTimeMs && posMs < (w.absoluteStartTimeMs + w.durationMs)) {
+            activeWordIdx = i
+            break
+        }
+    }
+    if (activeWordIdx < 0) {
         drawContent()
         return
     }
+    val activeWord = lineWords[activeWordIdx]
 
     val activeWordStartChar = (activeWord.charRange.first - wordOffset).coerceIn(0, textLength - 1)
     val activeLineIndex = layout.getLineForOffset(activeWordStartChar)
@@ -1717,7 +1949,6 @@ private fun drawBackgroundDimEffects(
         val lineBottom = layout.getLineBottom(lineIdx)
 
         if (lineIdx == activeLineIndex) {
-            val activeWordIdx = lineWords.indexOf(activeWord)
             val bounds = wordBounds.getOrNull(activeWordIdx)
             val wLeft = bounds?.first ?: layout.getLineLeft(lineIdx)
             val wRight = bounds?.second ?: layout.getLineLeft(lineIdx)

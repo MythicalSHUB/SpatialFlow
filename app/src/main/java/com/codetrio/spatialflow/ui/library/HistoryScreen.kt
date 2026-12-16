@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.lazy.rememberLazyListState
 import com.codetrio.spatialflow.ui.components.LiquidGlassActionPill
 import com.codetrio.spatialflow.ui.components.LiquidGlassPillIconButton
 import com.codetrio.spatialflow.ui.components.rememberThrottledBackdrop
@@ -26,12 +28,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -65,6 +63,8 @@ fun HistoryScreen(
     val surfaceColor = MaterialTheme.colorScheme.background
     val historyBackdrop = rememberThrottledBackdrop(surfaceColor)
     val topBarPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp
+    val bottomBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 120.dp
+    val listState = rememberLazyListState()
 
     Box(
         modifier = modifier
@@ -122,8 +122,9 @@ fun HistoryScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topBarPadding, bottom = 120.dp)
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topBarPadding, bottom = bottomBarPadding)
                 ) {
                     itemsIndexed(
                         items = history,

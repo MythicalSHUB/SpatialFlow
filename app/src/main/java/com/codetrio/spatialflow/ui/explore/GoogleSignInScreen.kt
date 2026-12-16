@@ -1,5 +1,10 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.explore
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.IconButtonDefaults
 import android.annotation.SuppressLint
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -17,8 +22,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,7 +36,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -95,8 +102,13 @@ fun GoogleSignInScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            webViewRef?.stopLoading()
-            webViewRef?.destroy()
+            webViewRef?.apply {
+                stopLoading()
+                loadUrl("about:blank")
+                clearHistory()
+                removeAllViews()
+                destroy()
+            }
             webViewRef = null
         }
     }
@@ -130,13 +142,14 @@ fun GoogleSignInScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateUp) {
+                    IconButton(onClick = onNavigateUp, shapes = ExpressiveButtonTokens.iconShapes()) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
                     IconButton(
-                        onClick = { showManualCookieSheet = true }
+                        onClick = { showManualCookieSheet = true },
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(Icons.Default.Key, contentDescription = "Manual Cookie Login", tint = youtubeRed)
                     }
@@ -144,7 +157,8 @@ fun GoogleSignInScreen(
                         onClick = {
                             errorMessage = null
                             webViewRef?.reload()
-                        }
+                        },
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = "Reload Page")
                     }
@@ -156,7 +170,8 @@ fun GoogleSignInScreen(
                             CookieManager.getInstance().removeAllCookies(null)
                             webViewRef?.loadUrl("https://accounts.google.com/ServiceLogin?service=youtube&passive=true&continue=https://music.youtube.com/")
                             SnackbarController.showMessage("Cookies cleared. Refreshing login...")
-                        }
+                        },
+                        shapes = ExpressiveButtonTokens.iconShapes()
                     ) {
                         Icon(Icons.Default.Delete, contentDescription = "Clear Session")
                     }
@@ -171,6 +186,8 @@ fun GoogleSignInScreen(
             modifier = modifier
                 .fillMaxSize()
                 .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
                 .background(MaterialTheme.colorScheme.background)
         ) {
             // Animated Web Load Progress Bar
@@ -257,6 +274,15 @@ fun GoogleSignInScreen(
                                         }
                                     }
 
+                                    override fun onReceivedSslError(
+                                        view: WebView?,
+                                        handler: android.webkit.SslErrorHandler?,
+                                        error: android.net.http.SslError?
+                                    ) {
+                                        handler?.cancel()
+                                        errorMessage = "SSL certificate verification failed. Connection blocked for your security."
+                                    }
+
                                     override fun onReceivedError(
                                         view: WebView?,
                                         errorCode: Int,
@@ -304,7 +330,7 @@ fun GoogleSignInScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
-                                CircularProgressIndicator(color = youtubeRed)
+                                LoadingIndicator(color = youtubeRed)
                                 Text(
                                     "Signing In to YouTube...",
                                     style = MaterialTheme.typography.titleMedium,
@@ -357,7 +383,8 @@ fun GoogleSignInScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     OutlinedButton(
-                                        onClick = { errorMessage = null }
+                                        onClick = { errorMessage = null },
+                                        shapes = ExpressiveButtonTokens.shapes()
                                     ) {
                                         Text("Dismiss")
                                     }
@@ -367,7 +394,8 @@ fun GoogleSignInScreen(
                                             hasSubmittedCookies = false
                                             isLoading = false
                                             webViewRef?.reload()
-                                        }
+                                        },
+                                        shapes = ExpressiveButtonTokens.shapes()
                                     ) {
                                         Text("Retry")
                                     }

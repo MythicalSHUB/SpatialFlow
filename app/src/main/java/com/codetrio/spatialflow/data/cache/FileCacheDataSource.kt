@@ -1,14 +1,17 @@
+@file:OptIn(coil.annotation.ExperimentalCoilApi::class)
+
 package com.codetrio.spatialflow.data.cache
 
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.os.StatFs
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.SimpleCache
 import coil.imageLoader
-import com.bumptech.glide.Glide
-import com.codetrio.spatialflow.data.innertube.InnerTubeClient
+import com.codetrio.spatialflow.data.lyrics.engine.LyricsCacheManager
+import com.codetrio.spatialflow.data.network.NetworkHub
 import com.codetrio.spatialflow.domain.error.DataError
 import com.codetrio.spatialflow.domain.error.EmptyResult
 import com.codetrio.spatialflow.domain.error.Result
@@ -32,14 +35,16 @@ import javax.inject.Provider
 import javax.inject.Singleton
 
 @Singleton
-class FileCacheDataSource @OptIn(UnstableApi::class)
-@Inject constructor(
+@OptIn(UnstableApi::class)
+class FileCacheDataSource @Inject constructor(
     @ApplicationContext private val context: Context,
     private val simpleCacheProvider: Provider<SimpleCache>
 ) : LocalCacheDataSource {
 
     companion object {
         private const val TAG = "FileCacheDataSource"
+        private const val LOW_STORAGE_THRESHOLD_BYTES = 500L * 1024L * 1024L // 500 MB
+        private const val CANVAS_TOTAL_QUOTA_MB = 178 // 128 MB playback cache + 50 MB stream cache
         private val TEMP_FILE_PREFIXES = arrayOf("temp_", "8d_audio_", "8d", "canvas_probe_")
         private val CACHE_SUBDIRS = arrayOf("SpatialFlow_output", "images", "shared_recaps", "8d")
     }
@@ -66,11 +71,11 @@ class FileCacheDataSource @OptIn(UnstableApi::class)
             val imageBytes = getImageCacheBytes()
 
             // 3. Canvas video loops
-            val canvasQuotaBytes = 50L * 1024L * 1024L
+            val canvasQuotaBytes = CANVAS_TOTAL_QUOTA_MB.toLong() * 1024L * 1024L
             val canvasBytes = getCanvasCacheBytes()
 
-            // 4. Network and temp files
-            val networkTempQuotaBytes = 100L * 1024L * 1024L
+            // 4. Network and temp files (InnerTube HTTP + NetworkHub HTTP + Lyrics + temp)
+            val networkTempQuotaBytes = 148L * 1024L * 1024L // 100 MB InnerTube + 32 MB API + 16 MB Lyrics
             val networkTempBytes = getNetworkAndTempBytes()
 
             val categories = mapOf(
@@ -92,14 +97,14 @@ class FileCacheDataSource @OptIn(UnstableApi::class)
                     category = CacheCategory.CANVAS,
                     bytesUsed = canvasBytes,
                     formattedSize = formatSize(canvasBytes),
-                    maxSizeMb = 50,
+                    maxSizeMb = CANVAS_TOTAL_QUOTA_MB,
                     quotaBytes = canvasQuotaBytes
                 ),
                 CacheCategory.NETWORK_TEMP to CategoryCacheInfo(
                     category = CacheCategory.NETWORK_TEMP,
                     bytesUsed = networkTempBytes,
                     formattedSize = formatSize(networkTempBytes),
-                    maxSizeMb = 100,
+                    maxSizeMb = 148,
                     quotaBytes = networkTempQuotaBytes
                 )
             )
@@ -188,15 +193,16 @@ class FileCacheDataSource @OptIn(UnstableApi::class)
     }
 
     private fun clearNetworkTempInternal() {
-        try {
-            InnerTubeClient.httpClient.cache?.evictAll()
-        } catch (e: Exception) {
-            Log.w(TAG, "InnerTube HTTP cache evict error: ${e.message}")
-        }
+        NetworkHub.clearHttpCache()
+        LyricsCacheManager.clearAll(context)
 
         val httpCacheDir = File(context.cacheDir, "http_cache_innertube")
         if (httpCacheDir.exists()) {
             deleteDirectory(httpCacheDir)
+        }
+        val apiCacheDir = File(context.cacheDir, "http_api_cache")
+        if (apiCacheDir.exists()) {
+            deleteDirectory(apiCacheDir)
         }
 
         val cacheDir = context.cacheDir
@@ -248,12 +254,6 @@ class FileCacheDataSource @OptIn(UnstableApi::class)
                 }
             }
 
-            try {
-                Glide.get(context).clearDiskCache()
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to clear Glide disk cache: ${e.message}")
-            }
-
             if (deletedCount > 0) {
                 Log.d(TAG, "Startup cache cleanup: deleted $deletedCount files, freed ${formatSize(freedBytes)}")
             }
@@ -268,13 +268,243 @@ class FileCacheDataSource @OptIn(UnstableApi::class)
         }
     }
 
+    override suspend fun calculateReclaimableBytes(): Long = withContext(Dispatchers.IO) {
+        var reclaimable = 0L
+        val cacheDirs = listOfNotNull(context.cacheDir, context.externalCacheDir)
+        val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+
+        for (cacheDir in cacheDirs) {
+            if (!cacheDir.exists()) continue
+
+            cacheDir.listFiles()?.forEach { file ->
+                if (file.isFile) {
+                    val name = file.name
+                    if (TEMP_FILE_PREFIXES.any { name.startsWith(it) } ||
+                        name.startsWith("transcode_") ||
+                        name.startsWith("share_story_") ||
+                        name.startsWith("lyric_share_") ||
+                        (name.endsWith(".tmp") && file.lastModified() < cutoff)
+                    ) {
+                        reclaimable += file.length()
+                    }
+                }
+            }
+
+            for (subdir in CACHE_SUBDIRS) {
+                val dir = File(cacheDir, subdir)
+                if (dir.exists() && dir.isDirectory) {
+                    reclaimable += getDirSize(dir)
+                }
+            }
+
+            val logsDir = File(cacheDir, "logs")
+            if (logsDir.exists() && logsDir.isDirectory) {
+                logsDir.listFiles()?.forEach { logFile ->
+                    if (logFile.isFile && logFile.lastModified() < cutoff) {
+                        reclaimable += logFile.length()
+                    }
+                }
+            }
+        }
+        reclaimable
+    }
+
+    override suspend fun smartTrimStorage(): Long = withContext(Dispatchers.IO) {
+        var freedBytes = 0L
+        var deletedCount = 0
+        val cacheDirs = listOfNotNull(context.cacheDir, context.externalCacheDir)
+        val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+
+        for (cacheDir in cacheDirs) {
+            if (!cacheDir.exists()) continue
+
+            cacheDir.listFiles()?.forEach { file ->
+                if (file.isFile) {
+                    val name = file.name
+                    if (TEMP_FILE_PREFIXES.any { name.startsWith(it) } ||
+                        name.startsWith("transcode_") ||
+                        name.startsWith("share_story_") ||
+                        name.startsWith("lyric_share_") ||
+                        (name.endsWith(".tmp") && file.lastModified() < cutoff)
+                    ) {
+                        val len = file.length()
+                        if (file.delete()) {
+                            freedBytes += len
+                            deletedCount++
+                        }
+                    }
+                }
+            }
+
+            for (subdir in CACHE_SUBDIRS) {
+                val dir = File(cacheDir, subdir)
+                if (dir.exists() && dir.isDirectory) {
+                    val dirSize = deleteDirectory(dir)
+                    if (dirSize > 0) {
+                        freedBytes += dirSize
+                        deletedCount++
+                    }
+                }
+            }
+
+            val logsDir = File(cacheDir, "logs")
+            if (logsDir.exists() && logsDir.isDirectory) {
+                logsDir.listFiles()?.forEach { logFile ->
+                    if (logFile.isFile && logFile.lastModified() < cutoff) {
+                        val len = logFile.length()
+                        if (logFile.delete()) {
+                            freedBytes += len
+                            deletedCount++
+                        }
+                    }
+                }
+            }
+        }
+
+        try {
+            SongCanvasProvider.clearCache()
+        } catch (_: Exception) {}
+
+        Log.d(TAG, "Storage Smart Trimming completed: removed $deletedCount items, reclaimed ${formatSize(freedBytes)}")
+        refreshCacheSizes()
+        freedBytes
+    }
+
+    override suspend fun autoTrimIfNeeded(): Long = withContext(Dispatchers.IO) {
+        var reclaimed = 0L
+        reclaimed += smartTrimStorageInternal()
+        reclaimed += LyricsCacheManager.trimIfNeeded(context)
+
+        val availBytes = runCatching { StatFs(context.cacheDir.path).availableBytes }
+            .getOrDefault(Long.MAX_VALUE)
+        val lowStorage = availBytes < LOW_STORAGE_THRESHOLD_BYTES
+
+        // Enforce song cache quota (or 50% of quota on low storage)
+        val songMaxMb = prefs.getInt("song_cache_max_size", 256)
+        val songCapBytes = resolveEffectiveCapBytes(songMaxMb, availBytes, defaultUnlimitedMaxMb = 2048L)
+        val targetSongBytes = if (lowStorage) songCapBytes / 2L else songCapBytes
+        reclaimed += trimSimpleCacheToLimit(targetSongBytes)
+
+        // Enforce Canvas cache quota (or 50% on low storage)
+        val targetCanvasBytes = if (lowStorage) 64L * 1024L * 1024L else 128L * 1024L * 1024L
+        runCatching {
+            CanvasArtworkPlaybackCache.init(context)
+            reclaimed += CanvasArtworkPlaybackCache.trimToBytes(targetCanvasBytes)
+        }
+
+        // On low device storage, also trim image disk cache if over half quota
+        if (lowStorage) {
+            val imageMaxMb = prefs.getInt("image_cache_max_size", 128)
+            val imageCapBytes = resolveEffectiveCapBytes(imageMaxMb, availBytes, defaultUnlimitedMaxMb = 2048L) / 2L
+            if (getImageCacheBytes() > imageCapBytes) {
+                runCatching {
+                    val before = getImageCacheBytes()
+                    context.imageLoader.diskCache?.clear()
+                    reclaimed += before
+                }
+            }
+        }
+
+        if (reclaimed > 0L) {
+            Log.d(TAG, "Auto-trim reclaimed ${formatSize(reclaimed)} (lowStorage=$lowStorage)")
+        }
+        refreshCacheSizes()
+        reclaimed
+    }
+
+    private fun smartTrimStorageInternal(): Long {
+        var freedBytes = 0L
+        val cacheDirs = listOfNotNull(context.cacheDir, context.externalCacheDir)
+        val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+
+        for (cacheDir in cacheDirs) {
+            if (!cacheDir.exists()) continue
+            cacheDir.listFiles()?.forEach { file ->
+                if (file.isFile) {
+                    val name = file.name
+                    if (TEMP_FILE_PREFIXES.any { name.startsWith(it) } ||
+                        name.startsWith("transcode_") ||
+                        name.startsWith("share_story_") ||
+                        name.startsWith("lyric_share_") ||
+                        (name.endsWith(".tmp") && file.lastModified() < cutoff)
+                    ) {
+                        val len = file.length()
+                        if (file.delete()) freedBytes += len
+                    }
+                }
+            }
+            for (subdir in CACHE_SUBDIRS) {
+                val dir = File(cacheDir, subdir)
+                if (dir.exists() && dir.isDirectory) {
+                    freedBytes += deleteDirectory(dir)
+                }
+            }
+            val logsDir = File(cacheDir, "logs")
+            if (logsDir.exists() && logsDir.isDirectory) {
+                logsDir.listFiles()?.forEach { logFile ->
+                    if (logFile.isFile && logFile.lastModified() < cutoff) {
+                        val len = logFile.length()
+                        if (logFile.delete()) freedBytes += len
+                    }
+                }
+            }
+        }
+        return freedBytes
+    }
+
+    private fun resolveEffectiveCapBytes(maxSizeMb: Int, availBytes: Long, defaultUnlimitedMaxMb: Long): Long {
+        if (maxSizeMb <= 0) {
+            val tenPercent = (availBytes / 10L).coerceAtLeast(128L * 1024L * 1024L)
+            return minOf(tenPercent, defaultUnlimitedMaxMb * 1024L * 1024L)
+        }
+        return maxSizeMb.toLong() * 1024L * 1024L
+    }
+
+    private fun trimSimpleCacheToLimit(limitBytes: Long): Long {
+        return try {
+            val simpleCache = simpleCacheProvider.get()
+            var currentSpace = simpleCache.cacheSpace
+            if (currentSpace <= limitBytes) return 0L
+
+            var reclaimed = 0L
+            // Evict oldest spans first by touch timestamp
+            val keysByOldest = simpleCache.keys
+                .map { key ->
+                    val oldestTouch = simpleCache.getCachedSpans(key).minOfOrNull { it.lastTouchTimestamp } ?: Long.MAX_VALUE
+                    key to oldestTouch
+                }
+                .sortedBy { it.second }
+
+            for ((key, _) in keysByOldest) {
+                if (currentSpace <= limitBytes) break
+                val before = currentSpace
+                runCatching { simpleCache.removeResource(key) }
+                currentSpace = simpleCache.cacheSpace
+                reclaimed += (before - currentSpace).coerceAtLeast(0L)
+            }
+            reclaimed
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    @Suppress("DEPRECATION")
     override fun trimMemory(level: Int) {
         try {
-            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-                context.imageLoader.memoryCache?.clear()
-                Glide.get(context).trimMemory(level)
-                SongCanvasProvider.clearCache()
-                Log.d(TAG, "Trimmed in-memory image and canvas caches for level: $level")
+            when {
+                level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+                    level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+                    context.imageLoader.memoryCache?.clear()
+                    SongCanvasProvider.clearCache()
+                    Log.d(TAG, "Cleared in-memory image and canvas caches for critical memory level: $level")
+                }
+                level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE ||
+                    level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                    context.imageLoader.memoryCache?.let { memCache ->
+                        memCache.trimMemory(level)
+                    }
+                    Log.d(TAG, "Trimmed in-memory image cache for level: $level")
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "Error trimming memory: ${e.message}")
@@ -322,18 +552,24 @@ class FileCacheDataSource @OptIn(UnstableApi::class)
 
     private fun getNetworkAndTempBytes(): Long {
         var size = 0L
-        // OkHttp InnerTube cache
-        try {
-            InnerTubeClient.httpClient.cache?.let { httpCache ->
-                size += httpCache.size()
-            }
-        } catch (_: Exception) {}
-
-        // Fallback reading http_cache_innertube
         val httpCacheDir = File(context.cacheDir, "http_cache_innertube")
-        if (size == 0L && httpCacheDir.exists()) {
+        if (httpCacheDir.exists()) {
             size += getDirSize(httpCacheDir)
         }
+
+        // NetworkHub HTTP API cache
+        val apiCacheSize = NetworkHub.getHttpCacheSizeBytes()
+        if (apiCacheSize > 0L) {
+            size += apiCacheSize
+        } else {
+            val apiCacheDir = File(context.cacheDir, "http_api_cache")
+            if (apiCacheDir.exists()) {
+                size += getDirSize(apiCacheDir)
+            }
+        }
+
+        // Bounded Lyrics disk cache
+        size += LyricsCacheManager.sizeBytes(context)
 
         // Add transient files
         val cacheDir = context.cacheDir
@@ -380,15 +616,6 @@ class FileCacheDataSource @OptIn(UnstableApi::class)
             context.imageLoader.memoryCache?.clear()
         } catch (e: Exception) {
             Log.w(TAG, "Coil cache clear error: ${e.message}")
-        }
-
-        try {
-            Glide.get(context).clearDiskCache()
-            withContext(Dispatchers.Main) {
-                Glide.get(context).clearMemory()
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Glide cache clear error: ${e.message}")
         }
 
         val imageCacheDir = File(context.cacheDir, "image_cache")

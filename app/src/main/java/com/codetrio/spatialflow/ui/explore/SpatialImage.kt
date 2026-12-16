@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.ui.explore
 
+import android.graphics.Bitmap
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -142,6 +143,8 @@ object SpatialImageDefaults {
     val InnerBorderWidth: Dp = 1.dp
     const val InnerBorderDarkAlpha: Float = 0.15f
     const val InnerBorderLightAlpha: Float = 0.08f
+    private val DefaultDarkInnerBorder = BorderStroke(InnerBorderWidth, Color.White.copy(alpha = InnerBorderDarkAlpha))
+    private val DefaultLightInnerBorder = BorderStroke(InnerBorderWidth, Color.Black.copy(alpha = InnerBorderLightAlpha))
 
     /**
      * Creates a subtle translucent inner border with alpha that provides crisp edge
@@ -152,8 +155,14 @@ object SpatialImageDefaults {
         width: Dp = InnerBorderWidth,
         color: Color = if (isSystemInDarkTheme()) Color.White else Color.Black,
         alpha: Float = if (isSystemInDarkTheme()) InnerBorderDarkAlpha else InnerBorderLightAlpha
-    ): BorderStroke = remember(width, color, alpha) {
-        BorderStroke(width, color.copy(alpha = alpha))
+    ): BorderStroke {
+        if (width == InnerBorderWidth) {
+            if (color == Color.White && alpha == InnerBorderDarkAlpha) return DefaultDarkInnerBorder
+            if (color == Color.Black && alpha == InnerBorderLightAlpha) return DefaultLightInnerBorder
+        }
+        return remember(width, color, alpha) {
+            BorderStroke(width, color.copy(alpha = alpha))
+        }
     }
 }
 
@@ -165,6 +174,15 @@ val LocalSharedShimmer = androidx.compose.runtime.compositionLocalOf<androidx.co
  */
 @Composable
 fun rememberSharedShimmerOffset(): androidx.compose.runtime.State<Float> {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var isResumed by remember(lifecycleOwner) { mutableStateOf(true) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit, lifecycleOwner = lifecycleOwner) {
+        isResumed = true
+        onPauseOrDispose { isResumed = false }
+    }
+    if (!isResumed) {
+        return remember { androidx.compose.runtime.mutableFloatStateOf(-300f) }
+    }
     val transition = rememberInfiniteTransition(label = "shared_shimmer")
     return transition.animateFloat(
         initialValue = -300f,
@@ -238,6 +256,14 @@ fun SpatialImage(
                 .crossfade(if (crossfade) size.crossfadeDurationMs else 0)
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .diskCachePolicy(CachePolicy.ENABLED)
+                .apply {
+                    // RGB_565 hint: saves 50% RAM and GPU upload bandwidth for opaque thumbnails.
+                    // Coil respects this as a preference; hardware bitmaps still take priority
+                    // on supported devices (allowHardware=true overrides on GPU path).
+                    if (size == ImageSemanticSize.ThumbnailSmall || size == ImageSemanticSize.ThumbnailMedium) {
+                        bitmapConfig(Bitmap.Config.RGB_565)
+                    }
+                }
                 .build()
         }
     }
@@ -246,28 +272,21 @@ fun SpatialImage(
     val effectiveShape = shape ?: size.defaultShape()
     val shapeModifier = if (effectiveShape != RectangleShape) Modifier.clip(effectiveShape) else Modifier
 
-    var isLoaded by remember(model) { mutableStateOf(false) }
     val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
-
-    val shimmerModifier = if (!isLoaded && showShimmer) {
-        Modifier.spatialShimmer()
-    } else {
-        Modifier.background(baseColor, effectiveShape)
-    }
-
     val borderModifier = if (innerBorder != null && (effectiveShape != RectangleShape || shape != null)) {
         Modifier.border(innerBorder, effectiveShape)
     } else {
         Modifier
     }
 
+    // Use static background placeholder with zero per-image state flips so scrolling thumbnails never recompose twice.
     AsyncImage(
         model = imageRequest,
         contentDescription = contentDescription,
         imageLoader = finalImageLoader,
         modifier = modifier
             .then(shapeModifier)
-            .then(shimmerModifier)
+            .background(baseColor, effectiveShape)
             .then(borderModifier),
         contentScale = contentScale,
         alignment = alignment,
@@ -276,30 +295,34 @@ fun SpatialImage(
         fallback = fallback,
         colorFilter = colorFilter,
         filterQuality = filterQuality,
-        onLoading = { state ->
-            isLoaded = false
-            onLoading?.invoke(state)
-            onState?.invoke(state)
-        },
-        onSuccess = { state ->
-            isLoaded = true
-            onSuccess?.invoke(state)
-            onState?.invoke(state)
-        },
-        onError = { state ->
-            isLoaded = true
-            onError?.invoke(state)
-            onState?.invoke(state)
-        }
+        onLoading = if (onLoading != null || onState != null) {
+            { state ->
+                onLoading?.invoke(state)
+                onState?.invoke(state)
+            }
+        } else null,
+        onSuccess = if (onSuccess != null || onState != null) {
+            { state ->
+                onSuccess?.invoke(state)
+                onState?.invoke(state)
+            }
+        } else null,
+        onError = if (onError != null || onState != null) {
+            { state ->
+                onError?.invoke(state)
+                onState?.invoke(state)
+            }
+        } else null
     )
 }
 
 /**
- * Isolated active shimmer modifier that only allocates and ticks InfiniteTransition
- * while attached to a currently loading image, with fast 650ms sweep speed.
+ * Shared-clock shimmer modifier; never allocates per-item InfiniteTransitions.
  */
 @Composable
-private fun Modifier.spatialShimmer(): Modifier {
+private fun Modifier.spatialShimmer(
+    shimmerOffsetState: androidx.compose.runtime.State<Float>
+): Modifier {
     val isDark = isSystemInDarkTheme()
     val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
     val midColor = MaterialTheme.colorScheme.surfaceContainerHighest
@@ -309,20 +332,9 @@ private fun Modifier.spatialShimmer(): Modifier {
         Color.White.copy(alpha = 0.85f)
     }
 
-    val sharedShimmer = LocalSharedShimmer.current
-    val fallbackTransition = if (sharedShimmer == null) rememberInfiniteTransition(label = "SpatialImageShimmer") else null
-    val localOffset = fallbackTransition?.animateFloat(
-        initialValue = -300f,
-        targetValue = 1200f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 650, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "ShimmerTranslate"
-    )
-    val shimmerOffsetState = sharedShimmer ?: localOffset ?: remember { mutableStateOf(0f) }
-
-    val colors = listOf(baseColor, midColor, beamColor, midColor, baseColor)
+    val colors = remember(baseColor, midColor, beamColor) {
+        listOf(baseColor, midColor, beamColor, midColor, baseColor)
+    }
 
     return this.drawWithCache {
         onDrawBehind {

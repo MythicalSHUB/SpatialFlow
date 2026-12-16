@@ -77,6 +77,8 @@ fun SongStoryCard(
         // Ambient Fluid Blur Background Layer
         AppleMusicBackground(
             song = song,
+            allowCanvas = false,
+            allowImmersiveForeground = false,
             modifier = Modifier.fillMaxSize()
         )
 

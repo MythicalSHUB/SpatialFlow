@@ -3,6 +3,7 @@
     ExperimentalMaterial3ExpressiveApi::class,
     ExperimentalMaterial3Api::class
 )
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 
 package com.codetrio.spatialflow.ui.explore
 
@@ -11,7 +12,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.widget.Toast
+import com.codetrio.spatialflow.ui.SnackbarController
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -39,11 +40,13 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import com.codetrio.spatialflow.ui.theme.stableStatusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,7 +70,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ExperimentalMaterial3Api
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -76,17 +81,19 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -108,6 +115,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -132,12 +140,40 @@ import com.codetrio.spatialflow.data.innertube.PlaylistPage
 import com.codetrio.spatialflow.data.innertube.SearchItem
 import com.codetrio.spatialflow.data.innertube.toSongItem
 import com.codetrio.spatialflow.model.SongItem
-import com.codetrio.spatialflow.ui.components.ExplicitBadge
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.util.lerp
+import androidx.compose.material.icons.rounded.Explicit
 import com.codetrio.spatialflow.ui.components.LiquidGlassActionPill
 import com.codetrio.spatialflow.ui.components.LiquidGlassPillIconButton
+import com.codetrio.spatialflow.ui.components.LiquidGlassPressSpring
 import com.codetrio.spatialflow.ui.components.SwipeToEnqueueContainer
+import com.codetrio.spatialflow.ui.components.LiquidGlassShaderStyle
+import com.codetrio.spatialflow.ui.components.rememberLiquidGlassSettings
 import com.codetrio.spatialflow.ui.components.rememberThrottledBackdrop
 import com.codetrio.spatialflow.ui.components.throttledLayerBackdrop
+import com.codetrio.spatialflow.ui.theme.LocalAppBackdrop
+import com.codetrio.spatialflow.ui.theme.LocalAppHazeState
+import com.shashwat.liquidass.Backdrop
+import com.shashwat.liquidass.drawBackdrop
+import com.shashwat.liquidass.effects.blur
+import com.shashwat.liquidass.effects.colorControls
+import com.shashwat.liquidass.effects.ios27Glass
+import com.shashwat.liquidass.effects.lens
+import com.shashwat.liquidass.effects.vibrancy
+import dev.chrisbanes.haze.HazeDefaults
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.hazeEffect
+import kotlinx.coroutines.launch
 import com.codetrio.spatialflow.ui.dialogs.PlaylistDownloadBottomSheet
 import com.codetrio.spatialflow.ui.player.ExtractedPaletteColors
 import com.codetrio.spatialflow.ui.player.PlayerColorExtractor
@@ -217,9 +253,9 @@ enum class DetailEntityType {
 fun AppleMusicAudioBadges(
     year: Int?,
     songCountText: String?,
+    modifier: Modifier = Modifier,
     showDolbyAtmos: Boolean = false,
-    showLossless: Boolean = false,
-    modifier: Modifier = Modifier
+    showLossless: Boolean = false
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -321,91 +357,125 @@ fun AppleMusicAlbumActionRow(
     val haptic = LocalHapticFeedback.current
     val isDark = androidx.compose.foundation.isSystemInDarkTheme()
 
-    Row(
+    val shuffleInteraction = remember { MutableInteractionSource() }
+    val playInteraction = remember { MutableInteractionSource() }
+    val radioInteraction = remember { MutableInteractionSource() }
+
+    ButtonGroup(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically
+        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+        expandedRatio = 0.22f,
+        overflowIndicator = {}
     ) {
-        // 1. Shuffle (Circular Tonal Button)
-        FilledTonalIconButton(
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onShuffleClick()
-            },
-            modifier = Modifier.size(48.dp),
-            shape = CircleShape,
-            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
-                contentColor = MaterialTheme.colorScheme.onSurface
-            )
-        ) {
-            Icon(
-                imageVector = Icons.Default.Shuffle,
-                contentDescription = "Shuffle",
-                modifier = Modifier.size(22.dp)
-            )
-        }
-
-        // 2. Play (Prominent Stadium Pill)
-        val playContainer = if (isDark) Color(0xFFF2F2F2) else MaterialTheme.colorScheme.primary
-        val playContent = if (isDark) Color(0xFF101010) else MaterialTheme.colorScheme.onPrimary
-
-        Button(
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onPlayClick()
-            },
-            modifier = Modifier
-                .height(48.dp)
-                .widthIn(min = 156.dp),
-            shape = CircleShape,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = playContainer,
-                contentColor = playContent
-            ),
-            contentPadding = PaddingValues(horizontal = 24.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    painter = painterResource(id = com.codetrio.spatialflow.R.drawable.ic_play),
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Play",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
+        val groupScope = this
+        // 1. Shuffle (Circular Tonal Button -> Squircle on press + animateWidth)
+        customItem(
+            buttonGroupContent = {
+                FilledTonalIconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onShuffleClick()
+                    },
+                    interactionSource = shuffleInteraction,
+                    modifier = with(groupScope) {
+                        Modifier
+                            .animateWidth(shuffleInteraction)
+                            .size(48.dp)
+                    },
+                    shapes = ExpressiveButtonTokens.iconShapes(),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+                        contentColor = MaterialTheme.colorScheme.onSurface
                     )
-                )
-            }
-        }
-
-        // 3. Radio (Circular Tonal Button)
-        FilledTonalIconButton(
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onRadioClick()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shuffle,
+                        contentDescription = "Shuffle",
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             },
-            modifier = Modifier.size(48.dp),
-            shape = CircleShape,
-            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
-                contentColor = MaterialTheme.colorScheme.onSurface
-            )
-        ) {
-            Icon(
-                painter = painterResource(id = com.codetrio.spatialflow.R.drawable.ic_radio),
-                contentDescription = "Start Radio",
-                modifier = Modifier.size(22.dp)
-            )
-        }
+            menuContent = {}
+        )
+
+        // 2. Play (Prominent Stadium Pill -> Squircle on press + animateWidth)
+        customItem(
+            buttonGroupContent = {
+                val playContainer = if (isDark) Color(0xFFF2F2F2) else MaterialTheme.colorScheme.primary
+                val playContent = if (isDark) Color(0xFF101010) else MaterialTheme.colorScheme.onPrimary
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onPlayClick()
+                    },
+                    interactionSource = playInteraction,
+                    modifier = with(groupScope) {
+                        Modifier
+                            .animateWidth(playInteraction)
+                            .height(48.dp)
+                            .widthIn(min = 156.dp)
+                    },
+                    shapes = ExpressiveButtonTokens.shapes(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = playContainer,
+                        contentColor = playContent
+                    ),
+                    contentPadding = PaddingValues(horizontal = 24.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(id = com.codetrio.spatialflow.R.drawable.ic_play),
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Play",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                        )
+                    }
+                }
+            },
+            menuContent = {}
+        )
+
+        // 3. Radio (Circular Tonal Button -> Squircle on press + animateWidth)
+        customItem(
+            buttonGroupContent = {
+                FilledTonalIconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRadioClick()
+                    },
+                    interactionSource = radioInteraction,
+                    modifier = with(groupScope) {
+                        Modifier
+                            .animateWidth(radioInteraction)
+                            .size(48.dp)
+                    },
+                    shapes = ExpressiveButtonTokens.iconShapes(),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    )
+                ) {
+                    Icon(
+                        painter = painterResource(id = com.codetrio.spatialflow.R.drawable.ic_radio),
+                        contentDescription = "Start Radio",
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            },
+            menuContent = {}
+        )
     }
 }
 
@@ -538,7 +608,12 @@ fun AppleMusicAlbumTrackItem(
                         )
                         if (song.isExplicit) {
                             Spacer(modifier = Modifier.width(6.dp))
-                            ExplicitBadge(size = 12.dp)
+                            Icon(
+                                imageVector = Icons.Rounded.Explicit,
+                                contentDescription = "Explicit",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                modifier = Modifier.size(16.dp)
+                            )
                         }
                     }
 
@@ -565,7 +640,8 @@ fun AppleMusicAlbumTrackItem(
                 // More Options
                 IconButton(
                     onClick = onMenuClick,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(36.dp),
+                    shapes = ExpressiveButtonTokens.iconShapes()
                 ) {
                     Icon(
                         imageVector = Icons.Default.MoreVert,
@@ -594,8 +670,8 @@ fun AppleMusicAlbumFooter(
     trackCount: Int,
     year: Int?,
     songs: List<OnlineSong>,
-    isLossless: Boolean = true,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLossless: Boolean = true
 ) {
     val totalSeconds = remember(songs) {
         songs.sumOf { song ->
@@ -668,7 +744,7 @@ fun AlbumDetailView(
     val isLosslessEnabled = remember(context) {
         com.codetrio.spatialflow.util.QualityModeSelector.isLosslessStreamingEnabled(context)
     }
-    val isAtmosActive by com.codetrio.spatialflow.audio.dolby.DolbyAtmosManager.isAtmosActive.collectAsState()
+    val isAtmosActive by com.codetrio.spatialflow.audio.dolby.DolbyAtmosManager.isAtmosActive.collectAsStateWithLifecycle()
 
     val mainArtist = remember(albumPage.album.artists) { albumPage.album.artists.firstOrNull() }
     val artistSubtitle = remember(albumPage.album.artists) {
@@ -727,12 +803,13 @@ fun AlbumDetailView(
             }
         }
     ) {
-        item {
+        item(key = "album-top-spacer", contentType = "spacer") {
             Spacer(modifier = Modifier.height(10.dp))
         }
         itemsIndexed(
             items = albumPage.songs,
-            key = { index, song -> "album-song-${index}-${song.videoId}" }
+            key = { index, song -> "album-song-${index}-${song.videoId}" },
+            contentType = { _, _ -> "album_track" }
         ) { index, song ->
             val isPlaying = song.videoId == currentOnlineSong?.videoId
             AppleMusicAlbumTrackItem(
@@ -744,7 +821,7 @@ fun AlbumDetailView(
                 onMenuClick = { onSongMenuClick(song) }
             )
         }
-        item(key = "album-footer") {
+        item(key = "album-footer", contentType = "album_footer") {
             AppleMusicAlbumFooter(
                 trackCount = albumPage.songs.size,
                 year = albumPage.album.year,
@@ -853,7 +930,7 @@ fun PlaylistDetailView(
             }
         }
     ) {
-        item {
+        item(key = "playlist-top-spacer", contentType = "spacer") {
             Spacer(modifier = Modifier.height(10.dp))
         }
         itemsIndexed(
@@ -877,22 +954,21 @@ fun PlaylistDetailView(
             )
         }
         if (!playlistPage.continuation.isNullOrBlank()) {
-            item(key = "playlist-loading-more-indicator") {
+            item(key = "playlist-loading-more-indicator", contentType = "loading_more") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    androidx.compose.material3.CircularProgressIndicator(
+                    LoadingIndicator(
                         modifier = Modifier.size(24.dp),
-                        strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
             }
         }
-        item(key = "playlist-footer") {
+        item(key = "playlist-footer", contentType = "playlist_footer") {
             AppleMusicAlbumFooter(
                 trackCount = playlistPage.songs.size,
                 year = null,
@@ -1132,8 +1208,8 @@ fun extractRichHeroColors(
  * - Card with SpatialShapes.ExtraLarge and 20dp padding
  * - Header row with "LATEST RELEASE" pill badge and release type label
  * - Main content row with 80dp artwork (SpatialShapes.MediumLarge) and Title/Subtitle
- * - Expressive action row with spring-morphing "Go to Album" Button (weight 1f, 48dp)
- *   and companion quick-play FilledTonalIconButton (48dp)
+ * - Expressive action row with spring-morphing "Go to Album" Button (weight 1f, 48dp, shapes = ExpressiveButtonTokens.shapes())
+ *   and companion quick-play FilledTonalIconButton (48dp, shapes = ExpressiveButtonTokens.iconShapes())
  * - Dynamically themed using colors extracted from the artist's thumbnail
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -1143,12 +1219,12 @@ fun ArtistLatestReleaseCard(
     releaseDateOrType: String,
     categoryType: String,
     thumbnailUrl: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     artistThumbnailUrl: String? = null,
     artistName: String? = null,
     isExplicit: Boolean = false,
-    onClick: () -> Unit,
-    onPlayClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onPlayClick: (() -> Unit)? = null
 ) {
     val haptic = LocalHapticFeedback.current
     val isDark = androidx.compose.foundation.isSystemInDarkTheme()
@@ -1272,7 +1348,13 @@ fun ArtistLatestReleaseCard(
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         if (isExplicit) {
-                            ExplicitBadge()
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Explicit,
+                                contentDescription = "Explicit",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
 
@@ -1393,9 +1475,9 @@ fun AppleMusicLatestReleaseCard(
     releaseDateOrType: String,
     categoryType: String,
     thumbnailUrl: String?,
-    artistThumbnailUrl: String? = null,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    artistThumbnailUrl: String? = null
 ) {
     ArtistLatestReleaseCard(
         title = title,
@@ -1422,9 +1504,11 @@ fun ArtistOptionsBottomSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BottomSheetDefaults.DragHandle() },
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -1533,7 +1617,7 @@ fun ArtistOptionsBottomSheet(
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         val clip = ClipData.newPlainText("Artist Name", artistName)
                         clipboard?.setPrimaryClip(clip)
-                        Toast.makeText(context, "Copied \"$artistName\" to clipboard", Toast.LENGTH_SHORT).show()
+                        SnackbarController.showMessage("Copied \"$artistName\" to clipboard")
                         onDismiss()
                     },
                     leadingContent = {
@@ -1568,7 +1652,7 @@ fun ArtistOptionsBottomSheet(
                         val blocked = prefs.getStringSet("blocked_artists", emptySet())?.toMutableSet() ?: mutableSetOf()
                         blocked.add(artistName)
                         prefs.edit().putStringSet("blocked_artists", blocked).apply()
-                        Toast.makeText(context, "Won't recommend $artistName anymore", Toast.LENGTH_SHORT).show()
+                        SnackbarController.showMessage("Won't recommend $artistName anymore")
                         onDismiss()
                     },
                     leadingContent = {
@@ -1694,7 +1778,7 @@ fun ArtistDetailView(
         artistName = artistPage.artist.title,
         entityId = artistPage.artist.browseId,
         onBack = onBack,
-        headerActions = {
+        heroActions = { canvasBackdrop ->
             val allArtistSongs = remember(artistPage.sections) {
                 artistPage.sections.flatMap { it.items }
                     .filterIsInstance<SearchItem.Song>().map { it.song }
@@ -1709,72 +1793,66 @@ fun ArtistDetailView(
                 }
             }
 
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.Start
-            ) {
-                // Follow / Subscribe Pill Chip (Apple Music Style)
-                if (onSubscribeClick != null) {
-                    val isSub = isSubscribed
-                    Surface(
-                        onClick = { onSubscribeClick(artistPage.artist.browseId) },
-                        shape = CircleShape,
-                        color = if (isSub) {
-                            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.90f)
-                        } else {
-                            primaryColor.copy(alpha = 0.18f)
-                        },
-                        contentColor = if (isSub) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            primaryColor
-                        },
-                        modifier = Modifier
-                            .align(Alignment.Start)
-                            .height(34.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                        ) {
-                            if (isSub) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                            }
-                            Text(
-                                text = if (isSub) "Following" else "+ Follow",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                            )
-                        }
+            ArtistLiquidGlassConnectedButtons(
+                onPlayClick = {
+                    if (allArtistSongs.isNotEmpty()) {
+                        onSongClick(allArtistSongs.first(), allArtistSongs, 0)
                     }
-                    Spacer(modifier = Modifier.height(14.dp))
+                },
+                onRadioClick = {
+                    if (allArtistSongs.isNotEmpty()) {
+                        onStartRadioClick?.invoke(allArtistSongs.random().videoId)
+                    }
+                },
+                primaryColor = primaryColor,
+                onPrimaryColor = onPrimaryColor,
+                backdrop = canvasBackdrop
+            )
+        },
+        headerActions = {
+            val primaryColor = artistDynamicColors.primary
+            // Follow / Subscribe Pill Chip (Apple Music Style)
+            if (onSubscribeClick != null) {
+                val isSub = isSubscribed
+                Surface(
+                    onClick = { onSubscribeClick(artistPage.artist.browseId) },
+                    shape = CircleShape,
+                    color = if (isSub) {
+                        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.90f)
+                    } else {
+                        primaryColor.copy(alpha = 0.18f)
+                    },
+                    contentColor = if (isSub) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        primaryColor
+                    },
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        if (isSub) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        Text(
+                            text = if (isSub) "Following" else "+ Follow",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
                 }
-
-                // ── MATERIAL 3 EXPRESSIVE CONNECTED BUTTONS (Center Bottom) ──
-                ArtistExpressiveConnectedButtons(
-                    onPlayClick = {
-                        if (allArtistSongs.isNotEmpty()) {
-                            onSongClick(allArtistSongs.first(), allArtistSongs, 0)
-                        }
-                    },
-                    onRadioClick = {
-                        if (allArtistSongs.isNotEmpty()) {
-                            onStartRadioClick?.invoke(allArtistSongs.random().videoId)
-                        }
-                    },
-                    primaryColor = primaryColor,
-                    onPrimaryColor = onPrimaryColor
-                )
             }
         }
     ) {
         // ── Free-flowing Artist Biography / Description (Zero Container / Pure Clean Text) ──
         if (!artistPage.description.isNullOrBlank()) {
-            item(key = "artist-biography-description") {
+            item(key = "artist-biography-description", contentType = "artist_bio") {
                 FreeArtistDescription(
                     description = artistPage.description,
                     modifier = Modifier
@@ -1786,7 +1864,7 @@ fun ArtistDetailView(
 
         // ── Hero "LATEST RELEASE" Highlight Card ──
         if (latestReleaseItem != null) {
-            item(key = "artist-latest-release-card") {
+            item(key = "artist-latest-release-card", contentType = "artist_latest_release") {
                 when (latestReleaseItem) {
                     is SearchItem.Album -> {
                         ArtistLatestReleaseCard(
@@ -1824,7 +1902,7 @@ fun ArtistDetailView(
         artistPage.sections.forEachIndexed { secIdx, section ->
             val isTopSongs = section.title.contains("song", ignoreCase = true)
             if (isTopSongs) {
-                item {
+                item(key = "artist_sec_${secIdx}_top_songs_header", contentType = "section_header") {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1867,7 +1945,7 @@ fun ArtistDetailView(
                 val songChunks = songs.take(5).chunked(columns)
 
                 songChunks.forEachIndexed { chunkIdx, chunk ->
-                    item(key = "artist_sec_${secIdx}_top_songs_$chunkIdx") {
+                    item(key = "artist_sec_${secIdx}_top_songs_$chunkIdx", contentType = "artist_top_song_row") {
                         Row(modifier = Modifier.fillMaxWidth()) {
                             chunk.forEachIndexed { colIdx, item ->
                                 val song = item.song
@@ -1890,7 +1968,10 @@ fun ArtistDetailView(
                     }
                 }
             } else {
-                item {
+                item(
+                    key = "artist_sec_${secIdx}_${section.browseEndpoint ?: section.title.hashCode()}",
+                    contentType = "home_section_row"
+                ) {
                     HomeSectionRow(
                         section = section,
                         currentSongId = currentOnlineSong?.videoId,
@@ -1912,6 +1993,7 @@ fun ArtistDetailView(
 /**
  * Adaptive container that hosts both optimized 2-pane landscape layout and hero parallax portrait layout.
  */
+@OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 fun AdaptiveDetailContainer(
     isLandscape: Boolean,
@@ -1924,6 +2006,7 @@ fun AdaptiveDetailContainer(
     artistName: String? = null,
     entityId: String? = null,
     headerActions: @Composable (() -> Unit)? = null,
+    heroActions: @Composable ((Backdrop?) -> Unit)? = null,
     onSubtitleClick: (() -> Unit)? = null,
     onDownloadClick: (() -> Unit)? = null,
     onBack: () -> Unit,
@@ -1946,10 +2029,10 @@ fun AdaptiveDetailContainer(
         } else null
     }
 
-    val lazyListState = remember(detailKey) {
-        androidx.compose.foundation.lazy.LazyListState(
-            firstVisibleItemIndex = savedScrollPosition?.first ?: 0,
-            firstVisibleItemScrollOffset = savedScrollPosition?.second ?: 0
+    val lazyListState = key(detailKey) {
+        rememberLazyListState(
+            initialFirstVisibleItemIndex = savedScrollPosition?.first ?: 0,
+            initialFirstVisibleItemScrollOffset = savedScrollPosition?.second ?: 0
         )
     }
 
@@ -2081,6 +2164,7 @@ fun AdaptiveDetailContainer(
     }
 
     val detailBackdrop = rememberThrottledBackdrop(dynamicSurface)
+    val artistCanvasBackdrop = rememberThrottledBackdrop(dynamicSurface)
 
     val isCanvasPlayable by remember {
         derivedStateOf {
@@ -2127,7 +2211,7 @@ fun AdaptiveDetailContainer(
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .statusBarsPadding()
+                            .stableStatusBarsPadding()
                             .padding(start = 16.dp, end = 24.dp, top = 16.dp, bottom = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(24.dp)
                     ) {
@@ -2197,6 +2281,15 @@ fun AdaptiveDetailContainer(
                                     headerActions()
                                 }
                             }
+                            if (heroActions != null) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    heroActions(null)
+                                }
+                            }
                         }
 
                         // Right Pane: Content List
@@ -2216,7 +2309,7 @@ fun AdaptiveDetailContainer(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .statusBarsPadding()
+                        .stableStatusBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -2274,9 +2367,10 @@ fun AdaptiveDetailContainer(
             }
         } else {
             // --- PORTRAIT: APPLE MUSIC PROGRESSIVE BLUR DIFFUSION HERO WITH FLOATING LIQUID GLASS CONTROLS ---
-            val configuration = LocalConfiguration.current
             val density = LocalDensity.current
-            val screenHeightDp = configuration.screenHeightDp.dp
+            val containerSize = LocalWindowInfo.current.containerSize
+            val screenWidthDp = with(density) { containerSize.width.toDp() }
+            val screenHeightDp = with(density) { containerSize.height.toDp() }
 
             val hasMotion = showAnimatedArt && !isPlayerExpanded && canvasArtwork != null
             val hasVerticalMotion = hasMotion && !canvasArtwork?.preferredVerticalAnimationUrl.isNullOrBlank()
@@ -2285,8 +2379,8 @@ fun AdaptiveDetailContainer(
             val isArtist = entityType == DetailEntityType.ARTIST
             val isAlbum = entityType == DetailEntityType.ALBUM
 
-            val artistHeroCardHeight = remember(configuration.screenWidthDp) {
-                (configuration.screenWidthDp.dp * (4f / 3f)).coerceAtLeast(460.dp)
+            val artistHeroCardHeight = remember(screenWidthDp) {
+                (screenWidthDp * (4f / 3f)).coerceAtLeast(460.dp)
             }
             val artistTotalHeroHeight = artistHeroCardHeight
 
@@ -2351,6 +2445,7 @@ fun AdaptiveDetailContainer(
                                 .fillMaxWidth()
                                 .height(artistHeroCardHeight)
                                 .clip(artistBottomRoundedShape)
+                                .throttledLayerBackdrop(artistCanvasBackdrop)
                         ) {
                             if (!thumbnailUrl.isNullOrBlank()) {
                                 SpatialImage(
@@ -2379,6 +2474,23 @@ fun AdaptiveDetailContainer(
                                         .clip(artistBottomRoundedShape)
                                 )
                             }
+
+                            // Subtle dark gradient scrim at the bottom of the canvas so white icons/text on the liquid glass buttons are always 100% readable
+                            val artistBottomScrim = remember {
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.55f)
+                                    )
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(140.dp)
+                                    .align(Alignment.BottomCenter)
+                                    .background(artistBottomScrim)
+                            )
                         }
                     } else {
                         // Static Backdrop (Albums & Playlists)
@@ -2411,30 +2523,31 @@ fun AdaptiveDetailContainer(
                         }
 
                         // Apple Music Progressive Diffusion Scrim
+                        val diffusionScrimBrush = remember(isAlbum, dynamicSurface) {
+                            Brush.verticalGradient(
+                                *(if (isAlbum) {
+                                    arrayOf(
+                                        0.00f to Color.Transparent,
+                                        0.18f to Color.Transparent,
+                                        0.48f to dynamicSurface.copy(alpha = 0.35f),
+                                        0.76f to dynamicSurface.copy(alpha = 0.82f),
+                                        1.00f to dynamicSurface
+                                    )
+                                } else {
+                                    arrayOf(
+                                        0.00f to Color.Transparent,
+                                        0.30f to Color.Transparent,
+                                        0.60f to dynamicSurface.copy(alpha = 0.50f),
+                                        0.82f to dynamicSurface.copy(alpha = 0.85f),
+                                        1.00f to dynamicSurface
+                                    )
+                                })
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        *(if (isAlbum) {
-                                            arrayOf(
-                                                0.00f to Color.Transparent,
-                                                0.18f to Color.Transparent,
-                                                0.48f to dynamicSurface.copy(alpha = 0.35f),
-                                                0.76f to dynamicSurface.copy(alpha = 0.82f),
-                                                1.00f to dynamicSurface
-                                            )
-                                        } else {
-                                            arrayOf(
-                                                0.00f to Color.Transparent,
-                                                0.30f to Color.Transparent,
-                                                0.60f to dynamicSurface.copy(alpha = 0.50f),
-                                                0.82f to dynamicSurface.copy(alpha = 0.85f),
-                                                1.00f to dynamicSurface
-                                            )
-                                        })
-                                    )
-                                )
+                                .background(diffusionScrimBrush)
                         )
                     }
                 }
@@ -2445,14 +2558,25 @@ fun AdaptiveDetailContainer(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 120.dp)
                 ) {
-                    // Item 0: Hero Header containing Title, Subtitle, and Action Buttons (or Spacer for Artist)
-                    item(key = "detail-hero-header") {
+                    // Item 0: Hero Header containing Title, Subtitle, and Action Buttons (or Hero Actions for Artist)
+                    item(key = "detail-hero-header", contentType = "detail_hero_header") {
                         if (isArtist) {
-                            Spacer(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(heroHeightDp)
-                            )
+                                    .height(heroHeightDp),
+                                contentAlignment = Alignment.BottomCenter
+                            ) {
+                                if (heroActions != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 20.dp)
+                                    ) {
+                                        heroActions(artistCanvasBackdrop)
+                                    }
+                                }
+                            }
                         } else {
                             Box(
                                 modifier = Modifier
@@ -2521,7 +2645,7 @@ fun AdaptiveDetailContainer(
 
                     // ── For Artist: Metadata and Actions Cleanly Below 3:4 Hero Art ──
                     if (isArtist) {
-                        item(key = "artist-header-metadata") {
+                        item(key = "artist-header-metadata", contentType = "artist_header_metadata") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2576,7 +2700,7 @@ fun AdaptiveDetailContainer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
+                    .stableStatusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -2735,7 +2859,8 @@ fun ArtistTopSongItem(
         }
         IconButton(
             onClick = onMenuClick,
-            modifier = Modifier.size(36.dp)
+            modifier = Modifier.size(36.dp),
+            shapes = ExpressiveButtonTokens.iconShapes()
         ) {
             Icon(
                 imageVector = Icons.Default.MoreVert,
@@ -2816,7 +2941,7 @@ fun ArtistDetailScreenSkeleton() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .statusBarsPadding()
+                        .stableStatusBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -3010,7 +3135,7 @@ fun AlbumGridScreenSkeleton() {
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
                 .verticalScroll(rememberScrollState())
-                .statusBarsPadding()
+                .stableStatusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             // Header Top Bar
@@ -3099,7 +3224,7 @@ fun SongListScreenSkeleton() {
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
                 .verticalScroll(rememberScrollState())
-                .statusBarsPadding()
+                .stableStatusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             // Header Top Bar
@@ -3211,15 +3336,89 @@ fun SongListScreenSkeleton() {
  * Asymmetric connected pills (Play hero with high weight + Radio companion with icon-only).
  * Features 2dp ConnectedSpaceBetween, tonal elevation, and tactile spring feedback.
  */
+/**
+ * Material 3 Expressive Liquid Glass Connected Button Group for Artist Pages.
+ * Asymmetric connected pills (Play hero with high weight + Radio companion with icon-only).
+ * Features 2dp ConnectedSpaceBetween, liquid glass optical lens refraction over the live canvas loop,
+ * luminous primary glass tint for Play, neutral frosted glass for Radio, specular highlight borders,
+ * and tactile spring press feedback.
+ */
 @Composable
-fun ArtistExpressiveConnectedButtons(
+fun ArtistLiquidGlassConnectedButtons(
     onPlayClick: () -> Unit,
     onRadioClick: () -> Unit,
     primaryColor: Color,
     onPrimaryColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    backdrop: Backdrop? = null
 ) {
     val haptic = LocalHapticFeedback.current
+    val isDark = isSystemInDarkTheme()
+    val appHazeState = LocalAppHazeState.current
+    val appBackdrop = LocalAppBackdrop.current
+    val effectiveBackdrop = backdrop ?: appBackdrop
+
+    val density = LocalDensity.current
+    val blurPx = remember(density) { with(density) { 4f.dp.toPx() } }
+    val lensHeightPx = remember(density) { with(density) { 14f.dp.toPx() } }
+    val lensAmountPx = remember(density) { with(density) { 24f.dp.toPx() } }
+
+    val playLeadingShape = remember {
+        RoundedCornerShape(
+            topStart = 26.dp,
+            bottomStart = 26.dp,
+            topEnd = 8.dp,
+            bottomEnd = 8.dp
+        )
+    }
+    val radioTrailingShape = remember {
+        RoundedCornerShape(
+            topStart = 8.dp,
+            bottomStart = 8.dp,
+            topEnd = 26.dp,
+            bottomEnd = 26.dp
+        )
+    }
+
+    val playBorderBrush = remember {
+        Brush.linearGradient(
+            listOf(
+                Color.White.copy(alpha = 0.20f),
+                Color.White.copy(alpha = 0.04f)
+            )
+        )
+    }
+    val radioBorderBrush = remember {
+        Brush.linearGradient(
+            listOf(
+                Color.White.copy(alpha = 0.16f),
+                Color.White.copy(alpha = 0.03f)
+            )
+        )
+    }
+
+    // Softer, translucent liquid glass surface with subtle tint
+    val playGlassSurfaceColor = remember(primaryColor, isDark) {
+        if (isDark) {
+            primaryColor.copy(alpha = 0.28f)
+        } else {
+            primaryColor.copy(alpha = 0.32f)
+        }
+    }
+
+    // Clear frosted neutral glass surface for Radio button
+    val radioGlassSurfaceColor = remember(isDark) {
+        if (isDark) {
+            Color(0xFF1E1E26).copy(alpha = 0.25f)
+        } else {
+            Color.White.copy(alpha = 0.30f)
+        }
+    }
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
+    val radioContentColor = remember(isDark, onSurfaceColor) {
+        if (isDark) Color.White else onSurfaceColor
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -3227,36 +3426,33 @@ fun ArtistExpressiveConnectedButtons(
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val playInteraction = remember { MutableInteractionSource() }
-        val playPressed by playInteraction.collectIsPressedAsState()
-
-        // ── 1. Hero PLAY Button (High Weight: 1.85f, Play icon + "Play" label) ──
-        ToggleButton(
-            checked = playPressed,
-            onCheckedChange = {
+        // ── 1. Hero PLAY Liquid Glass Button (Weight: 1.85f, Play icon + "Play" label) ──
+        LiquidGlassConnectedButtonPill(
+            onClick = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onPlayClick()
             },
-            interactionSource = playInteraction,
+            shape = playLeadingShape,
+            glassBodyColor = playGlassSurfaceColor,
+            borderBrush = playBorderBrush,
+            effectiveBackdrop = effectiveBackdrop,
+            appHazeState = appHazeState,
+            blurPx = blurPx,
+            lensHeightPx = lensHeightPx,
+            lensAmountPx = lensAmountPx,
             modifier = Modifier
                 .weight(1.85f)
-                .height(52.dp),
-            shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-            colors = ToggleButtonDefaults.toggleButtonColors(
-                containerColor = primaryColor,
-                contentColor = onPrimaryColor,
-                checkedContainerColor = primaryColor.copy(alpha = 0.88f),
-                checkedContentColor = onPrimaryColor
-            ),
-            contentPadding = PaddingValues(horizontal = 20.dp)
+                .height(52.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(horizontal = 20.dp)
             ) {
                 Icon(
                     painter = painterResource(id = com.codetrio.spatialflow.R.drawable.ic_play),
                     contentDescription = null,
+                    tint = Color.White,
                     modifier = Modifier.size(24.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
@@ -3265,41 +3461,182 @@ fun ArtistExpressiveConnectedButtons(
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.2.sp
-                    )
+                    ),
+                    color = Color.White
                 )
             }
         }
 
-        val radioInteraction = remember { MutableInteractionSource() }
-        val radioPressed by radioInteraction.collectIsPressedAsState()
-
-        // ── 2. RADIO Companion Button (Less Weight: 0.75f, Icon-Only) ──
-        ToggleButton(
-            checked = radioPressed,
-            onCheckedChange = {
+        // ── 2. RADIO Companion Liquid Glass Button (Weight: 0.75f, Radio icon) ──
+        LiquidGlassConnectedButtonPill(
+            onClick = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onRadioClick()
             },
-            interactionSource = radioInteraction,
+            shape = radioTrailingShape,
+            glassBodyColor = radioGlassSurfaceColor,
+            borderBrush = radioBorderBrush,
+            effectiveBackdrop = effectiveBackdrop,
+            appHazeState = appHazeState,
+            blurPx = blurPx,
+            lensHeightPx = lensHeightPx,
+            lensAmountPx = lensAmountPx,
             modifier = Modifier
                 .weight(0.75f)
-                .height(52.dp),
-            shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-            colors = ToggleButtonDefaults.toggleButtonColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                checkedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                checkedContentColor = MaterialTheme.colorScheme.primary
-            ),
-            contentPadding = PaddingValues(horizontal = 12.dp)
+                .height(52.dp)
         ) {
             Icon(
                 painter = painterResource(id = com.codetrio.spatialflow.R.drawable.ic_radio),
                 contentDescription = "Start Radio",
+                tint = Color.White,
                 modifier = Modifier.size(24.dp)
             )
         }
     }
+}
+
+@Composable
+private fun LiquidGlassConnectedButtonPill(
+    onClick: () -> Unit,
+    shape: Shape,
+    glassBodyColor: Color,
+    borderBrush: Brush,
+    effectiveBackdrop: Backdrop?,
+    appHazeState: HazeState?,
+    blurPx: Float,
+    lensHeightPx: Float,
+    lensAmountPx: Float,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val animationScope = rememberCoroutineScope()
+    val pressProgress = remember { Animatable(0f) }
+    val lgSettings = rememberLiquidGlassSettings()
+    val isDark = isSystemInDarkTheme()
+
+    val hazeStyle = remember(glassBodyColor) {
+        HazeStyle(
+            backgroundColor = glassBodyColor,
+            blurRadius = 24.dp,
+            tint = HazeDefaults.tint(Color.White.copy(alpha = 0.04f)),
+            noiseFactor = 0.05f
+        )
+    }
+
+    val glassOpticsModifier = remember(
+        effectiveBackdrop,
+        appHazeState,
+        hazeStyle,
+        glassBodyColor,
+        shape,
+        blurPx,
+        lensHeightPx,
+        lensAmountPx,
+        lgSettings,
+        isDark
+    ) {
+        if (effectiveBackdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Modifier.drawBackdrop(
+                backdrop = effectiveBackdrop,
+                shape = { shape },
+                backdropScale = lgSettings.backdropScale,
+                fpsLimit = lgSettings.fpsLimit,
+                effects = {
+                    if (lgSettings.shaderStyle == LiquidGlassShaderStyle.IOS27_GLASS) {
+                        val scaledBlur = blurPx * contentScale
+                        if (scaledBlur > 0f) blur(scaledBlur)
+                        ios27Glass(
+                            glassColor = glassBodyColor,
+                            look = lgSettings.toIos27Look(isDark),
+                            isDark = isDark
+                        )
+                    } else {
+                        if (lgSettings.vibrancy) vibrancy()
+                        colorControls(
+                            brightness = lgSettings.brightness,
+                            contrast = lgSettings.contrast,
+                            saturation = lgSettings.saturation
+                        )
+                        val scaledBlur = blurPx * contentScale
+                        if (scaledBlur > 0f) blur(scaledBlur)
+                        lens(
+                            refractionHeight = lensHeightPx * contentScale,
+                            refractionAmount = lensAmountPx * contentScale,
+                            depthEffect = lgSettings.depthEffect,
+                            chromaticAberration = lgSettings.chromaticAberration,
+                            dispersion = if (lgSettings.chromaticAberration) lgSettings.dispersion else 0f
+                        )
+                    }
+                },
+                onDrawBackdrop = { drawBackdrop ->
+                    drawBackdrop()
+                },
+                onDrawSurface = if (lgSettings.shaderStyle == LiquidGlassShaderStyle.IOS27_GLASS) {
+                    null
+                } else {
+                    { drawRect(glassBodyColor) }
+                }
+            )
+        } else if (appHazeState != null) {
+            Modifier.hazeEffect(state = appHazeState, style = hazeStyle)
+        } else {
+            Modifier.drawBehind {
+                drawRect(glassBodyColor)
+            }
+        }
+    }
+
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                val scale = lerp(1f, 0.94f, pressProgress.value)
+                scaleX = scale
+                scaleY = scale
+                clip = true
+                this.shape = shape
+            }
+            .clip(shape)
+            .then(glassOpticsModifier)
+            .border(0.5.dp, borderBrush, shape)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown()
+                    animationScope.launch { pressProgress.animateTo(1f, LiquidGlassPressSpring) }
+                    waitForUpOrCancellation()
+                    animationScope.launch { pressProgress.animateTo(0f, LiquidGlassPressSpring) }
+                }
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        content()
+    }
+}
+
+/**
+ * Backward compatibility alias for ArtistExpressiveConnectedButtons.
+ */
+@Composable
+fun ArtistExpressiveConnectedButtons(
+    onPlayClick: () -> Unit,
+    onRadioClick: () -> Unit,
+    primaryColor: Color,
+    onPrimaryColor: Color,
+    modifier: Modifier = Modifier
+) {
+    ArtistLiquidGlassConnectedButtons(
+        onPlayClick = onPlayClick,
+        onRadioClick = onRadioClick,
+        primaryColor = primaryColor,
+        onPrimaryColor = onPrimaryColor,
+        modifier = modifier
+    )
 }
 
 /**
@@ -3307,7 +3644,7 @@ fun ArtistExpressiveConnectedButtons(
  * Renders high-emphasis filled Shuffle stadium pill + tonal Radio stadium pill.
  */
 @Composable
-fun ExpressiveConnectedButtonGroup(
+fun ExploreShuffleRadioGroup(
     onShuffleClick: () -> Unit,
     onRadioClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -3429,14 +3766,14 @@ fun SectionDetailView(
             sharedElementKey = section.title,
             onBack = onBack,
             headerActions = {
-                ExpressiveConnectedButtonGroup(
+                ExploreShuffleRadioGroup(
                     onShuffleClick = { if (songs.isNotEmpty()) onSongClick(songs.first(), songs.shuffled(), 0) },
                     onRadioClick = { if (songs.isNotEmpty()) onStartRadioClick(songs.random().videoId) },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         ) {
-            item {
+            item(key = "section-songs-divider", contentType = "divider") {
                 HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
@@ -3444,7 +3781,8 @@ fun SectionDetailView(
             }
             itemsIndexed(
                 items = songs,
-                key = { index, song -> "section-song-${index}-${song.videoId}" }
+                key = { index, song -> "section-song-${index}-${song.videoId}" },
+                contentType = { _, _ -> "section_song" }
             ) { index, song ->
                 SearchResultItem(
                     item = SearchItem.Song(song),
@@ -3481,7 +3819,7 @@ fun SectionDetailView(
             onBack = onBack,
             headerActions = null
         ) {
-            item {
+            item(key = "section-grid-divider", contentType = "divider") {
                 HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
@@ -3501,7 +3839,8 @@ fun SectionDetailView(
                             is SearchItem.Header -> item.title
                         }
                     }
-                }
+                },
+                contentType = { _, _ -> "section_grid_row" }
             ) { _, rowItems ->
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -3582,7 +3921,7 @@ fun MoodDetailView(
                     .filterIsInstance<SearchItem.Song>().map { it.song }
             }
             if (allSongs.isNotEmpty()) {
-                ExpressiveConnectedButtonGroup(
+                ExploreShuffleRadioGroup(
                     onShuffleClick = { onSongClick(allSongs.first(), allSongs.shuffled(), 0) },
                     onRadioClick = { onStartRadioClick(allSongs.random().videoId) },
                     modifier = Modifier.fillMaxWidth()
@@ -3590,7 +3929,7 @@ fun MoodDetailView(
             }
         }
     ) {
-        item {
+        item(key = "mood-divider", contentType = "divider") {
             HorizontalDivider(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
@@ -3598,7 +3937,7 @@ fun MoodDetailView(
         }
 
         moodDetail.sections.forEachIndexed { index, section ->
-            item(key = "mood-section-${index}-${section.title}") {
+            item(key = "mood-section-${index}-${section.title}", contentType = "home_section_row") {
                 HomeSectionRow(
                     section = section,
                     currentSongId = currentOnlineSong?.videoId,

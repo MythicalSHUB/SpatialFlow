@@ -27,8 +27,7 @@ object LastFmArtworkResolver {
     private val coverCache = LruCache<String, String>(500)
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .dns(com.codetrio.spatialflow.data.network.FastFallbackDns)
+        com.codetrio.spatialflow.data.network.NetworkHub.newApiBuilder()
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)

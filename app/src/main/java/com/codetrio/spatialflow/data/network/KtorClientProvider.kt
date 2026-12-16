@@ -8,43 +8,24 @@ import io.ktor.client.plugins.compression.ContentEncoding
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
-import okhttp3.ConnectionPool
-import java.util.concurrent.TimeUnit
 
 /**
  * Centralized high-performance Ktor HttpClient Factory and Provider.
- * Enforces unified connection pooling, HTTP/2 multiplexing, JSON configuration,
- * request timeouts, exponential backoff retries, and compression across all network calls.
+ * Shares [NetworkHub.apiClient] for unified connection pooling, HTTP/2 multiplexing,
+ * DNS caching, and JSON configuration across all network calls.
  */
 object KtorClientProvider {
 
-    val defaultJson = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-        coerceInputValues = true
-        explicitNulls = false
-    }
+    val defaultJson: Json
+        get() = NetworkHub.defaultJson
 
     /**
-     * Shared OkHttpClient connection pool across all Ktor instances for maximum TCP reuse.
-     */
-    private val sharedConnectionPool = ConnectionPool(32, 5, TimeUnit.MINUTES)
-
-    /**
-     * Reusable, thread-safe Ktor HttpClient instance with standard timeouts and content negotiation.
+     * Reusable, thread-safe Ktor HttpClient instance sharing [NetworkHub.apiClient].
      */
     val httpClient: HttpClient by lazy {
         HttpClient(OkHttp) {
             engine {
-                config {
-                    dns(FastFallbackDns)
-                    connectionPool(sharedConnectionPool)
-                    protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
-                    connectTimeout(15, TimeUnit.SECONDS)
-                    readTimeout(25, TimeUnit.SECONDS)
-                    writeTimeout(15, TimeUnit.SECONDS)
-                    retryOnConnectionFailure(true)
-                }
+                preconfigured = NetworkHub.apiClient
             }
 
             install(ContentNegotiation) {

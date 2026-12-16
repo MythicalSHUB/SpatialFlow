@@ -1,4 +1,5 @@
-
+import java.security.MessageDigest
+import java.util.zip.GZIPInputStream
 
 plugins {
     alias(libs.plugins.android.application)
@@ -7,6 +8,10 @@ plugins {
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt)
     id("io.github.ben-manes.versions") version "0.64.0"
+}
+
+composeCompiler {
+    enableStrongSkippingMode = true
 }
 
 // Read credentials from local.properties (secure, gitignored)
@@ -40,17 +45,106 @@ android {
         applicationId "com.codetrio.spatialflow"
         minSdk 25
         targetSdk 36
-        versionCode 10
-        versionName "1.8.2"
+        versionCode 11
+        versionName "1.8.3"
 
-        def gatewayUrl = localProps.getProperty('COMMUNITY_GATEWAY_URL') ?: System.getenv("COMMUNITY_GATEWAY_URL") ?: ""
-        def handshakeSalt = localProps.getProperty('APP_HANDSHAKE_SALT') ?: System.getenv("APP_HANDSHAKE_SALT") ?: ""
-        def sourcePoolKey = localProps.getProperty('SOURCE_POOL_KEY') ?: System.getenv("SOURCE_POOL_KEY") ?: ""
-        def shareApiUrl = localProps.getProperty('SHARE_API_URL') ?: System.getenv("SHARE_API_URL") ?: ""
+        def gatewayUrl = (localProps.getProperty('COMMUNITY_GATEWAY_URL') ?: System.getenv("COMMUNITY_GATEWAY_URL") ?: "").trim()
+        def handshakeSalt = (localProps.getProperty('APP_HANDSHAKE_SALT') ?: System.getenv("APP_HANDSHAKE_SALT") ?: "").trim()
+        def sourcePoolKey = (localProps.getProperty('SOURCE_POOL_KEY') ?: System.getenv("SOURCE_POOL_KEY") ?: "").trim()
+        def shareApiUrl = (localProps.getProperty('SHARE_API_URL') ?: System.getenv("SHARE_API_URL") ?: "").trim()
+        def sourceProviderUrl = (localProps.getProperty('SOURCE_PROVIDER_URL') ?: System.getenv("SOURCE_PROVIDER_URL") ?: "").trim()
+        def muzoApiUrl = (localProps.getProperty('MUZO_API_URL') ?: System.getenv("MUZO_API_URL") ?: "").trim()
         buildConfigField "String", "COMMUNITY_GATEWAY_URL", "\"${gatewayUrl}\""
         buildConfigField "String", "APP_HANDSHAKE_SALT", "\"${handshakeSalt}\""
         buildConfigField "String", "SOURCE_POOL_KEY", "\"${sourcePoolKey}\""
         buildConfigField "String", "SHARE_API_URL", "\"${shareApiUrl}\""
+        buildConfigField "String", "SOURCE_PROVIDER_URL", "\"${sourceProviderUrl}\""
+        buildConfigField "String", "MUZO_API_URL", "\"${muzoApiUrl}\""
+
+        // Zero-exposure provider URLs - configured solely from local.properties (gitignored) or System.getenv (GitHub Secrets)
+        def monochromeApiUrl = (localProps.getProperty('MONOCHROME_API_URL') ?: System.getenv("MONOCHROME_API_URL") ?: "").trim()
+        def monochromeMirrors = (localProps.getProperty('MONOCHROME_MIRRORS') ?: System.getenv("MONOCHROME_MIRRORS") ?: "").trim()
+        buildConfigField "String", "MONOCHROME_API_URL", "\"${monochromeApiUrl}\""
+        buildConfigField "String", "MONOCHROME_MIRRORS", "\"${monochromeMirrors}\""
+
+        // Muzo Data API & CDNs
+        def muzoDataApiUrl = (localProps.getProperty('MUZO_DATA_API_URL') ?: System.getenv("MUZO_DATA_API_URL") ?: "").trim()
+        def muzoCdnUrls = (localProps.getProperty('MUZO_CDN_URLS') ?: System.getenv("MUZO_CDN_URLS") ?: "").trim()
+        buildConfigField "String", "MUZO_DATA_API_URL", "\"${muzoDataApiUrl}\""
+        buildConfigField "String", "MUZO_CDN_URLS", "\"${muzoCdnUrls}\""
+
+        // Live Listening API
+        def liveApiUrl = (localProps.getProperty('LIVE_API_URL') ?: System.getenv("LIVE_API_URL") ?: "").trim()
+        buildConfigField "String", "LIVE_API_URL", "\"${liveApiUrl}\""
+
+        // Last.fm & Apple Music Canvas fallback credentials
+        def lastfmApiKey = (localProps.getProperty('LASTFM_API_KEY') ?: System.getenv("LASTFM_API_KEY") ?: "").trim()
+        def lastfmApiSecret = (localProps.getProperty('LASTFM_API_SECRET') ?: System.getenv("LASTFM_API_SECRET") ?: "").trim()
+        def appleMusicFallbackToken = (localProps.getProperty('APPLE_MUSIC_FALLBACK_TOKEN') ?: System.getenv("APPLE_MUSIC_FALLBACK_TOKEN") ?: "").trim()
+        buildConfigField "String", "LASTFM_API_KEY", "\"${lastfmApiKey}\""
+        buildConfigField "String", "LASTFM_API_SECRET", "\"${lastfmApiSecret}\""
+        buildConfigField "String", "APPLE_MUSIC_FALLBACK_TOKEN", "\"${appleMusicFallbackToken}\""
+
+        // JioSaavn
+        def jiosaavnApiUrl = (localProps.getProperty('JIOSAAVN_API_URL') ?: System.getenv("JIOSAAVN_API_URL") ?: "").trim()
+        buildConfigField "String", "JIOSAAVN_API_URL", "\"${jiosaavnApiUrl}\""
+
+        // Deezer
+        def deezerGatewayUrl = (localProps.getProperty('DEEZER_GATEWAY_URL') ?: System.getenv("DEEZER_GATEWAY_URL") ?: "").trim()
+        def deezerMediaUrl = (localProps.getProperty('DEEZER_MEDIA_URL') ?: System.getenv("DEEZER_MEDIA_URL") ?: "").trim()
+        def deezerApiUrl = (localProps.getProperty('DEEZER_API_URL') ?: System.getenv("DEEZER_API_URL") ?: "").trim()
+        buildConfigField "String", "DEEZER_GATEWAY_URL", "\"${deezerGatewayUrl}\""
+        buildConfigField "String", "DEEZER_MEDIA_URL", "\"${deezerMediaUrl}\""
+        buildConfigField "String", "DEEZER_API_URL", "\"${deezerApiUrl}\""
+
+        // Tidal
+        def tidalApiUrl = (localProps.getProperty('TIDAL_API_URL') ?: System.getenv("TIDAL_API_URL") ?: "").trim()
+        def tidalAuthUrl = (localProps.getProperty('TIDAL_AUTH_URL') ?: System.getenv("TIDAL_AUTH_URL") ?: "").trim()
+        buildConfigField "String", "TIDAL_API_URL", "\"${tidalApiUrl}\""
+        buildConfigField "String", "TIDAL_AUTH_URL", "\"${tidalAuthUrl}\""
+
+        // Qobuz Direct API
+        def qobuzApiUrl = (localProps.getProperty('QOBUZ_API_URL') ?: System.getenv("QOBUZ_API_URL") ?: "").trim()
+        buildConfigField "String", "QOBUZ_API_URL", "\"${qobuzApiUrl}\""
+
+        // Lyrics & iTunes
+        def paxsenixApiUrl = (localProps.getProperty('PAXSENIX_API_URL') ?: System.getenv("PAXSENIX_API_URL") ?: "").trim()
+        def itunesApiUrl = (localProps.getProperty('ITUNES_API_URL') ?: System.getenv("ITUNES_API_URL") ?: "").trim()
+        buildConfigField "String", "PAXSENIX_API_URL", "\"${paxsenixApiUrl}\""
+        buildConfigField "String", "ITUNES_API_URL", "\"${itunesApiUrl}\""
+
+        def discordAppId = (localProps.getProperty('DISCORD_APPLICATION_ID') ?: System.getenv("DISCORD_APPLICATION_ID") ?: "").trim()
+        def discordAppIdLong = 0L
+        try {
+            if (!discordAppId.isEmpty()) {
+                discordAppIdLong = Long.parseLong(discordAppId)
+            }
+        } catch (Exception ignored) {
+            discordAppIdLong = 0L
+        }
+        def discordRedirectScheme = discordAppId.isEmpty() ? "discord-oauth" : "discord-${discordAppId}"
+        buildConfigField "String", "DISCORD_APPLICATION_ID", "\"${discordAppId}\""
+        buildConfigField "long", "DISCORD_APPLICATION_ID_LONG", "${discordAppIdLong}L"
+        buildConfigField "String", "DISCORD_REDIRECT_SCHEME", "\"${discordRedirectScheme}\""
+        manifestPlaceholders["discordRedirectScheme"] = discordRedirectScheme
+
+        def hasBundledTdlib = file("src/main/jniLibs/arm64-v8a/libtdjni.so").exists() || file("src/main/jniLibs/armeabi-v7a/libtdjni.so").exists()
+        buildConfigField "boolean", "TDLIB_BUNDLED", "${hasBundledTdlib}"
+        def tdlibNativeUrl = (localProps.getProperty('TDLIB_NATIVE_BASE_URL') ?: System.getenv("TDLIB_NATIVE_BASE_URL") ?: "https://github.com/4nx3B/ArchiveTune/releases/download/tdlight-2b51b33").trim()
+        buildConfigField "String", "TDLIB_NATIVE_BASE_URL", "\"${tdlibNativeUrl}\""
+
+        def telegramApiIdStr = (localProps.getProperty('TELEGRAM_API_ID') ?: System.getenv("TELEGRAM_API_ID") ?: "0").trim()
+        def telegramApiId = 0
+        try {
+            if (!telegramApiIdStr.isEmpty()) {
+                telegramApiId = Integer.parseInt(telegramApiIdStr)
+            }
+        } catch (Exception ignored) {
+            telegramApiId = 0
+        }
+        def telegramApiHash = (localProps.getProperty('TELEGRAM_API_HASH') ?: System.getenv("TELEGRAM_API_HASH") ?: "").trim()
+        buildConfigField "int", "TELEGRAM_API_ID", "${telegramApiId}"
+        buildConfigField "String", "TELEGRAM_API_HASH", "\"${telegramApiHash}\""
 
         externalNativeBuild {
             cmake {
@@ -99,6 +193,10 @@ android {
         unitTests.returnDefaultValues = true
     }
 
+    lint {
+        lintConfig = file("lint.xml")
+    }
+
     buildTypes {
         release {
             minifyEnabled true
@@ -127,7 +225,7 @@ android {
         abi {
             enable true
             reset()
-            include "armeabi-v7a", "arm64-v8a", "x86", "x86_64"
+            include "armeabi-v7a", "arm64-v8a", "x86_64"
             universalApk true
         }
     }
@@ -237,10 +335,12 @@ dependencies {
     implementation libs.media3.common
     implementation libs.media3.ui
     implementation libs.media3.ui.compose
+    implementation libs.media3.cast
+    implementation libs.media3.transformer
+    implementation libs.media3.effect
 
-    // NewPipe Extractor — local YouTube stream extraction (no proxy dependency)
-    implementation libs.newpipeextractor
-    implementation libs.rhino
+    // InnerTubeX — unified YouTube & YouTube Music API + stream extraction
+    implementation libs.innertubex
 
     // Hilt
     implementation libs.hilt.android
@@ -271,8 +371,7 @@ dependencies {
     implementation libs.haze.core
     implementation libs.haze.materials
 
-    // Kyant Backdrop Liquid Glass & Continuous Shapes Libraries
-    implementation libs.backdrop
+    // Liquid Glass & Continuous Shapes Libraries (liquidass integrated directly in app/src/main/java/com/shashwat/liquidass)
     implementation libs.shapes
 
     // AndroidX WorkManager (Periodic Background Update Checks)
@@ -283,6 +382,9 @@ dependencies {
 
     // AndroidX WebKit (WebView security, origin allowlist, and secure user-agent handling)
     implementation libs.androidx.webkit
+
+    // AndroidX Browser (Custom Tabs for OAuth / Connect to Muzo Data)
+    implementation libs.androidx.browser
 
     // Kuromoji Japanese Morphological Analyzer for accurate Kanji -> Romaji
     implementation libs.kuromoji.ipadic
@@ -299,3 +401,52 @@ tasks.named("dependencyUpdates").configure {
         isNonStable(it.candidate.version)
     }
 }
+
+tasks.register("downloadTdLibNatives") {
+    description = "Downloads and extracts TDLib prebuilt native libraries (libtdjni.so) into app/src/main/jniLibs"
+    group = "build"
+    doLast {
+        def baseUrl = "https://github.com/4nx3B/ArchiveTune/releases/download/tdlight-2b51b33"
+        def abis = [
+            "arm64-v8a": "29e0ffb1e99ef30f1ae6db1a9ffc76e4bb82f6a888f91999596de237d17ea110",
+            "armeabi-v7a": "d30b446aa6906274655e68317460b485c41cac3c258a86fa99627add089bce12",
+            "x86_64": "5b114899f4e0aeefb2580131c6d3d48a9135c008328fca94368ccccc2f3550e7"
+        ]
+        abis.each { abi, expectedSha256 ->
+            def outDir = file("src/main/jniLibs/${abi}")
+            outDir.mkdirs()
+            def outFile = new File(outDir, "libtdjni.so")
+            if (outFile.exists()) {
+                println("TDLib native for ${abi} already present: ${outFile.path}")
+                return
+            }
+            println("Downloading TDLib native for ${abi}...")
+            def gzUrl = new URL("${baseUrl}/libtdjni-${abi}.so.gz")
+            def tempGz = File.createTempFile("libtdjni-${abi}", ".so.gz")
+            try {
+                gzUrl.withInputStream { input ->
+                    tempGz.withOutputStream { output -> output << input }
+                }
+                println("Extracting ${tempGz.name} to ${outFile.path}...")
+                new GZIPInputStream(new FileInputStream(tempGz)).withStream { gzIn ->
+                    outFile.withOutputStream { out -> out << gzIn }
+                }
+                def md = MessageDigest.getInstance("SHA-256")
+                outFile.withInputStream { fis ->
+                    byte[] buf = new byte[65536]
+                    int n
+                    while ((n = fis.read(buf)) > 0) { md.update(buf, 0, n) }
+                }
+                def actualDigest = md.digest().collect { String.format("%02x", it) }.join("")
+                if (!actualDigest.equalsIgnoreCase(expectedSha256)) {
+                    outFile.delete()
+                    throw new GradleException("SHA-256 mismatch for ${abi}: expected ${expectedSha256}, got ${actualDigest}")
+                }
+                println("Successfully installed TDLib native for ${abi} (SHA-256 verified)!")
+            } finally {
+                tempGz.delete()
+            }
+        }
+    }
+}
+

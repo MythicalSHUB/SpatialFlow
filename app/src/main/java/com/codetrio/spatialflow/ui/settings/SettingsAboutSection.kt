@@ -5,8 +5,10 @@
 
 package com.codetrio.spatialflow.ui.settings
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import android.graphics.Matrix
+import android.graphics.RectF
 import android.os.Build
-import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -22,19 +24,18 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -58,6 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,10 +67,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -80,17 +86,22 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.graphics.shapes.Morph
+import androidx.graphics.shapes.toPath
 import androidx.media3.common.util.UnstableApi
 import androidx.navigation.NavController
 import com.codetrio.spatialflow.BuildConfig
 import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.ui.components.SegmentedGroup
 import com.codetrio.spatialflow.ui.components.SegmentedRow
+import com.codetrio.spatialflow.ui.explore.ExpressiveMaterialShapes
 import com.codetrio.spatialflow.ui.explore.ImageSemanticSize
 import com.codetrio.spatialflow.ui.explore.MorphShape
 import com.codetrio.spatialflow.ui.explore.SpatialImage
-import com.codetrio.spatialflow.ui.explore.rememberExpressiveShapeMorph
 import com.codetrio.spatialflow.util.TelegramHelper
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
@@ -104,11 +115,25 @@ fun AboutScreen(
 
     // Real dynamic SDK, build, and platform specifications
     val appInfo = context.applicationInfo
-    val targetSdk = appInfo.targetSdkVersion
-    val minSdk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) appInfo.minSdkVersion else 25
-    val runningAndroidVersion = Build.VERSION.RELEASE
+    val targetSdk = remember { appInfo?.targetSdkVersion ?: 35 }
+    val minSdk = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            appInfo?.minSdkVersion ?: 25
+        } else {
+            25
+        }
+    }
+    val runningAndroidVersion = remember { Build.VERSION.RELEASE ?: "14" }
     val runningApiLevel = Build.VERSION.SDK_INT
-    val primaryAbi = remember { Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a" }
+    val primaryAbi = remember {
+        try {
+            Build.SUPPORTED_ABIS?.firstOrNull()
+                ?: @Suppress("DEPRECATION") Build.CPU_ABI
+                ?: "arm64-v8a"
+        } catch (_: Throwable) {
+            "arm64-v8a"
+        }
+    }
     val deviceModel = remember {
         val manufacturer = Build.MANUFACTURER.orEmpty().replaceFirstChar { it.uppercase() }
         val model = Build.MODEL.orEmpty()
@@ -126,442 +151,310 @@ fun AboutScreen(
         title = "About",
         onBack = { navController.popBackStack() }
     ) { paddingValues ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 120.dp),
+                .padding(paddingValues),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 120.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // ─── 1. Hero Stage with Floating Material Shapes (Glow Removed) ─
-            val infiniteTransition = rememberInfiniteTransition(label = "heroFloatingShapes")
-
-            val floatY1 by infiniteTransition.animateFloat(
-                initialValue = -7f,
-                targetValue = 7f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(3200, easing = LinearEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "floatY1"
-            )
-
-            val floatY2 by infiniteTransition.animateFloat(
-                initialValue = 8f,
-                targetValue = -8f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(4100, easing = LinearEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "floatY2"
-            )
-
-            val floatY3 by infiniteTransition.animateFloat(
-                initialValue = -8f,
-                targetValue = 6f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(3700, easing = LinearEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "floatY3"
-            )
-
-            val floatY4 by infiniteTransition.animateFloat(
-                initialValue = 6f,
-                targetValue = -9f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(4500, easing = LinearEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "floatY4"
-            )
-
-            val floatY5 by infiniteTransition.animateFloat(
-                initialValue = -5f,
-                targetValue = 7f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(3900, easing = LinearEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "floatY5"
-            )
-
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(250.dp)
-                    .padding(top = 16.dp)
-            ) {
-                // Orbital constellation container tightly wrapping the hero logo
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(width = 270.dp, height = 240.dp)
-                ) {
-                    // Center Hero Brand Icon with Alpha
-                    Icon(
-                        painter = painterResource(R.drawable.ic_applogo),
-                        contentDescription = stringResource(R.string.app_name),
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                        modifier = Modifier
-                            .size(140.dp)
-                            .graphicsLayer {
-                                alpha = 0.90f
-                            }
-                    )
-
-                    // 1. Dolby Atmos (Top Start - snug to logo)
-                    FloatingShapeFeatureIcon(
-                        icon = R.drawable.ic_dolby,
-                        polygon = MaterialShapes.Cookie4Sided,
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        offsetY = floatY1.dp,
-                        morphDuration = 3400,
-                        size = 58.dp,
-                        iconSize = 30.dp,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(start = 4.dp, top = 22.dp)
-                    )
-
-                    // 2. Lossless (Top End - snug to logo)
-                    FloatingShapeFeatureIcon(
-                        icon = R.drawable.ic_lossless,
-                        polygon = MaterialShapes.Gem,
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        offsetY = floatY2.dp,
-                        morphDuration = 4100,
-                        size = 58.dp,
-                        iconSize = 30.dp,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(end = 4.dp, top = 22.dp)
-                    )
-
-                    // 3. Binaural / Headphones (Top Center - perched directly above logo)
-                    FloatingShapeFeatureIcon(
-                        icon = Icons.Rounded.Headphones,
-                        polygon = MaterialShapes.Clover4Leaf,
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        offsetY = floatY5.dp,
-                        morphDuration = 3900,
-                        size = 58.dp,
-                        iconSize = 30.dp,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 2.dp)
-                    )
-
-                    // 4. Spatial Audio / Waves (Bottom Start - snug to logo)
-                    FloatingShapeFeatureIcon(
-                        icon = Icons.Rounded.Waves,
-                        polygon = MaterialShapes.Flower,
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        offsetY = floatY3.dp,
-                        morphDuration = 3700,
-                        size = 58.dp,
-                        iconSize = 30.dp,
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 12.dp, bottom = 4.dp)
-                    )
-
-                    // 5. 32-Bit / DSP / Equalizer (Bottom End - snug to logo)
-                    FloatingShapeFeatureIcon(
-                        icon = R.drawable.ic_equalizer,
-                        polygon = MaterialShapes.Sunny,
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        offsetY = floatY4.dp,
-                        morphDuration = 4500,
-                        size = 58.dp,
-                        iconSize = 30.dp,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 12.dp, bottom = 4.dp)
-                    )
-                }
+            item(key = "hero_stage", contentType = "hero_stage") {
+                AboutHeroConstellation()
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Text(
-                text = stringResource(R.string.app_name),
-                style = MaterialTheme.typography.headlineLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = (-0.5).sp
-            )
-
-            Text(
-                text = "Next-Generation Spatial Audio Experience",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-
-            // Version Capsule
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.padding(top = 12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • ${BuildConfig.BUILD_TYPE.uppercase()}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            // ─── 2. Connected Action Buttons (Material 3 Expressive Defaults) ─
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
-            ) {
-                val updatesInteraction = remember { MutableInteractionSource() }
-                val updatesPressed by updatesInteraction.collectIsPressedAsState()
-
-                ToggleButton(
-                    checked = updatesPressed,
-                    onCheckedChange = { onCheckUpdate() },
-                    interactionSource = updatesInteraction,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp),
-                    shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                    colors = ToggleButtonDefaults.toggleButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        checkedContainerColor = MaterialTheme.colorScheme.primary,
-                        checkedContentColor = MaterialTheme.colorScheme.onPrimary
-                    )
-                ) {
-                    Icon(Icons.Rounded.Update, null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Updates",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                val whatsNewInteraction = remember { MutableInteractionSource() }
-                val whatsNewPressed by whatsNewInteraction.collectIsPressedAsState()
-
-                ToggleButton(
-                    checked = whatsNewPressed,
-                    onCheckedChange = { onWhatsNew() },
-                    interactionSource = whatsNewInteraction,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp),
-                    shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                    colors = ToggleButtonDefaults.toggleButtonColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        checkedContainerColor = MaterialTheme.colorScheme.secondary,
-                        checkedContentColor = MaterialTheme.colorScheme.onSecondary
-                    )
-                ) {
-                    Icon(Icons.Rounded.Info, null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "What's New",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(28.dp))
-
-            // ─── 3. Bento System & Engine Specs (100% Real Values, Zero Borders)
-            Text(
-                text = "System & Engine Specs",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 12.dp)
-            )
-
-            // Row 1: Target Platform & Audio Pipeline
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                BentoSpecCard(
-                    icon = Icons.Rounded.Android,
-                    category = "Target Platform",
-                    title = "Android 15",
-                    subtitle = "API $targetSdk • Min API $minSdk",
-                    badge = "API $targetSdk",
-                    modifier = Modifier.weight(1f)
-                )
-
-                BentoSpecCard(
-                    icon = Icons.Rounded.GraphicEq,
-                    category = "Audio Engine",
-                    title = "ExoPlayer $media3Version",
-                    subtitle = "SpatialFlow • 32-bit Float",
-                    badge = "MEDIA3",
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Row 2: Architecture & Runtime Device
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                BentoSpecCard(
-                    icon = Icons.Rounded.Memory,
-                    category = "Architecture",
-                    title = primaryAbi.uppercase(),
-                    subtitle = "Universal APK • JNI Opt",
-                    badge = "64-BIT",
-                    modifier = Modifier.weight(1f)
-                )
-
-                BentoSpecCard(
-                    icon = Icons.Rounded.PhoneAndroid,
-                    category = "Device Runtime",
-                    title = deviceModel,
-                    subtitle = "Android $runningAndroidVersion (API $runningApiLevel)",
-                    badge = "API $runningApiLevel",
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(28.dp))
-
-            // ─── 4. Developer Credits Showcase ──────────────────────────────
-            Text(
-                text = "Creator & Development",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 12.dp)
-            )
-
-            CreditsCard(onOpenUrl = onOpenUrl)
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            // ─── 5. Contributors Showcase (Segmented List) ──────────────────
-            Text(
-                text = "Contributors",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 12.dp)
-            )
-
-            ContributorsCard(onOpenUrl = onOpenUrl)
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            // ─── 6. Community & Support Showcase ────────────────────────────
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow
-            ) {
+            item(key = "title_and_actions", contentType = "title_and_actions") {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = (-0.5).sp
+                    )
+
+                    Text(
+                        text = "Next-Generation Spatial Audio Experience",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+
+                    // Version Capsule
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.padding(top = 12.dp)
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(44.dp)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    painter = painterResource(id = R.drawable.ic_telegram),
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "SpatialFlow Community",
-                                style = MaterialTheme.typography.titleMedium,
+                                text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • ${BuildConfig.BUILD_TYPE.uppercase()}",
+                                style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Join discussions, report bugs & get beta builds",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(24.dp))
 
-                    val telegramInteraction = remember { MutableInteractionSource() }
-                    val telegramPressed by telegramInteraction.collectIsPressedAsState()
+                    // ─── 2. Connected Action Buttons (Material 3 Expressive Defaults) ─
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
+                    ) {
+                        val updatesInteraction = remember { MutableInteractionSource() }
+                        val updatesPressed by updatesInteraction.collectIsPressedAsState()
 
-                    Button(
-                        onClick = {
-                            TelegramHelper.openTelegram(context, domain = "SpatialFlow")
-                        },
-                        interactionSource = telegramInteraction,
+                        ToggleButton(
+                            checked = updatesPressed,
+                            onCheckedChange = { onCheckUpdate() },
+                            interactionSource = updatesInteraction,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
+                            colors = ToggleButtonDefaults.toggleButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                checkedContainerColor = MaterialTheme.colorScheme.primary,
+                                checkedContentColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        ) {
+                            Icon(Icons.Rounded.Update, null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Updates",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        val whatsNewInteraction = remember { MutableInteractionSource() }
+                        val whatsNewPressed by whatsNewInteraction.collectIsPressedAsState()
+
+                        ToggleButton(
+                            checked = whatsNewPressed,
+                            onCheckedChange = { onWhatsNew() },
+                            interactionSource = whatsNewInteraction,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
+                            shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                            colors = ToggleButtonDefaults.toggleButtonColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                checkedContainerColor = MaterialTheme.colorScheme.secondary,
+                                checkedContentColor = MaterialTheme.colorScheme.onSecondary
+                            )
+                        ) {
+                            Icon(Icons.Rounded.Info, null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "What's New",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(28.dp))
+                }
+            }
+
+            item(key = "specs", contentType = "bento_specs") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // ─── 3. Bento System & Engine Specs (100% Real Values, Zero Borders)
+                    Text(
+                        text = "System & Engine Specs",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
+                            .padding(bottom = 12.dp)
+                    )
+
+                    // Row 1: Target Platform & Audio Pipeline
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        BentoSpecCard(
+                            icon = Icons.Rounded.Android,
+                            category = "Target Platform",
+                            title = "Android 15",
+                            subtitle = "API $targetSdk • Min API $minSdk",
+                            badge = "API $targetSdk",
+                            modifier = Modifier.weight(1f)
                         )
+
+                        BentoSpecCard(
+                            icon = Icons.Rounded.GraphicEq,
+                            category = "Audio Engine",
+                            title = "ExoPlayer $media3Version",
+                            subtitle = "SpatialFlow • 32-bit Float",
+                            badge = "MEDIA3",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Row 2: Architecture & Runtime Device
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        BentoSpecCard(
+                            icon = Icons.Rounded.Memory,
+                            category = "Architecture",
+                            title = primaryAbi.uppercase(),
+                            subtitle = "Universal APK • JNI Opt",
+                            badge = "64-BIT",
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        BentoSpecCard(
+                            icon = Icons.Rounded.PhoneAndroid,
+                            category = "Device Runtime",
+                            title = deviceModel,
+                            subtitle = "Android $runningAndroidVersion (API $runningApiLevel)",
+                            badge = "API $runningApiLevel",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(28.dp))
+                }
+            }
+
+            item(key = "credits", contentType = "credits_card") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // ─── 4. Developer Credits Showcase ──────────────────────────────
+                    Text(
+                        text = "Creator & Development",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                    )
+
+                    CreditsCard(onOpenUrl = onOpenUrl)
+
+                    Spacer(modifier = Modifier.height(24.dp))
+                }
+            }
+
+            item(key = "contributors", contentType = "contributors_card") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // ─── 5. Contributors Showcase (Segmented List) ──────────────────
+                    Text(
+                        text = "Contributors",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                    )
+
+                    ContributorsCard(onOpenUrl = onOpenUrl)
+
+                    Spacer(modifier = Modifier.height(24.dp))
+                }
+            }
+
+            item(key = "community", contentType = "community_card") {
+                // ─── 6. Community & Support Showcase ────────────────────────────
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp)
                     ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                painter = painterResource(id = R.drawable.ic_telegram),
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        painter = painterResource(id = R.drawable.ic_telegram),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "SpatialFlow Community",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Join discussions, report bugs & get beta builds",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        val telegramInteraction = remember { MutableInteractionSource() }
+
+                        Button(
+                            onClick = {
+                                TelegramHelper.openTelegram(context, domain = "SpatialFlow")
+                            },
+                            interactionSource = telegramInteraction,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            shapes = ExpressiveButtonTokens.shapes(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Open Telegram Group",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
-                            )
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_telegram),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Open Telegram Group",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
@@ -570,9 +463,229 @@ fun AboutScreen(
     }
 }
 
+@Composable
+private fun AboutHeroConstellation() {
+    val infiniteTransition = rememberInfiniteTransition(label = "heroFloatingShapes")
+
+    val floatY1 = infiniteTransition.animateFloat(
+        initialValue = -7f,
+        targetValue = 7f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(3200, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "floatY1"
+    )
+
+    val floatY2 = infiniteTransition.animateFloat(
+        initialValue = 8f,
+        targetValue = -8f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(4100, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "floatY2"
+    )
+
+    val floatY3 = infiniteTransition.animateFloat(
+        initialValue = -8f,
+        targetValue = 6f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(3700, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "floatY3"
+    )
+
+    val floatY4 = infiniteTransition.animateFloat(
+        initialValue = 6f,
+        targetValue = -9f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(4500, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "floatY4"
+    )
+
+    val floatY5 = infiniteTransition.animateFloat(
+        initialValue = -5f,
+        targetValue = 7f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(3900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "floatY5"
+    )
+
+    val sharedMorphBase = infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(3800, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "sharedMorphBase"
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(250.dp)
+            .padding(top = 16.dp)
+    ) {
+        // Orbital constellation container tightly wrapping the hero logo
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(width = 270.dp, height = 240.dp)
+        ) {
+            // Center Hero Brand Icon at 100% Opacity
+            Icon(
+                painter = painterResource(R.drawable.ic_applogo),
+                contentDescription = stringResource(R.string.app_name),
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(140.dp)
+            )
+
+            // 1. Dolby Atmos (Top Start - snug to logo)
+            FloatingShapeFeatureIcon(
+                icon = R.drawable.ic_dolby,
+                polygon = MaterialShapes.Cookie4Sided,
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                offsetYProvider = { floatY1.value },
+                morphProgressProvider = { triangleWaveProgress(sharedMorphBase.value, 0.0f) },
+                size = 58.dp,
+                iconSize = 30.dp,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 4.dp, top = 22.dp)
+            )
+
+            // 2. Lossless (Top End - snug to logo)
+            FloatingShapeFeatureIcon(
+                icon = R.drawable.ic_lossless,
+                polygon = MaterialShapes.Gem,
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                offsetYProvider = { floatY2.value },
+                morphProgressProvider = { triangleWaveProgress(sharedMorphBase.value, 0.22f) },
+                size = 58.dp,
+                iconSize = 30.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 4.dp, top = 22.dp)
+            )
+
+            // 3. Binaural / Headphones (Top Center - perched directly above logo)
+            FloatingShapeFeatureIcon(
+                icon = Icons.Rounded.Headphones,
+                polygon = MaterialShapes.Clover4Leaf,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                offsetYProvider = { floatY5.value },
+                morphProgressProvider = { triangleWaveProgress(sharedMorphBase.value, 0.44f) },
+                size = 58.dp,
+                iconSize = 30.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 2.dp)
+            )
+
+            // 4. Spatial Audio / Waves (Bottom Start - snug to logo)
+            FloatingShapeFeatureIcon(
+                icon = Icons.Rounded.Waves,
+                polygon = MaterialShapes.Flower,
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                offsetYProvider = { floatY3.value },
+                morphProgressProvider = { triangleWaveProgress(sharedMorphBase.value, 0.66f) },
+                size = 58.dp,
+                iconSize = 30.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 12.dp, bottom = 4.dp)
+            )
+
+            // 5. 32-Bit / DSP / Equalizer (Bottom End - snug to logo)
+            FloatingShapeFeatureIcon(
+                icon = R.drawable.ic_equalizer,
+                polygon = MaterialShapes.Sunny,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                offsetYProvider = { floatY4.value },
+                morphProgressProvider = { triangleWaveProgress(sharedMorphBase.value, 0.85f) },
+                size = 58.dp,
+                iconSize = 30.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 12.dp, bottom = 4.dp)
+            )
+        }
+    }
+}
+
+private fun triangleWaveProgress(base: Float, phaseOffset: Float): Float {
+    val shifted = (base + phaseOffset) % 2f
+    return abs(shifted - 1f)
+}
+
+private fun populateTransformedMorphPath(
+    morph: Morph,
+    progress: Float,
+    targetWidth: Float,
+    targetHeight: Float,
+    nativePath: android.graphics.Path,
+    bounds: RectF,
+    matrix: Matrix,
+    rotationDegrees: Float = 0f,
+    springScale: Float = 1f
+): Boolean {
+    if (targetWidth <= 0f || targetHeight <= 0f || !targetWidth.isFinite() || !targetHeight.isFinite()) {
+        return false
+    }
+    val clampedProgress = progress.coerceIn(0f, 1f)
+    try {
+        morph.toPath(clampedProgress, nativePath)
+    } catch (_: Throwable) {
+        return false
+    }
+    nativePath.computeBounds(bounds, true)
+    val pathWidth = bounds.width()
+    val pathHeight = bounds.height()
+    if (pathWidth <= 0f || pathHeight <= 0f ||
+        !bounds.left.isFinite() || !bounds.right.isFinite() ||
+        !bounds.top.isFinite() || !bounds.bottom.isFinite()
+    ) {
+        return false
+    }
+    val containerMin = minOf(targetWidth, targetHeight)
+    val maxRadius = hypot(pathWidth / 2f, pathHeight / 2f)
+    val baseScale = if (rotationDegrees != 0f && maxRadius > 0f) {
+        (containerMin / 2f * 0.99f) / maxRadius
+    } else {
+        containerMin / maxOf(pathWidth, pathHeight)
+    }
+    val overshootDelta = progress - clampedProgress
+    val effectiveScale = baseScale * (springScale + overshootDelta * 0.45f)
+    if (!effectiveScale.isFinite() || effectiveScale <= 0f) {
+        return false
+    }
+
+    matrix.reset()
+    matrix.postTranslate(-bounds.centerX(), -bounds.centerY())
+    matrix.postScale(effectiveScale, effectiveScale)
+    if (rotationDegrees != 0f) {
+        matrix.postRotate(rotationDegrees)
+    }
+    matrix.postTranslate(targetWidth / 2f, targetHeight / 2f)
+    nativePath.transform(matrix)
+    return true
+}
+
 /**
- * Organic floating feature badge shaped directly with MaterialShapes polygon morphing.
- * Clean, borderless, floating shape containing only the feature icon (no pill, no text).
+ * Organic floating feature badge shaped directly with MaterialShapes polygon morphing
+ * drawn entirely in the draw phase without per-frame Composition or Path/Matrix allocations.
  */
 @Composable
 private fun FloatingShapeFeatureIcon(
@@ -580,56 +693,63 @@ private fun FloatingShapeFeatureIcon(
     polygon: androidx.graphics.shapes.RoundedPolygon,
     containerColor: Color,
     contentColor: Color,
-    offsetY: Dp,
+    offsetYProvider: () -> Float,
+    morphProgressProvider: () -> Float,
     modifier: Modifier = Modifier,
     size: Dp = 58.dp,
-    iconSize: Dp = 30.dp,
-    morphDuration: Int = 3600
+    iconSize: Dp = 30.dp
 ) {
-    val morphProgress by rememberInfiniteTransition(label = "shapeMorph").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(morphDuration, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "morphProgress"
-    )
-
     val shapeMorph = remember(polygon) {
         Morph(polygon, MaterialShapes.Circle)
     }
-    val badgeShape = MorphShape(shapeMorph, morphProgress)
+    val bgColor = remember(containerColor) { containerColor.copy(alpha = 0.94f) }
 
-    Surface(
-        shape = badgeShape,
-        color = containerColor.copy(alpha = 0.94f),
-        shadowElevation = 4.dp,
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = modifier
-            .offset(y = offsetY)
+            .graphicsLayer {
+                translationY = offsetYProvider().dp.toPx()
+            }
             .size(size)
+            .drawWithCache {
+                val composePath = Path()
+                val nativePath = composePath.asAndroidPath()
+                val bounds = RectF()
+                val matrix = Matrix()
+                onDrawBehind {
+                    if (populateTransformedMorphPath(
+                            morph = shapeMorph,
+                            progress = morphProgressProvider(),
+                            targetWidth = this.size.width,
+                            targetHeight = this.size.height,
+                            nativePath = nativePath,
+                            bounds = bounds,
+                            matrix = matrix
+                        )
+                    ) {
+                        drawPath(path = composePath, color = bgColor)
+                    } else {
+                        drawCircle(color = bgColor)
+                    }
+                }
+            }
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.fillMaxSize()
-        ) {
-            when (icon) {
-                is ImageVector -> {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = contentColor,
-                        modifier = Modifier.size(iconSize)
-                    )
-                }
-                is Int -> {
-                    Icon(
-                        painter = painterResource(id = icon),
-                        contentDescription = null,
-                        tint = contentColor,
-                        modifier = Modifier.size(iconSize)
-                    )
-                }
+        when (icon) {
+            is ImageVector -> {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(iconSize)
+                )
+            }
+            is Int -> {
+                Icon(
+                    painter = painterResource(id = icon),
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(iconSize)
+                )
             }
         }
     }
@@ -741,10 +861,39 @@ fun CreditsCard(onOpenUrl: (String) -> Unit) {
                 .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            val morphState = rememberExpressiveShapeMorph(
-                segmentDurationMillis = 1400,
-                rotationDurationMillis = 12000
+            val haloShapes = ExpressiveMaterialShapes
+            val haloShapesCount = haloShapes.size
+            val haloMorphs = remember(haloShapes) {
+                Array(haloShapesCount) { idx ->
+                    Morph(haloShapes[idx], haloShapes[(idx + 1) % haloShapesCount])
+                }
+            }
+            val haloTransition = rememberInfiniteTransition(label = "credits_halo_morph")
+            val globalProgressState = haloTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = haloShapesCount.toFloat(),
+                animationSpec = infiniteRepeatable(
+                    animation = tween(1400 * haloShapesCount, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "creditsGlobalProgress"
             )
+            val rotationAngleState = haloTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(12000, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "creditsRotation"
+            )
+
+            val primaryColor = MaterialTheme.colorScheme.primary
+            val secondaryColor = MaterialTheme.colorScheme.secondary
+            val tertiaryColor = MaterialTheme.colorScheme.tertiary
+            val sweepColors = remember(primaryColor, secondaryColor, tertiaryColor) {
+                listOf(primaryColor, secondaryColor, tertiaryColor, primaryColor)
+            }
 
             var isImageLoading by remember { mutableStateOf(true) }
             val loadedProgress by animateFloatAsState(
@@ -754,26 +903,49 @@ fun CreditsCard(onOpenUrl: (String) -> Unit) {
             )
 
             val imageMorph = remember { Morph(MaterialShapes.Cookie6Sided, MaterialShapes.Circle) }
-            val imageMaskShape = MorphShape(imageMorph, loadedProgress)
+            val imageMaskShape = if (loadedProgress >= 1f) {
+                CircleShape
+            } else {
+                MorphShape(imageMorph, loadedProgress)
+            }
 
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.size(190.dp)
             ) {
-                Box(
+                Spacer(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(morphState.morphShape)
-                        .background(
-                            brush = Brush.sweepGradient(
-                                colors = listOf(
-                                    MaterialTheme.colorScheme.primary,
-                                    MaterialTheme.colorScheme.secondary,
-                                    MaterialTheme.colorScheme.tertiary,
-                                    MaterialTheme.colorScheme.primary
-                                )
-                            )
-                        )
+                        .drawWithCache {
+                            val composePath = Path()
+                            val nativePath = composePath.asAndroidPath()
+                            val bounds = RectF()
+                            val matrix = Matrix()
+                            val sweepBrush = Brush.sweepGradient(colors = sweepColors)
+                            onDrawBehind {
+                                val gp = globalProgressState.value
+                                val rot = rotationAngleState.value
+                                val currentIndex = (gp.toInt() % haloShapesCount).coerceIn(0, haloShapesCount - 1)
+                                val segmentFraction = gp - gp.toInt()
+                                val springBounce = sin(segmentFraction * Math.PI.toFloat()) * 0.06f
+                                val easedProgress = (1f - cos(segmentFraction * Math.PI.toFloat())) / 2f
+
+                                if (populateTransformedMorphPath(
+                                        morph = haloMorphs[currentIndex],
+                                        progress = easedProgress,
+                                        targetWidth = this.size.width,
+                                        targetHeight = this.size.height,
+                                        nativePath = nativePath,
+                                        bounds = bounds,
+                                        matrix = matrix,
+                                        rotationDegrees = rot,
+                                        springScale = 1f + springBounce
+                                    )
+                                ) {
+                                    drawPath(path = composePath, brush = sweepBrush)
+                                }
+                            }
+                        }
                 )
 
                 // Inner separator circle
@@ -787,9 +959,13 @@ fun CreditsCard(onOpenUrl: (String) -> Unit) {
                 )
 
                 // Profile Picture
-                coil.compose.AsyncImage(
+                SpatialImage(
                     model = "https://github.com/MythicalSHUB.png",
                     contentDescription = "Shubham Karande",
+                    size = ImageSemanticSize.AvatarSmall,
+                    shape = imageMaskShape,
+                    innerBorder = null,
+                    showShimmer = false,
                     onState = { state ->
                         if (state is coil.compose.AsyncImagePainter.State.Success) {
                             isImageLoading = false
@@ -801,33 +977,32 @@ fun CreditsCard(onOpenUrl: (String) -> Unit) {
                         .graphicsLayer {
                             alpha = loadedProgress
                         },
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                    contentScale = ContentScale.Crop
                 )
 
                 // Shimmer loader placeholder
                 if (loadedProgress < 1f) {
-                    val shimmerColors = listOf(
-                        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
-                        MaterialTheme.colorScheme.surfaceContainerHighest,
-                        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f)
-                    )
+                    val surfaceHighest = MaterialTheme.colorScheme.surfaceContainerHighest
+                    val shimmerArgbColors = remember(surfaceHighest) {
+                        val edge = surfaceHighest.copy(alpha = 0.6f).toArgb()
+                        val peak = surfaceHighest.toArgb()
+                        intArrayOf(edge, peak, edge)
+                    }
 
-                    val shimmerTransition = rememberInfiniteTransition(label = "shimmer")
-                    val shimmerTranslateX by shimmerTransition.animateFloat(
-                        initialValue = -200f,
-                        targetValue = 200f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(1200, easing = LinearEasing),
-                            repeatMode = RepeatMode.Restart
-                        ),
-                        label = "shimmerTranslateX"
-                    )
-
-                    val shimmerBrush = Brush.linearGradient(
-                        colors = shimmerColors,
-                        start = Offset(shimmerTranslateX - 80f, 0f),
-                        end = Offset(shimmerTranslateX + 80f, 160f)
-                    )
+                    val shimmerTranslateXState: State<Float>? = if (isImageLoading) {
+                        val shimmerTransition = rememberInfiniteTransition(label = "shimmer")
+                        shimmerTransition.animateFloat(
+                            initialValue = -200f,
+                            targetValue = 200f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(1200, easing = LinearEasing),
+                                repeatMode = RepeatMode.Restart
+                            ),
+                            label = "shimmerTranslateX"
+                        )
+                    } else {
+                        null
+                    }
 
                     Box(
                         modifier = Modifier
@@ -836,7 +1011,24 @@ fun CreditsCard(onOpenUrl: (String) -> Unit) {
                                 alpha = 1f - loadedProgress
                             }
                             .clip(imageMaskShape)
-                            .background(brush = shimmerBrush)
+                            .drawWithCache {
+                                val gradient = android.graphics.LinearGradient(
+                                    -80f,
+                                    0f,
+                                    80f,
+                                    160f,
+                                    shimmerArgbColors,
+                                    null,
+                                    android.graphics.Shader.TileMode.CLAMP
+                                )
+                                val shimmerMatrix = Matrix()
+                                val shimmerBrush = ShaderBrush(gradient)
+                                onDrawBehind {
+                                    shimmerMatrix.setTranslate(shimmerTranslateXState?.value ?: 0f, 0f)
+                                    gradient.setLocalMatrix(shimmerMatrix)
+                                    drawRect(brush = shimmerBrush)
+                                }
+                            }
                     )
                 }
             }
@@ -919,6 +1111,12 @@ fun ContributorsCard(
                 subtitle = "github.com/vossgraves",
                 avatarUrl = "https://github.com/vossgraves.png",
                 profileUrl = "https://github.com/vossgraves"
+            ),
+            ContributorProfile(
+                name = "Shashwat",
+                subtitle = "github.com/Shashwat-CODING",
+                avatarUrl = "https://github.com/Shashwat-CODING.png",
+                profileUrl = "https://github.com/Shashwat-CODING"
             )
         )
     }

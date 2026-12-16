@@ -69,7 +69,7 @@ class AudioArtworkFetcher(
     class SongItemMapper : Mapper<SongItem, Any> {
         override fun map(data: SongItem, options: Options): Any {
             val thumb = data.thumbnailUrl
-            if (!thumb.isNullOrBlank() && (thumb.startsWith("http://") || thumb.startsWith("https://"))) {
+            if (!thumb.isNullOrBlank()) {
                 return thumb
             }
             return data.getAlbumArtUri() ?: data.contentUri
@@ -79,8 +79,11 @@ class AudioArtworkFetcher(
     class SongItemKeyer : coil.key.Keyer<SongItem> {
         override fun key(data: SongItem, options: Options): String? {
             val thumb = data.thumbnailUrl
-            if (!thumb.isNullOrBlank() && (thumb.startsWith("http://") || thumb.startsWith("https://"))) {
-                return thumb
+            if (!thumb.isNullOrBlank()) {
+                val w = (options.size.width as? Dimension.Pixels)?.px
+                val h = (options.size.height as? Dimension.Pixels)?.px
+                val sizeTag = if (w != null && h != null) "_${w}x${h}" else ""
+                return "song_thumb_${thumb.hashCode()}$sizeTag"
             }
             val w = (options.size.width as? Dimension.Pixels)?.px
             val h = (options.size.height as? Dimension.Pixels)?.px

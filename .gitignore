@@ -87,10 +87,17 @@ crash-*.txt
 
 # AI Assistant & Internal Workspace Metadata
 .agent/
+.agents/
 .gemini/
 .artifacts/
 DESIGN_SKILL.md
 
 # Developer & Gateway Tools
 tools/
+
+# Private modules (fetched in CI from MythicalSHUB/SpatialFlow-Private)
+app/src/main/java/com/codetrio/spatialflow/data/muzo/
+app/src/main/java/com/codetrio/spatialflow/data/muzocloud/
+app/src/main/java/com/codetrio/spatialflow/util/haptics/
+app/src/main/java/com/codetrio/spatialflow/util/PlayerHapticManager.kt
 

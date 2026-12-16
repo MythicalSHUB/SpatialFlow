@@ -34,6 +34,23 @@ interface LocalCacheDataSource {
     suspend fun clearOldCache(): EmptyResult<DataError.Local>
 
     /**
+     * Calculates the reclaimable size in bytes of stale temporary files, orphan logs, and canvas probes.
+     */
+    suspend fun calculateReclaimableBytes(): Long
+
+    /**
+     * Executes smart trimming of orphaned temp files, expired canvas buffers, and stale logs.
+     * Returns the number of bytes reclaimed.
+     */
+    suspend fun smartTrimStorage(): Long
+
+    /**
+     * Enforces per-category quotas, low-storage protection (<500 MB free), and lyrics/canvas LRU caps
+     * automatically in the background. Returns total bytes reclaimed.
+     */
+    suspend fun autoTrimIfNeeded(): Long
+
+    /**
      * Trims in-memory LRU and image caches when the operating system signals low memory.
      */
     fun trimMemory(level: Int)

@@ -54,6 +54,8 @@ object DeviceLogManager {
     private val idGenerator = AtomicLong(0)
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var streamJob: Job? = null
+    @Volatile
+    private var activeProcess: java.lang.Process? = null
 
     private val entryBuffer = ArrayList<LogcatEntry>(MAX_LOG_ENTRIES)
     private val _logsFlow = MutableStateFlow<List<LogcatEntry>>(emptyList())
@@ -73,6 +75,7 @@ object DeviceLogManager {
                 } catch (e: Exception) {
                     ProcessBuilder("logcat", "-v", "time").start()
                 }
+                activeProcess = process
 
                 val reader = BufferedReader(InputStreamReader(process.inputStream), 4096)
                 val pendingBatch = ArrayList<LogcatEntry>(32)
@@ -104,8 +107,18 @@ object DeviceLogManager {
                 }
             } catch (e: Exception) {
                 // Stream ended
+            } finally {
+                runCatching { activeProcess?.destroy() }
+                activeProcess = null
             }
         }
+    }
+
+    fun stopLogging() {
+        streamJob?.cancel()
+        streamJob = null
+        runCatching { activeProcess?.destroy() }
+        activeProcess = null
     }
 
     /**

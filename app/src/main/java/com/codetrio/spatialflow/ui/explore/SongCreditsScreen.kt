@@ -2,6 +2,8 @@
 
 package com.codetrio.spatialflow.ui.explore
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
@@ -41,7 +43,6 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
@@ -69,6 +70,8 @@ import com.codetrio.spatialflow.data.innertube.OnlineSong
 import com.codetrio.spatialflow.data.innertube.SongCreditsData
 import com.codetrio.spatialflow.data.innertube.SongCreditsResolver
 import com.codetrio.spatialflow.ui.theme.SpatialShapes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Material 3 Expressive Song Credits Bottom Sheet.
@@ -80,8 +83,8 @@ import com.codetrio.spatialflow.ui.theme.SpatialShapes
 fun SongCreditsBottomSheet(
     song: OnlineSong,
     onDismissRequest: () -> Unit,
-    onArtistClick: ((String) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onArtistClick: ((String) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -97,7 +100,9 @@ fun SongCreditsBottomSheet(
         ),
         key1 = song.videoId
     ) {
-        value = SongCreditsResolver.resolveCredits(song)
+        value = withContext(Dispatchers.IO) {
+            SongCreditsResolver.resolveCredits(song)
+        }
     }
 
     ModalBottomSheet(
@@ -259,7 +264,8 @@ private fun CreditsHeaderRow(
         // Close Icon Button with minimum 48dp touch target
         IconButton(
             onClick = onClose,
-            modifier = Modifier.size(48.dp)
+            modifier = Modifier.size(48.dp),
+            shapes = ExpressiveButtonTokens.iconShapes()
         ) {
             Icon(
                 imageVector = Icons.Rounded.Close,

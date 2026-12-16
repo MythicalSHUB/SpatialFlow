@@ -11,14 +11,17 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
-import com.bumptech.glide.Glide
-import com.bumptech.glide.GlideBuilder
-import com.codetrio.spatialflow.data.innertube.InnerTubeClient
-import com.codetrio.spatialflow.data.innertube.NewPipeStreamExtractor
+import android.os.StatFs
+import com.codetrio.spatialflow.data.innertube.InnerTubeBase
+import com.codetrio.spatialflow.data.innertube.InnerTubeXResolver
+import com.codetrio.spatialflow.data.innertube.YtmRegionManager
 import com.codetrio.spatialflow.domain.repository.LocalCacheDataSource
 import com.codetrio.spatialflow.ui.player.canvas.CanvasArtworkPlaybackCache
 import com.google.android.material.color.DynamicColors
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -33,27 +36,18 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
     @Inject
     lateinit var localCacheDataSource: LocalCacheDataSource
 
+    private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
 
     private var cachedImageLoader: ImageLoader? = null
 
     override fun newImageLoader(): ImageLoader {
         return cachedImageLoader ?: synchronized(this) {
             cachedImageLoader ?: ImageLoader.Builder(this)
-                .okHttpClient {
-                    okhttp3.OkHttpClient.Builder()
-                        .dispatcher(okhttp3.Dispatcher().apply {
-                            maxRequests = 128
-                            maxRequestsPerHost = 64
-                        })
-                        .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-                        .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-                        .connectionPool(okhttp3.ConnectionPool(64, 5, java.util.concurrent.TimeUnit.MINUTES))
-                        .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
-                        .build()
-                }
+                .okHttpClient { com.codetrio.spatialflow.data.network.NetworkHub.imageClient }
                 .memoryCache {
                     MemoryCache.Builder(this)
-                        .maxSizePercent(0.25) // Balanced 25% memory cache quota to prevent GC pressure
+                        .maxSizePercent(0.18) // Balanced 18% memory cache quota to reduce RAM footprint & GC pressure
                         .strongReferencesEnabled(true)
                         .weakReferencesEnabled(true)
                         .build()
@@ -61,9 +55,15 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
                 .diskCache {
                     val prefs = getSharedPreferences("AppSettings", MODE_PRIVATE)
                     val maxSizeMb = prefs.getInt("image_cache_max_size", 128)
-                    val maxSizeBytes = (if (maxSizeMb <= 0) 128L else maxSizeMb.toLong()) * 1024L * 1024L
+                    val cacheDir = this.cacheDir.resolve("image_cache")
+                    val maxSizeBytes = if (maxSizeMb <= 0) {
+                        val avail = runCatching { StatFs(this.cacheDir.path).availableBytes }.getOrDefault(1024L * 1024L * 1024L)
+                        (avail / 10L).coerceIn(128L * 1024L * 1024L, 2048L * 1024L * 1024L)
+                    } else {
+                        maxSizeMb.toLong() * 1024L * 1024L
+                    }
                     DiskCache.Builder()
-                        .directory(this.cacheDir.resolve("image_cache"))
+                        .directory(cacheDir)
                         .maxSizeBytes(maxSizeBytes)
                         .build()
                 }
@@ -78,7 +78,6 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
                         add(coil.decode.GifDecoder.Factory())
                     }
                 }
-                .crossfade(true)
                 .crossfade(200) // Fast 200ms crossfade transition
                 .allowHardware(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) // Zero-copy GPU bitmaps on Android P+
                 .allowRgb565(false)
@@ -96,24 +95,31 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
 
         super.onCreate()
         instance = this
-        
+        com.codetrio.spatialflow.data.network.NetworkHub.init(this)
+
+        // Early safe Google Cast / Media3 Cast initialization (minSdk 25+ & GMS-safe)
+        com.codetrio.spatialflow.service.cast.CastManager.initializeApp(this)
+
         // Proactive Initialization: Connect localized persistence cache to high-speed networking engine
-        InnerTubeClient.initialize(this)
+        com.codetrio.spatialflow.data.innertube.YtmRegionManager.init(this)
+        com.codetrio.spatialflow.data.sourcepool.adaptive.AdaptiveEndpointRegistry.init(this)
+        com.codetrio.spatialflow.data.sourcepool.SourcePoolAccountManager.init(this)
+        com.codetrio.spatialflow.data.muzo.MuzoAccountManager.init(this)
 
-        // Initialize canvas motion artwork disk cache
-        CanvasArtworkPlaybackCache.init(this)
-
-        // Initialize Japanese Language Pack Manager / Kuromoji Tokenizer
-        com.codetrio.spatialflow.data.lyrics.JapaneseLanguagePackManager.initialize(this)
-
-        // Warm up native FFmpeg binaries in background thread so playback can bind instantly later
-        Thread {
-            try {
-                com.arthenica.ffmpegkit.FFmpegKitConfig.ignoreSignal(com.arthenica.ffmpegkit.Signal.SIGXCPU)
-                com.arthenica.ffmpegkit.FFmpegKit.executeAsync("-version") { }
-            } catch (_: Exception) {
+        // Offload blocking disk/dictionary/WorkManager startup tasks off the main thread
+        applicationScope.launch {
+            runCatching {
+                com.codetrio.spatialflow.data.muzocloud.MuzoCloudClient.init(this@SpatialFlowApplication)
+                com.codetrio.spatialflow.data.muzocloud.MuzoChatNotificationManager.start(this@SpatialFlowApplication)
+                com.codetrio.spatialflow.data.muzocloud.MuzoRealtimeClient.connectIfAuthenticated()
             }
-        }.start()
+            runCatching { com.codetrio.spatialflow.util.SongDownloader.cancelOrphanedNotifications(this@SpatialFlowApplication) }
+            runCatching { CanvasArtworkPlaybackCache.init(this@SpatialFlowApplication) }
+            runCatching { com.codetrio.spatialflow.data.lyrics.JapaneseLanguagePackManager.initialize(this@SpatialFlowApplication) }
+            runCatching { com.codetrio.spatialflow.update.UpdateCheckWorker.schedulePeriodicCheck(this@SpatialFlowApplication) }
+        }
+
+        // FFmpeg loads lazily on first export/transcode rather than spawning a native process at cold start
         
         // Initialize global theme mode
         val prefs = getSharedPreferences("AppSettings", MODE_PRIVATE)
@@ -126,63 +132,47 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
         // Apply dynamic colors to all activities
         DynamicColors.applyToActivitiesIfAvailable(this)
 
-        // Load saved YouTube Music cookies for logged-in features
-        val savedCookie = prefs.getString("yt_cookies", null)
-        if (savedCookie != null) {
-            InnerTubeClient.cookie = savedCookie
+        // Unified InnerTubeX Base initialization (session, region, cipher, extractor, PO tokens)
+        try {
+            val app = this
+            val webViewSupported by lazy { runCatching { android.webkit.CookieManager.getInstance() }.isSuccess }
+            val poTokens = com.codetrio.spatialflow.data.innertube.potoken.PoTokenGenerator(
+                createMinter = { com.codetrio.spatialflow.data.innertube.potoken.PoTokenWebView.getNewPoTokenGenerator(app) },
+                available = { webViewSupported },
+            )
+            InnerTubeBase.init(
+                context = app,
+                poTokenProvider = poTokens.asTokenProvider(),
+            )
+        } catch (e: Throwable) {
+            Log.w("SpatialFlowApp", "Failed to init InnerTubeBase: ${e.message}")
         }
+        // Background Warm-up: Pre-resolve hot DNS hosts and warm HTTP/2+TLS sockets
+        com.codetrio.spatialflow.data.network.NetworkHub.preWarmHotHosts()
 
-        // Background Warm-up: Initialize NewPipe, OkHttp, and TLS to YouTube CDN
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+        // Clean up old temp files and enforce cache quotas on app start + schedule 24h auto-trim
+        applicationScope.launch {
             try {
-                // 1. Warm up OkHttp TCP+TLS connection to YouTube CDN & InnerTube API
-                InnerTubeClient.httpClient.newCall(
-                    okhttp3.Request.Builder()
-                        .url("https://www.youtube.com/generate_204")
-                        .head()
-                        .build()
-                ).execute().close()
-
-                InnerTubeClient.httpClient.newCall(
-                    okhttp3.Request.Builder()
-                        .url("https://music.youtube.com/generate_204")
-                        .head()
-                        .build()
-                ).execute().close()
-                Log.d("SpatialFlowApp", "Successfully warmed OkHttp connection to YouTube CDN")
-            } catch (e: Exception) {
-                Log.w("SpatialFlowApp", "Failed to warm up OkHttp connection: ${e.message}")
-            }
-
-            try {
-                // 2. Initialize NewPipe Extractor and prime signature timestamp asynchronously
-                NewPipeStreamExtractor.init(this@SpatialFlowApplication)
-                InnerTubeClient.getCachedSignatureTimestamp("kJQP7kiw5Fk")
-                Log.d("SpatialFlowApp", "Successfully initialized NewPipe Extractor and primed signature cache")
+                com.codetrio.spatialflow.data.cache.CacheAutoTrimWorker.schedulePeriodicTrim(this@SpatialFlowApplication)
+                val appPrefs = getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+                if (appPrefs.getBoolean("smart_trim_on_startup", true)) {
+                    localCacheDataSource.autoTrimIfNeeded()
+                } else {
+                    localCacheDataSource.clearOldCache()
+                }
             } catch (e: Throwable) {
-                Log.w("SpatialFlowApp", "Failed to warm up NewPipe Extractor: ${e.message}")
+                Log.w("SpatialFlowApp", "Startup smart trimming error: ${e.message}")
             }
-        }
-
-        // Suppress expected Glide warnings for missing album arts
-        Glide.init(this, GlideBuilder().setLogLevel(Log.ERROR))
-
-        // Clean up old temp files on app start
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-            localCacheDataSource.clearOldCache()
         }
 
         // Pre-warm Source Pool leased accounts (Qobuz Hi-Res, Tidal, Deezer) for zero-latency lossless resolution
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+        applicationScope.launch {
             try {
                 com.codetrio.spatialflow.data.sourcepool.SourcePoolAccountManager.refreshIfNeeded(this@SpatialFlowApplication)
             } catch (e: Throwable) {
                 Log.w("SpatialFlowApp", "Failed to pre-warm source pool accounts: ${e.message}")
             }
         }
-
-        // Schedule periodic 24-hour background update check via WorkManager
-        com.codetrio.spatialflow.update.UpdateCheckWorker.schedulePeriodicCheck(this)
     }
 
     override fun onTrimMemory(level: Int) {

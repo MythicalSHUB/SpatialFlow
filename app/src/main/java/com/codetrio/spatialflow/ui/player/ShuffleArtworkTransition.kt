@@ -119,6 +119,11 @@ fun ShuffleArtworkTransition(
         if (isTransitionActive) {
             animProgress.snapTo(1f)
             frontFaceIndex = incomingFaceIndex
+            if (incomingFaceIndex == 0) {
+                songFace1 = null
+            } else {
+                songFace0 = null
+            }
             isTransitionActive = false
         }
 
@@ -148,6 +153,11 @@ fun ShuffleArtworkTransition(
         // Deal completed: the incoming face becomes the resting front face
         frontFaceIndex = nextIncomingIndex
         isTransitionActive = false
+        if (nextIncomingIndex == 0) {
+            songFace1 = null
+        } else {
+            songFace0 = null
+        }
     }
 
     // Touch gesture support: Horizontal swipe to skip tracks
@@ -211,6 +221,7 @@ fun ShuffleArtworkTransition(
                             .zIndex(if (isIncoming) 2f else if (isFront) 1.5f else 1f)
                             .graphicsLayer {
                                 val t = animProgress.value
+                                alpha = if (isFront || isTransitionActive) 1f else 0f
                                 if (isIncoming && t < 1.0f) {
                                     applyDealTransform(t, this)
                                 } else {
@@ -247,6 +258,7 @@ fun ShuffleArtworkTransition(
                             .zIndex(if (isIncoming) 2f else if (isFront) 1.5f else 1f)
                             .graphicsLayer {
                                 val t = animProgress.value
+                                alpha = if (isFront || isTransitionActive) 1f else 0f
                                 if (isIncoming && t < 1.0f) {
                                     applyDealTransform(t, this)
                                 } else {

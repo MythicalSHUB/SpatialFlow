@@ -7,7 +7,9 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.MediaCodecList
 import android.media.Spatializer
+import android.media.audiofx.AudioEffect
 import android.os.Build
+import android.provider.Settings
 import android.util.Log
 
 /**
@@ -109,6 +111,7 @@ object DolbyAtmosDetector {
         }
 
         val (deviceName, deviceType) = getActiveOutputDeviceInfo(audioManager)
+        val isOsDolbyActive = isSpatializerEnabled || isOsDolbyAtmosEnabled(context)
 
         val capability = when {
             !isAtmosPreferred -> DolbyAtmosCapability.DISABLED
@@ -125,6 +128,7 @@ object DolbyAtmosDetector {
             hasAc4Decoder = decoders.hasAc4,
             isSpatializerAvailable = isSpatializerAvailable,
             isSpatializerEnabled = isSpatializerEnabled,
+            isOsDolbyActive = isOsDolbyActive,
             canCurrentRouteSpatialize = canCurrentRouteSpatialize,
             activeOutputDeviceName = deviceName,
             activeOutputDeviceType = deviceType,
@@ -138,6 +142,64 @@ object DolbyAtmosDetector {
                 AtmosPlaybackMode.DISABLED
             }
         )
+    }
+
+    /**
+     * Checks if OS-level Dolby Atmos or audio processing is active on the device.
+     */
+    fun isOsDolbyAtmosEnabled(context: Context): Boolean {
+        // 1. Android 12L+ (API 32+) Spatializer API
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2) {
+            try {
+                val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                if (audioManager?.spatializer?.isEnabled == true) {
+                    return true
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Error checking Spatializer.isEnabled", e)
+            }
+        }
+
+        // 2. Samsung OneUI system settings (dolby_atmos_state: 0=off, 1=on, 2=auto)
+        try {
+            val atmosState = Settings.System.getInt(context.contentResolver, "dolby_atmos_state", 0)
+            if (atmosState != 0) return true
+        } catch (_: Exception) {}
+
+        try {
+            val atmosGlobal = Settings.Global.getInt(context.contentResolver, "dolby_atmos_state", 0)
+            if (atmosGlobal != 0) return true
+        } catch (_: Exception) {}
+
+        // 3. OnePlus / Oppo / Realme: "dap_profile"
+        try {
+            val dapProfile = Settings.System.getInt(context.contentResolver, "dap_profile", -1)
+            if (dapProfile > 0) return true
+        } catch (_: Exception) {}
+
+        // 4. Xiaomi / MIUI / HyperOS: "dolby_sound_effect"
+        try {
+            val xiaomiDolby = Settings.System.getInt(context.contentResolver, "dolby_sound_effect", 0)
+            if (xiaomiDolby != 0) return true
+        } catch (_: Exception) {}
+
+        // 5. Query active system audio effect descriptors
+        try {
+            val effects = AudioEffect.queryEffects()
+            if (effects != null) {
+                for (desc in effects) {
+                    val name = desc.name?.lowercase() ?: ""
+                    val implementor = desc.implementor?.lowercase() ?: ""
+                    if ((name.contains("dolby") || implementor.contains("dolby") || name.contains("dap")) &&
+                        !name.contains("recording")
+                    ) {
+                        return true
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        return false
     }
 
     /**

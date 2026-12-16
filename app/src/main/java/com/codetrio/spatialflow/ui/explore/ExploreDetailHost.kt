@@ -1,5 +1,11 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.explore
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -7,9 +13,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import com.codetrio.spatialflow.ui.theme.stableStatusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -245,7 +252,7 @@ private fun DetailErrorStateView(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding(),
+            .stableStatusBarsPadding(),
         contentAlignment = Alignment.Center
     ) {
         IconButton(
@@ -253,6 +260,8 @@ private fun DetailErrorStateView(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(16.dp)
+                .size(48.dp),
+            shapes = ExpressiveButtonTokens.iconShapes()
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -288,7 +297,8 @@ private fun DetailErrorStateView(
             Spacer(modifier = Modifier.height(8.dp))
             Button(
                 onClick = onRetry,
-                shape = RoundedCornerShape(12.dp)
+                shapes = ExpressiveButtonTokens.shapes(),
+                modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text("Retry")
             }

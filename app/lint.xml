@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <issue id="LintError">
+        <ignore path="**/org/drinkless/tdlib/TdApi.java" />
+    </issue>
+</lint>

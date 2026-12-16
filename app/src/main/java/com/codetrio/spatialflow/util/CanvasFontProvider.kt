@@ -6,6 +6,7 @@ import android.graphics.Typeface
 import android.os.Build
 import androidx.core.content.res.ResourcesCompat
 import com.codetrio.spatialflow.R
+import com.codetrio.spatialflow.ui.theme.FontManager
 
 /**
  * Centralized variable font provider for all Canvas-based image generators
@@ -19,6 +20,56 @@ object CanvasFontProvider {
 
     var cachedBaseTypeface: Typeface? = null
         private set
+
+    /**
+     * Resolves the user's active lyrics Typeface from [FontManager] (Google Sans Flex,
+     * system/serif/sans/monospace, or imported custom .ttf) so Canvas exports match
+     * the in-app KaraokeLyricsView font 1-to-1.
+     */
+    fun getLyricsTypeface(context: Context): Typeface {
+        return when (val key = FontManager.activeFontKey) {
+            "google_sans_flex" -> getBaseTypeface(context)
+            "system" -> Typeface.DEFAULT
+            "sans_serif" -> Typeface.SANS_SERIF
+            "serif" -> Typeface.SERIF
+            "monospace" -> Typeface.MONOSPACE
+            else -> {
+                val id = key.removePrefix("custom_")
+                val file = FontManager.getCustomFontFile(context, id)
+                if (file.exists() && file.length() > 0L) {
+                    try {
+                        Typeface.createFromFile(file)
+                    } catch (_: Exception) {
+                        getBaseTypeface(context)
+                    }
+                } else {
+                    getBaseTypeface(context)
+                }
+            }
+        }
+    }
+
+    /**
+     * Applies the exact in-app KaraokeLyricsView font & variable axes to a [Paint].
+     */
+    fun Paint.applyActiveLyricsFont(
+        context: Context,
+        weight: Number = 480f,
+        width: Number = 100f,
+        round: Number = 0f,
+        opticalSize: Number = 42f
+    ) {
+        val tf = getLyricsTypeface(context)
+        typeface = if (FontManager.activeFontKey == "google_sans_flex") {
+            tf
+        } else {
+            val style = if (weight.toInt() >= 600) Typeface.BOLD else Typeface.NORMAL
+            Typeface.create(tf, style)
+        }
+        if (FontManager.activeFontKey == "google_sans_flex" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            fontVariationSettings = "'wght' ${weight.toInt()}, 'wdth' ${width.toInt()}, 'ROND' ${round.toInt()}, 'opsz' ${opticalSize.toInt()}"
+        }
+    }
 
     /**
      * Resolves and caches the base Google Sans Flex typeface.

@@ -150,6 +150,8 @@ fun LyricsImageCard(
         if (options.theme == LyricsShareTheme.FLUID) {
             AppleMusicBackground(
                 song = currentSong,
+                allowCanvas = false,
+                allowImmersiveForeground = false,
                 modifier = Modifier.fillMaxSize()
             )
         }

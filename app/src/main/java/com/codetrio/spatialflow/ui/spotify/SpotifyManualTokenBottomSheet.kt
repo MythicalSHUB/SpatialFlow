@@ -2,6 +2,7 @@
 
 package com.codetrio.spatialflow.ui.spotify
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -45,6 +46,7 @@ import kotlinx.coroutines.launch
  * Material 3 Expressive Modal Bottom Sheet for manual Spotify token/cookie authentication.
  * Allows users to paste their `sp_dc` cookie (or raw cookie header) directly to authenticate.
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SpotifyManualTokenBottomSheet(
     onDismissRequest: () -> Unit,
@@ -93,6 +95,7 @@ fun SpotifyManualTokenBottomSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp)
+                .imePadding()
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -229,11 +232,11 @@ fun SpotifyManualTokenBottomSheet(
                     trailingIcon = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (tokenInput.isNotEmpty()) {
-                                IconButton(onClick = { tokenInput = "" }) {
+                                IconButton(onClick = { tokenInput = "" }, shapes = ExpressiveButtonTokens.iconShapes()) {
                                     Icon(Icons.Default.Clear, contentDescription = "Clear input", modifier = Modifier.size(18.dp))
                                 }
                             }
-                            IconButton(onClick = { pasteFromClipboard() }) {
+                            IconButton(onClick = { pasteFromClipboard() }, shapes = ExpressiveButtonTokens.iconShapes()) {
                                 Icon(Icons.Default.ContentPaste, contentDescription = "Paste from clipboard", modifier = Modifier.size(18.dp))
                             }
                         }
@@ -364,7 +367,8 @@ fun SpotifyManualTokenBottomSheet(
                         }
                     },
                     modifier = Modifier.weight(1f),
-                    enabled = !isLoading
+                    enabled = !isLoading,
+                    shapes = ExpressiveButtonTokens.shapes()
                 ) {
                     Text("Cancel")
                 }
@@ -395,13 +399,13 @@ fun SpotifyManualTokenBottomSheet(
                         }
                     },
                     modifier = Modifier.weight(1.5f),
-                    enabled = !isLoading && tokenInput.isNotBlank()
+                    enabled = !isLoading && tokenInput.isNotBlank(),
+                    shapes = ExpressiveButtonTokens.shapes()
                 ) {
                     if (isLoading) {
-                        CircularProgressIndicator(
+                        LoadingIndicator(
                             modifier = Modifier.size(18.dp),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            strokeWidth = 2.dp
+                            color = MaterialTheme.colorScheme.onPrimary
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Verifying...")

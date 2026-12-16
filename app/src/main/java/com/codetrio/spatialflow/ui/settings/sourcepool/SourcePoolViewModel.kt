@@ -3,29 +3,25 @@ package com.codetrio.spatialflow.ui.settings.sourcepool
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.codetrio.spatialflow.data.sourcepool.DiscoveryResponse
 import com.codetrio.spatialflow.data.sourcepool.SourceCategoryStatus
 import com.codetrio.spatialflow.data.sourcepool.SourcePoolClient
-import com.codetrio.spatialflow.data.sourcepool.SourcePoolSecurity
 import com.codetrio.spatialflow.data.sourcepool.SourcePoolSummary
-import com.codetrio.spatialflow.data.sourcepool.SourcesFeedResponse
-import kotlinx.coroutines.async
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 sealed interface SourcePoolUiState {
     object Loading : SourcePoolUiState
     data class Success(
         val summary: SourcePoolSummary,
         val categories: List<SourceCategoryStatus>,
-        val sourcesFeed: SourcesFeedResponse?,
-        val tidalDiscovery: DiscoveryResponse?,
-        val qobuzDiscovery: DiscoveryResponse?,
-        val isKeyConfigured: Boolean,
+        val isKeyConfigured: Boolean = false,
         val isRefreshing: Boolean = false,
-        val lastFetchTimeMs: Long = System.currentTimeMillis()
+        val lastFetchTimeMs: Long = System.currentTimeMillis(),
+        val errorMessage: String? = null
     ) : SourcePoolUiState
     data class Error(val message: String) : SourcePoolUiState
 }
@@ -35,6 +31,8 @@ class SourcePoolViewModel(application: Application) : AndroidViewModel(applicati
     private val _uiState = MutableStateFlow<SourcePoolUiState>(SourcePoolUiState.Loading)
     val uiState: StateFlow<SourcePoolUiState> = _uiState.asStateFlow()
 
+    val isQuotaExceeded: StateFlow<Boolean> = com.codetrio.spatialflow.util.QualityModeSelector.dailyQuotaExceededFlow
+
     init {
         loadData(isInitial = true)
     }
@@ -42,20 +40,9 @@ class SourcePoolViewModel(application: Application) : AndroidViewModel(applicati
     fun refresh() {
         val current = _uiState.value
         if (current is SourcePoolUiState.Success) {
-            _uiState.value = current.copy(isRefreshing = true)
+            _uiState.value = current.copy(isRefreshing = true, errorMessage = null)
         }
         loadData(isInitial = false)
-    }
-
-    fun disconnectKey() {
-        SourcePoolSecurity.clearApiKey(getApplication())
-        refresh()
-    }
-
-    fun saveApiKey(key: String) {
-        val trimmed = key.trim()
-        SourcePoolSecurity.setApiKey(getApplication(), if (trimmed.isEmpty()) null else trimmed)
-        refresh()
     }
 
     private fun loadData(isInitial: Boolean) {
@@ -65,40 +52,49 @@ class SourcePoolViewModel(application: Application) : AndroidViewModel(applicati
             }
 
             val context = getApplication<Application>()
-            val apiKey = SourcePoolSecurity.getApiKey(context)
-            val isKeySet = !apiKey.isNullOrBlank()
-
-            val statusDeferred = async { SourcePoolClient.fetchStatus(context) }
-            val feedDeferred = async { SourcePoolClient.fetchSourcesFeed(context, apiKey) }
-            val tidalDiscDeferred = async { SourcePoolClient.fetchDiscovery(context, "tidal") }
-            val qobuzDiscDeferred = async { SourcePoolClient.fetchDiscovery(context, "qobuz") }
-
-            val statusResult = statusDeferred.await()
-            val feedResult = feedDeferred.await()
-            val tidalDisc = tidalDiscDeferred.await().getOrNull()
-            val qobuzDisc = qobuzDiscDeferred.await().getOrNull()
+            withContext(Dispatchers.IO) {
+                com.codetrio.spatialflow.util.QualityModeSelector.init(context)
+                com.codetrio.spatialflow.util.QualityModeSelector.isDailyLosslessQuotaExceeded(context)
+            }
+            val statusResult = SourcePoolClient.fetchStatus(context)
 
             statusResult.onSuccess { statusResp ->
                 val summary = SourcePoolClient.computeSummary(statusResp)
-                val feed = feedResult.getOrNull()
                 _uiState.value = SourcePoolUiState.Success(
                     summary = summary,
-                    categories = statusResp.categories,
-                    sourcesFeed = feed,
-                    tidalDiscovery = tidalDisc,
-                    qobuzDiscovery = qobuzDisc,
-                    isKeyConfigured = isKeySet,
+                    categories = statusResp.resolvedCategories(),
+                    isKeyConfigured = com.codetrio.spatialflow.BuildConfig.SOURCE_POOL_KEY.isNotBlank(),
                     isRefreshing = false,
-                    lastFetchTimeMs = System.currentTimeMillis()
+                    lastFetchTimeMs = System.currentTimeMillis(),
+                    errorMessage = null
                 )
             }.onFailure { error ->
-                if (_uiState.value !is SourcePoolUiState.Success) {
-                    _uiState.value = SourcePoolUiState.Error(
-                        error.message ?: "Failed to connect to Source Pool"
+                val prev = _uiState.value as? SourcePoolUiState.Success
+                if (prev != null) {
+                    _uiState.value = prev.copy(
+                        isRefreshing = false,
+                        errorMessage = error.message ?: "Failed to connect to gateway"
                     )
                 } else {
-                    val current = _uiState.value as SourcePoolUiState.Success
-                    _uiState.value = current.copy(isRefreshing = false)
+                    // Graceful fallback dashboard instead of an empty black screen
+                    val fallbackSummary = SourcePoolSummary(
+                        totalEntries = 0,
+                        totalAlive = 0,
+                        totalPremium = 0,
+                        totalDead = 0,
+                        totalPending = 0,
+                        averageUptimePct = null,
+                        overallHealth = com.codetrio.spatialflow.data.sourcepool.HealthVerdict.DEGRADED,
+                        lastGeneratedAt = null
+                    )
+                    _uiState.value = SourcePoolUiState.Success(
+                        summary = fallbackSummary,
+                        categories = emptyList(),
+                        isKeyConfigured = false,
+                        isRefreshing = false,
+                        lastFetchTimeMs = System.currentTimeMillis(),
+                        errorMessage = error.message ?: "Failed to connect to gateway"
+                    )
                 }
             }
         }

@@ -71,7 +71,10 @@ object DetailCanvasResolver {
         artistId: String? = null,
         storefront: String = "us",
     ): CanvasArtwork? = withContext(Dispatchers.IO) {
-        val artist = artistName.trim()
+        val artist = artistName
+            .replace("\u200e", "")
+            .replace("\u200f", "")
+            .trim()
         if (artist.isBlank()) return@withContext null
 
         val key = cacheKey("artist", artist, artistId ?: "", storefront)

@@ -24,7 +24,8 @@ data class OnlineSong(
     val animatedThumbnailUrl: String? = null,
     val isExplicit: Boolean = false,
     val isVideo: Boolean = false,
-    val thumbnailRatio: Float? = null
+    val thumbnailRatio: Float? = null,
+    val musicVideoType: String? = null
 )
 
 fun OnlineSong.toSongItem(): SongItem {
@@ -37,9 +38,15 @@ fun OnlineSong.toSongItem(): SongItem {
         thumbnailUrl = thumbnailUrl,
         artistId = artistId,
         animatedThumbnailUrl = animatedThumbnailUrl,
-        isExplicit = isExplicit
+        isExplicit = isExplicit,
+        musicVideoType = musicVideoType,
+        isVideo = isVideo,
+        thumbnailRatio = thumbnailRatio
     ).apply {
         this.albumName = this@toSongItem.albumName
+        this.musicVideoType = this@toSongItem.musicVideoType
+        this.isVideo = this@toSongItem.isVideo
+        this.thumbnailRatio = this@toSongItem.thumbnailRatio
     }
 }
 
@@ -237,6 +244,7 @@ data class PlaylistPage(
 /** Search filter types */
 enum class SearchFilter(val value: String) {
     SONGS("EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"),
+    VIDEOS("EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D"),
     ALBUMS("EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D"),
     ARTISTS("EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D"),
     PLAYLISTS("EgeKAQQoAEABagwQDhAKEAMQBRAJEAQ%3D"),
@@ -264,6 +272,52 @@ data class RelatedSongsResult(
     val songs: List<OnlineSong>,
     val chips: List<AutoplayChip>
 )
+
+/** Represents an accessible YouTube channel / Brand Account under a Google session */
+data class YouTubeChannelAccount(
+    val name: String,
+    val handle: String? = null,
+    val email: String? = null,
+    val avatarUrl: String? = null,
+    val pageId: String? = null,
+    val isSelected: Boolean = false
+)
+
+/** Represents a saved authenticated account for multi-account switching */
+@kotlinx.serialization.Serializable
+data class SavedAccount(
+    val id: String,
+    val name: String,
+    val handle: String? = null,
+    val email: String? = null,
+    val avatarUrl: String? = null,
+    val cookie: String,
+    val pageId: String? = null,
+    val isActive: Boolean = false
+)
+
+private val jsonPathCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
+fun com.google.gson.JsonElement?.path(path: String): com.google.gson.JsonElement? {
+    if (this == null) return null
+    var current: com.google.gson.JsonElement? = this
+    val keys = jsonPathCache.computeIfAbsent(path) { it.split(".") }
+    for (key in keys) {
+        if (current == null) return null
+        current = when {
+            current.isJsonObject -> current.asJsonObject.get(key)
+            current.isJsonArray -> {
+                val index = key.toIntOrNull()
+                if (index != null) current.asJsonArray.getOrNull(index) else null
+            }
+            else -> null
+        }
+    }
+    return current
+}
+
+fun com.google.gson.JsonArray.getOrNull(index: Int): com.google.gson.JsonElement? =
+    if (index in 0 until size()) get(index) else null
 
 
 

@@ -588,7 +588,7 @@ object ComposeToImage {
     }
 
     suspend fun saveBitmapAsFile(context: Context, bitmap: Bitmap, fileName: String): Uri = withContext(Dispatchers.IO) {
-        val safeBitmap = if (bitmap.config == Bitmap.Config.HARDWARE) {
+        val safeBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) {
             bitmap.copy(Bitmap.Config.ARGB_8888, false)
         } else {
             bitmap
@@ -624,7 +624,7 @@ object ComposeToImage {
         }
     }
 
-    private fun stackBlur(sentBitmap: Bitmap, radius: Int): Bitmap {
+    internal fun stackBlur(sentBitmap: Bitmap, radius: Int): Bitmap {
         val bitmap = sentBitmap.copy(sentBitmap.config ?: Bitmap.Config.ARGB_8888, true)
         if (radius < 1) return bitmap
 

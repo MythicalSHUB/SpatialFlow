@@ -3,7 +3,7 @@ package com.codetrio.spatialflow.ui
 import android.content.Context
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 
 /**
  * Standard UiText wrapper for UI strings, supporting both dynamic strings and Android string resources.
@@ -19,7 +19,7 @@ sealed interface UiText {
     fun asString(): String {
         return when (this) {
             is DynamicString -> value
-            is StringResource -> LocalContext.current.getString(id, *args)
+            is StringResource -> stringResource(id, *args)
         }
     }
 

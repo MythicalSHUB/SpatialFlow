@@ -22,4 +22,19 @@ sealed interface DataError : Error {
         NOT_FOUND,
         UNKNOWN
     }
+
+    enum class Media : DataError {
+        NOT_FOUND,
+        GEO_BLOCKED,
+        CIPHER_FAILED,
+        FORMAT_UNAVAILABLE,
+        UNKNOWN
+    }
+
+    enum class Playback : DataError {
+        DECODER_INIT_FAILED,
+        SOURCE_UNREACHABLE,
+        BEHIND_LIVE_WINDOW,
+        UNKNOWN
+    }
 }

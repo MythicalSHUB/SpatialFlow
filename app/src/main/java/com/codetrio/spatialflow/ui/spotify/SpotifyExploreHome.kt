@@ -1,5 +1,9 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package com.codetrio.spatialflow.ui.spotify
 
+import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import androidx.compose.material3.IconButtonDefaults
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
@@ -31,6 +35,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,13 +45,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -57,6 +64,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,7 +77,6 @@ import com.codetrio.spatialflow.data.spotify.SpotifyHomeItem
 import com.codetrio.spatialflow.data.spotify.SpotifyHomeSection
 import com.codetrio.spatialflow.viewmodel.SpotifyAuthState
 import com.codetrio.spatialflow.viewmodel.SpotifyViewModel
-import androidx.compose.runtime.remember
 
 private val SpotifyGreen = Color(0xFF1ED760)
 private val SpotifyDarkGreen = Color(0xFF12833B)
@@ -129,7 +137,7 @@ private fun SourcePickerItem(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = modifier.height(40.dp).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick),
+        modifier = modifier.minimumInteractiveComponentSize().height(40.dp).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         color = if (selected && label == "Spotify") SpotifyGreen else if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
@@ -150,6 +158,7 @@ private fun SourcePickerItem(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SpotifyExploreHome(
     spotifyViewModel: SpotifyViewModel,
@@ -184,7 +193,7 @@ fun SpotifyExploreHome(
             when (state) {
                 SpotifyAuthState.NOT_CONNECTED -> SpotifyExploreConnectCard(onConnect = onConnect)
                 SpotifyAuthState.LOADING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = SpotifyGreen)
+                    LoadingIndicator(color = SpotifyGreen)
                 }
                 SpotifyAuthState.ERROR -> SpotifyExploreError(
                     message = homeError ?: "Spotify could not be loaded.",
@@ -210,7 +219,9 @@ internal fun SpotifyExploreConnectCard(
     modifier: Modifier = Modifier
 ) {
     val configuration = LocalConfiguration.current
-    val isWideScreen = configuration.screenWidthDp >= 600 || configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val density = LocalDensity.current
+    val containerWidthDp = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
+    val isWideScreen = containerWidthDp >= 600.dp || configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     Card(
         modifier = modifier
@@ -302,7 +313,7 @@ internal fun SpotifyExploreConnectCard(
                             containerColor = Color(0xFF081C15),
                             contentColor = Color.White
                         ),
-                        shape = CircleShape,
+                        shapes = ExpressiveButtonTokens.shapes(),
                         elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp),
                         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp)
                     ) {
@@ -369,7 +380,7 @@ internal fun SpotifyExploreConnectCard(
                             containerColor = Color(0xFF081C15),
                             contentColor = Color.White
                         ),
-                        shape = CircleShape,
+                        shapes = ExpressiveButtonTokens.shapes(),
                         elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp),
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)
                     ) {
@@ -404,7 +415,7 @@ private fun SpotifyExploreError(message: String, onRetry: () -> Unit) {
         Spacer(Modifier.height(12.dp))
         Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(12.dp))
-        OutlinedButton(onClick = onRetry) { Text("Retry") }
+        OutlinedButton(onClick = onRetry, shapes = ExpressiveButtonTokens.shapes()) { Text("Retry") }
     }
 }
 
@@ -419,10 +430,11 @@ private fun SpotifyHomeContent(
     onPlaylistClick: (String) -> Unit,
 ) {
     LazyColumn(
+        state = rememberLazyListState(),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 120.dp),
     ) {
-        item {
+        item(key = "spotify-home-header", contentType = "spotify_header") {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -443,13 +455,13 @@ private fun SpotifyHomeContent(
                         contentScale = ContentScale.Crop,
                     )
                 }
-                IconButton(onClick = onRefresh) {
+                IconButton(onClick = onRefresh, shapes = ExpressiveButtonTokens.iconShapes()) {
                     Icon(Icons.Default.Refresh, contentDescription = "Refresh Spotify Home")
                 }
             }
         }
         if (errorMessage != null) {
-            item {
+            item(key = "spotify-home-error", contentType = "spotify_error") {
                 Text(
                     errorMessage,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
@@ -459,7 +471,7 @@ private fun SpotifyHomeContent(
             }
         }
         if (sections.isEmpty()) {
-            item {
+            item(key = "spotify-home-empty", contentType = "spotify_empty") {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(top = 72.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -484,6 +496,7 @@ private fun SpotifyHomeContent(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun SpotifyHomeSectionRow(
     section: SpotifyHomeSection,
@@ -491,7 +504,11 @@ internal fun SpotifyHomeSectionRow(
     modifier: Modifier = Modifier,
     onAlbumClick: ((String) -> Unit)? = null,
     onArtistClick: ((String) -> Unit)? = null,
+    rowState: androidx.compose.foundation.lazy.LazyListState? = null,
 ) {
+    val effectiveRowState = rowState ?: rememberLazyListState(
+        prefetchStrategy = remember { androidx.compose.foundation.lazy.LazyListPrefetchStrategy(nestedPrefetchItemCount = 4) }
+    )
     Column(modifier = modifier.padding(top = 12.dp)) {
         section.title?.takeIf(String::isNotBlank)?.let { title ->
             Text(
@@ -502,13 +519,20 @@ internal fun SpotifyHomeSectionRow(
             )
         }
         LazyRow(
+            state = effectiveRowState,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             itemsIndexed(
                 items = section.items,
                 key = { index: Int, item: SpotifyHomeItem -> "sp_item_${section.title?.hashCode() ?: 0}_${index}_${item.id}" },
-                contentType = { _: Int, item: SpotifyHomeItem -> item::class.java.simpleName }
+                contentType = { _: Int, item: SpotifyHomeItem ->
+                    when (item) {
+                        is SpotifyHomeItem.Playlist -> "playlist"
+                        is SpotifyHomeItem.Album -> "album"
+                        is SpotifyHomeItem.Artist -> "artist"
+                    }
+                }
             ) { _, item: SpotifyHomeItem ->
                 SpotifyHomeCard(
                     item = item,

@@ -75,6 +75,7 @@ object RecapImageComposer {
             try {
                 val req = ImageRequest.Builder(context)
                     .data(artistImageUrl)
+                    .size(512, 512)
                     .allowHardware(false)
                     .build()
                 artistBitmap = context.imageLoader.execute(req).drawable?.toBitmap()
@@ -87,6 +88,7 @@ object RecapImageComposer {
             try {
                 val req = ImageRequest.Builder(context)
                     .data(songThumbUrl)
+                    .size(512, 512)
                     .allowHardware(false)
                     .build()
                 songBitmap = context.imageLoader.execute(req).drawable?.toBitmap()
@@ -100,6 +102,7 @@ object RecapImageComposer {
                 try {
                     val req = ImageRequest.Builder(context)
                         .data(runner.thumbnailUrl)
+                        .size(256, 256)
                         .allowHardware(false)
                         .build()
                     rBmp = context.imageLoader.execute(req).drawable?.toBitmap()
@@ -206,6 +209,7 @@ object RecapImageComposer {
                 )
             }
             canvas.drawBitmap(logoBmp, 70f, footerY - logoSize + 4f, logoFilter)
+            logoBmp.recycle()
         }
 
         val footerTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {

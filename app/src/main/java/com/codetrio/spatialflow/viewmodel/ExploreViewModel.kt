@@ -9,7 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.codetrio.spatialflow.data.innertube.AlbumPage
 import com.codetrio.spatialflow.data.innertube.ArtistPage
 import com.codetrio.spatialflow.data.innertube.HomeSection
-import com.codetrio.spatialflow.data.innertube.InnerTubeClient
+import com.codetrio.spatialflow.data.innertube.InnerTubeBase
 import com.codetrio.spatialflow.data.innertube.OnlineAlbum
 import com.codetrio.spatialflow.data.innertube.OnlineArtist
 import com.codetrio.spatialflow.data.innertube.OnlinePlaylist
@@ -18,12 +18,15 @@ import com.codetrio.spatialflow.data.innertube.PlaylistPage
 import com.codetrio.spatialflow.data.innertube.SearchFilter
 import com.codetrio.spatialflow.data.innertube.SearchItem
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
+import com.codetrio.spatialflow.data.innertube.YtmRegionManager
 import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.codetrio.spatialflow.ui.explore.resizeCDN
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -41,6 +44,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -206,6 +210,10 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
     private var searchContinuation: String? = null
     private var homeContinuationToken: String? = null
     private var homeLoaded = false
+    private val homeLoadMutex = kotlinx.coroutines.sync.Mutex()
+
+    @Volatile
+    private var homeReloadRequested = false
 
     fun setMood(mood: String?) {
         if (_uiState.value.currentMood == mood) return
@@ -229,6 +237,35 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                 pinnedSpeedDialIds = speedDialSongs.map { s -> s.videoId }.toSet(),
                 notInterestedIds = notInterested
             )
+        }
+
+        // Hydrate Home feed immediately from disk cache for instant cold-start rendering
+        viewModelScope.launch(Dispatchers.IO) {
+            val region = YtmRegionManager.getRegionCode(getApplication())
+            val cached = com.codetrio.spatialflow.data.innertube.HomeFeedDiskCache.load(getApplication(), region)
+            if (cached != null && _uiState.value.homeSections.isEmpty()) {
+                val filtered = filterSections(cached.sections)
+                if (filtered.isNotEmpty()) {
+                    _uiState.update { state ->
+                        if (state.homeSections.isEmpty()) {
+                            state.copy(
+                                homeSections = filtered,
+                                homeMoods = cached.moods.ifEmpty { state.homeMoods },
+                                isLoadingHome = false
+                            )
+                        } else state
+                    }
+                }
+            }
+        }
+
+        // Automatically reload Explore feed whenever the YouTube Music content region changes
+        viewModelScope.launch {
+            YtmRegionManager.currentRegionFlow.drop(1).collect { newRegion ->
+                Log.d(TAG, "YouTube Music region changed to $newRegion - auto-refreshing Explore feed")
+                homeLoaded = false
+                refreshHomeFeed()
+            }
         }
     }
 
@@ -702,8 +739,10 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
 
     private fun syncCookieFromDisk() {
         val ctx = getApplication<Application>()
-        val cookie = ctx.getSharedPreferences("AppSettings", 0).getString("yt_cookies", null)
-        InnerTubeClient.cookie = cookie
+        val prefs = ctx.getSharedPreferences("AppSettings", 0)
+        val cookie = prefs.getString("yt_cookies", null)
+        val pageId = prefs.getString("yt_page_id", null)
+        InnerTubeBase.syncSession(cookie = cookie, pageId = pageId)
     }
 
     fun forceReloadHomeFeed() {
@@ -712,7 +751,26 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         loadHomeFeed()
     }
 
-    private suspend fun fetchMergedHomeFeed(): List<HomeSection> = coroutineScope {
+    private fun isDuplicateSection(existing: List<HomeSection>, candidate: HomeSection): Boolean =
+        existing.any {
+            it.title.equals(candidate.title, ignoreCase = true) ||
+                (!candidate.browseEndpoint.isNullOrBlank() &&
+                    it.browseEndpoint == candidate.browseEndpoint &&
+                    it.params == candidate.params)
+        }
+
+    private fun filterSections(sections: List<HomeSection>): List<HomeSection> {
+        val notInterested = _uiState.value.notInterestedIds
+        return sections.map { sec ->
+            sec.copy(items = sec.items.filterNot { item ->
+                item is SearchItem.Song && notInterested.contains(item.song.videoId)
+            })
+        }.filter { it.items.isNotEmpty() }
+    }
+
+    private suspend fun fetchMergedHomeFeed(
+        onInitialBatch: (suspend (List<HomeSection>, List<String>) -> Unit)? = null
+    ): List<HomeSection> = coroutineScope {
         val sections = mutableListOf<HomeSection>()
         val mood = _uiState.value.currentMood
 
@@ -723,9 +781,8 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                 val songTask = async { YouTubeMusic.search("$mood music", SearchFilter.SONGS) }
                 val albumTask = async { YouTubeMusic.search("$mood releases", SearchFilter.ALBUMS) }
 
-                // Wait for all simultaneously
                 val responses = awaitAll(playTask, songTask, albumTask)
-                
+
                 responses[0].onSuccess { res ->
                     if (res.items.isNotEmpty()) sections.add(HomeSection("$mood Curations", res.items.shuffled().take(12)))
                 }
@@ -741,35 +798,42 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
             return@coroutineScope sections
         }
 
-        // Standard Feed Scenario: Load pure YouTube Home with resilient explore() fallback
-        var homePage = YouTubeMusic.home().getOrNull()
-        if (homePage == null || homePage.sections.isEmpty()) {
-            Log.w(TAG, "YouTubeMusic.home() empty or failed, trying explore() fallback")
-            homePage = YouTubeMusic.explore().getOrNull()
+        // Parallel fetch: fire home() and explore() simultaneously
+        var homePage: com.codetrio.spatialflow.data.innertube.HomePage? = null
+        var explorePage: com.codetrio.spatialflow.data.innertube.HomePage? = null
+        kotlinx.coroutines.supervisorScope {
+            val homeDeferred = async { YouTubeMusic.home().getOrNull() }
+            val exploreDeferred = async { YouTubeMusic.explore().getOrNull() }
+            homePage = homeDeferred.await()
+            explorePage = exploreDeferred.await()
         }
 
-        homeContinuationToken = homePage?.continuation
+        val primaryPage = if (homePage != null && homePage!!.sections.isNotEmpty()) homePage else explorePage
+        homeContinuationToken = primaryPage?.continuation
 
-        // Extract Moods
-        val allMoods = mutableListOf<String>()
-        homePage?.moods?.let { allMoods.addAll(it) }
+        val allMoods = (primaryPage?.moods.orEmpty() + explorePage?.moods.orEmpty()).distinct()
         if (allMoods.isNotEmpty()) {
-            _uiState.update { it.copy(homeMoods = allMoods.distinct()) }
+            _uiState.update { it.copy(homeMoods = allMoods) }
         }
 
-        // Add pure Home sections
-        homePage?.sections?.let { sections.addAll(it) }
+        primaryPage?.sections?.let { sections.addAll(it) }
 
-        // Proactively fetch initial continuation pages so user immediately gets 10-15+ rich sections
+        // Emit initial batch immediately on cold start so UI paints without waiting for continuations
+        val initialFiltered = filterSections(sections)
+        if (initialFiltered.isNotEmpty() && _uiState.value.homeSections.isEmpty()) {
+            onInitialBatch?.invoke(initialFiltered, allMoods)
+        }
+
+        // Proactively fetch continuation pages (up to 4) + enrich with unique Explore sections
         var contToken = homeContinuationToken
         var attempts = 0
-        while (contToken != null && sections.size < 12 && attempts < 2) {
+        while (contToken != null && sections.size < 16 && attempts < 4) {
             attempts++
             try {
                 val contPage = YouTubeMusic.homeContinuation(contToken).getOrNull()
                 if (contPage != null && contPage.sections.isNotEmpty()) {
                     contPage.sections.forEach { newSec ->
-                        if (sections.none { it.title.equals(newSec.title, ignoreCase = true) }) {
+                        if (!isDuplicateSection(sections, newSec)) {
                             sections.add(newSec)
                         }
                     }
@@ -784,60 +848,119 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        // Post-processing: Filter out disliked / not interested songs
-        val notInterested = _uiState.value.notInterestedIds
+        explorePage?.sections?.forEach { expSec ->
+            if (!isDuplicateSection(sections, expSec)) {
+                val enrichedItems = expSec.items.map { item ->
+                    if (item is SearchItem.Playlist && item.playlist.playlistId.startsWith("GENRE::") && item.playlist.thumbnailUrl.isNullOrEmpty()) {
+                        val parts = item.playlist.playlistId.split("::")
+                        val bId = parts.getOrNull(1).orEmpty()
+                        val prm = parts.getOrNull(2).orEmpty()
+                        val cached = genreArtworkCache["$bId::$prm"]
+                        val fallback = getMoodVisuals(item.playlist.title).imageUrl
+                        val url = cached ?: fallback
+                        if (url.isNotEmpty()) {
+                            item.copy(playlist = item.playlist.copy(thumbnailUrl = url))
+                        } else item
+                    } else item
+                }
+                sections.add(expSec.copy(items = enrichedItems))
+            }
+        }
 
-        val processedSections = sections.map { sec ->
-            sec.copy(items = sec.items.filterNot { item ->
-                item is SearchItem.Song && notInterested.contains(item.song.videoId)
-            })
-        }.filter { it.items.isNotEmpty() }.toMutableList()
+        val homeGenreModels = sections.flatMap { it.items }.mapNotNull { item ->
+            if (item !is SearchItem.Playlist || !item.playlist.playlistId.startsWith("GENRE::")) return@mapNotNull null
+            val parts = item.playlist.playlistId.split("::")
+            val bId = parts.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val prm = parts.getOrNull(2)?.takeIf { it.isNotEmpty() }
+            GenreUiModel(
+                id = item.playlist.playlistId,
+                title = item.playlist.title,
+                browseId = bId,
+                params = prm,
+                imageUrl = item.playlist.thumbnailUrl.orEmpty(),
+                gradientColors = getMoodVisuals(item.playlist.title).gradientColors
+            )
+        }.distinctBy { it.id }
+        if (homeGenreModels.isNotEmpty()) {
+            resolveMissingGenreArtworks(homeGenreModels)
+        }
 
+        val processedSections = filterSections(sections)
+        val region = YtmRegionManager.getRegionCode(getApplication())
+        if (processedSections.isNotEmpty()) {
+            com.codetrio.spatialflow.data.innertube.HomeFeedDiskCache.save(
+                getApplication(),
+                region,
+                processedSections,
+                allMoods
+            )
+        }
         processedSections
+    }
+
+    private suspend fun executeHomeLoad(isRefresh: Boolean) {
+        if (!homeLoadMutex.tryLock()) {
+            homeReloadRequested = true
+            return
+        }
+        try {
+            do {
+                homeReloadRequested = false
+                try {
+                    val mergedSections = fetchMergedHomeFeed { initialBatch, moods ->
+                        _uiState.update { state ->
+                            val changed = state.homeSections != initialBatch
+                            state.copy(
+                                homeSections = if (changed) initialBatch else state.homeSections,
+                                homeMoods = moods.ifEmpty { state.homeMoods },
+                                isLoadingHome = false
+                            )
+                        }
+                    }
+                    _uiState.update { state ->
+                        val changed = state.homeSections != mergedSections
+                        state.copy(
+                            homeSections = if (changed) mergedSections else state.homeSections,
+                            isLoadingHome = false,
+                            isRefreshing = false
+                        )
+                    }
+                    homeLoaded = true
+                    prefetchThumbnails(mergedSections.take(4).flatMap { it.items.take(4) })
+                } catch (e: Exception) {
+                    Log.e(TAG, if (isRefresh) "Refresh error" else "Home feed error", e)
+                    _uiState.update { it.copy(error = e.message, isLoadingHome = false, isRefreshing = false) }
+                }
+            } while (homeReloadRequested)
+        } finally {
+            homeLoadMutex.unlock()
+        }
     }
 
     fun loadHomeFeed() {
         if (homeLoaded || _uiState.value.isLoadingHome) return
 
-        syncCookieFromDisk() // Critical defensive hydration step
-        _uiState.update { it.copy(isLoadingHome = true) }
+        syncCookieFromDisk()
+        val hasCached = _uiState.value.homeSections.isNotEmpty()
+        _uiState.update { it.copy(isLoadingHome = !hasCached) }
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val mergedSections = fetchMergedHomeFeed()
-                _uiState.update { it.copy(homeSections = mergedSections) }
-                homeLoaded = true
-                prefetchThumbnails(mergedSections.take(4).flatMap { it.items.take(4) })
-            } catch (e: Exception) {
-                Log.e(TAG, "Home feed error", e)
-                _uiState.update { it.copy(error = e.message) }
-            } finally {
-                _uiState.update { it.copy(isLoadingHome = false) }
-            }
+            executeHomeLoad(isRefresh = false)
         }
     }
 
     fun refreshHomeFeed() {
         syncCookieFromDisk()
         homeLoaded = false
+        homeContinuationToken = null
         _uiState.update { it.copy(isRefreshing = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val mergedSections = fetchMergedHomeFeed()
-                _uiState.update { it.copy(homeSections = mergedSections) }
-                homeLoaded = true
-                prefetchThumbnails(mergedSections.take(4).flatMap { it.items.take(4) })
-            } catch (e: Exception) {
-                Log.e(TAG, "Refresh error", e)
-                _uiState.update { it.copy(error = e.message) }
-            } finally {
-                _uiState.update { it.copy(isRefreshing = false) }
-            }
+            executeHomeLoad(isRefresh = true)
         }
     }
 
     fun loadMoreHomeSections() {
         val token = homeContinuationToken ?: return
-        if (_uiState.value.isLoadingHome || _uiState.value.isLoadingMoreHome) return
+        if (!homeLoaded || homeLoadMutex.isLocked || _uiState.value.isLoadingHome || _uiState.value.isLoadingMoreHome) return
 
         _uiState.update { it.copy(isLoadingMoreHome = true) }
         loadMoreHomeJob?.cancel()
@@ -854,7 +977,7 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
 
                     val current = _uiState.value.homeSections.toMutableList()
                     filteredPageSections.forEach { newSec ->
-                        if (current.none { it.title.equals(newSec.title, ignoreCase = true) }) {
+                        if (!isDuplicateSection(current, newSec)) {
                             current.add(newSec)
                         }
                     }
@@ -1390,6 +1513,8 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private val genreArtworkGate = Semaphore(3)
+
     private fun resolveMissingGenreArtworks(uiModels: List<GenreUiModel>) {
         viewModelScope.launch(Dispatchers.IO) {
             uiModels.forEach { model ->
@@ -1401,29 +1526,45 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                 if (!genreArtworkCache.containsKey(cacheKey) && inFlightRequests[reqKey]?.isActive != true) {
                     val job = launch(Dispatchers.IO) {
                         try {
-                            val catResult = YouTubeMusic.moodCategory(browseId, params)
-                            catResult.onSuccess { page ->
-                                val resolvedUrl = page.sections.flatMap { it.items }.firstNotNullOfOrNull { item ->
-                                    when (item) {
-                                        is SearchItem.Playlist -> item.playlist.thumbnailUrl
-                                        is SearchItem.Album -> item.album.thumbnailUrl
-                                        is SearchItem.Song -> item.song.thumbnailUrl
-                                        is SearchItem.Artist -> item.artist.thumbnailUrl
-                                        is SearchItem.TopResult -> item.thumbnailUrl
-                                        is SearchItem.Header -> null
-                                    }?.takeIf { it.isNotEmpty() }
-                                }
-                                if (!resolvedUrl.isNullOrEmpty()) {
-                                    if (genreArtworkCache.size > 200) {
-                                        genreArtworkCache.clear()
+                            genreArtworkGate.withPermit {
+                                val catResult = YouTubeMusic.moodCategory(browseId, params)
+                                catResult.onSuccess { page ->
+                                    val resolvedUrl = page.sections.flatMap { it.items }.firstNotNullOfOrNull { item ->
+                                        when (item) {
+                                            is SearchItem.Playlist -> item.playlist.thumbnailUrl
+                                            is SearchItem.Album -> item.album.thumbnailUrl
+                                            is SearchItem.Song -> item.song.thumbnailUrl
+                                            is SearchItem.Artist -> item.artist.thumbnailUrl
+                                            is SearchItem.TopResult -> item.thumbnailUrl
+                                            is SearchItem.Header -> null
+                                        }?.takeIf { it.isNotEmpty() }
                                     }
-                                    genreArtworkCache[cacheKey] = resolvedUrl
-                                    val targetId = model.id
-                                    _uiState.update { state ->
-                                        val updatedList = state.genresUiModels.map { current ->
-                                            if (current.id == targetId) current.copy(imageUrl = resolvedUrl) else current
+                                    if (!resolvedUrl.isNullOrEmpty()) {
+                                        if (genreArtworkCache.size > 200) {
+                                            genreArtworkCache.clear()
                                         }
-                                        state.copy(genresUiModels = updatedList)
+                                        genreArtworkCache[cacheKey] = resolvedUrl
+                                        val targetId = model.id
+                                        _uiState.update { state ->
+                                            val updatedList = state.genresUiModels.map { current ->
+                                                if (current.id == targetId) current.copy(imageUrl = resolvedUrl) else current
+                                            }
+                                            val updatedSections = state.homeSections.map { sec ->
+                                                if (sec.items.any { it is SearchItem.Playlist && it.playlist.playlistId == targetId }) {
+                                                    sec.copy(
+                                                        items = sec.items.map { item ->
+                                                            if (item is SearchItem.Playlist && item.playlist.playlistId == targetId) {
+                                                                item.copy(playlist = item.playlist.copy(thumbnailUrl = resolvedUrl))
+                                                            } else item
+                                                        }
+                                                    )
+                                                } else sec
+                                            }
+                                            state.copy(
+                                                genresUiModels = updatedList,
+                                                homeSections = updatedSections
+                                            )
+                                        }
                                     }
                                 }
                             }
