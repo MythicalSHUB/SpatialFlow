@@ -256,10 +256,10 @@ fun SpatialVideoPlayer(
     val qualitySheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showQualitySheet by remember { mutableStateOf(false) }
 
-    // 1. Resolve adaptive video streams (Dynamic DASH + High-Bitrate Chunks) with progressive fallback
+    // 1. Resolve video stream via InnerTubeX primary (256 KB range-chunked HTTP) with single client-rotation retry
     LaunchedEffect(videoSession.failures) {
         if (videoSession.failures > 0) {
-            if (!loadedProgressive) {
+            if (!useProgressive) {
                 useProgressive = true
             } else {
                 hasPlaybackFailed = true
@@ -271,64 +271,50 @@ fun SpatialVideoPlayer(
         val vid = song.videoId ?: return@LaunchedEffect
         isResolvingUrl = true
         hasPlaybackFailed = false
-        val adaptive = if (!useProgressive) VideoStreamResolver.resolveAdaptiveVideoStreams(vid) else null
-        if (adaptive != null) {
-            loadedProgressive = false
-            isResolvingUrl = false
-            val startPos = (currentPositionProvider().toLong() + videoAudioSyncOffsetMs).coerceAtLeast(0L)
-            videoSession.load(
-                streams = adaptive,
-                quality = VideoQuality.AUTO,
-                autoCap = preferredHeight ?: 1080,
-                startMs = startPos
-            )
-            val heights = adaptive.sizes.sorted()
-            val chosenHeight = preferredHeight ?: heights.lastOrNull() ?: 1080
-            streamInfo = VideoStreamInfo(
-                videoId = vid,
-                streamUrl = adaptive.tracks.firstOrNull()?.url.orEmpty(),
-                availableHeights = heights,
-                selectedHeight = chosenHeight
-            )
-        } else {
-            loadedProgressive = true
-            val result = VideoStreamResolver.resolveVideoStream(vid, preferredHeight)
-            isResolvingUrl = false
-            when (result) {
-                is com.codetrio.spatialflow.domain.error.Result.Success -> {
-                    streamInfo = result.data
-                    val track = VideoTrack(
-                        itag = 0,
-                        url = result.data.streamUrl,
-                        mimeType = result.data.mimeType,
-                        codecs = "",
-                        width = 1920,
-                        height = result.data.selectedHeight ?: 1080,
-                        fps = 30,
-                        bitrate = 2000000,
-                        initRange = null,
-                        indexRange = null,
-                        contentLength = null
-                    )
-                    val vs = VideoStreams(
-                        videoId = vid,
-                        tracks = listOf(track),
-                        headers = com.codetrio.spatialflow.data.innertube.InnerTubeXResolver.headersFor(result.data.streamUrl)
-                            ?: emptyMap(),
-                        expiresAtMs = System.currentTimeMillis() + 3600_000L,
-                        durationMs = durationMs.toLong()
-                    )
-                    val startPos = (currentPositionProvider().toLong() + videoAudioSyncOffsetMs).coerceAtLeast(0L)
-                    videoSession.load(
-                        streams = vs,
-                        quality = VideoQuality.AUTO,
-                        autoCap = preferredHeight ?: 1080,
-                        startMs = startPos
-                    )
+        if (useProgressive) {
+            streamInfo?.streamUrl?.let { com.codetrio.spatialflow.data.innertube.InnerTubeXResolver.onRefused(it) }
+            VideoStreamResolver.invalidateVideoStream(vid)
+        }
+        loadedProgressive = true
+        val result = VideoStreamResolver.resolveVideoStream(vid, preferredHeight)
+        isResolvingUrl = false
+        when (result) {
+            is com.codetrio.spatialflow.domain.error.Result.Success -> {
+                streamInfo = result.data
+                val track = VideoTrack(
+                    itag = 0,
+                    url = result.data.streamUrl,
+                    mimeType = result.data.mimeType,
+                    codecs = "",
+                    width = 1920,
+                    height = result.data.selectedHeight ?: 1080,
+                    fps = 30,
+                    bitrate = 2000000,
+                    initRange = null,
+                    indexRange = null,
+                    contentLength = null
+                )
+                val headers = result.data.headers.ifEmpty {
+                    com.codetrio.spatialflow.data.innertube.InnerTubeXResolver.headersFor(result.data.streamUrl)
+                        ?: emptyMap()
                 }
-                is com.codetrio.spatialflow.domain.error.Result.Error -> {
-                    hasPlaybackFailed = true
-                }
+                val vs = VideoStreams(
+                    videoId = vid,
+                    tracks = listOf(track),
+                    headers = headers,
+                    expiresAtMs = System.currentTimeMillis() + 3600_000L,
+                    durationMs = durationMs.toLong()
+                )
+                val startPos = (currentPositionProvider().toLong() + videoAudioSyncOffsetMs).coerceAtLeast(0L)
+                videoSession.load(
+                    streams = vs,
+                    quality = VideoQuality.AUTO,
+                    autoCap = preferredHeight ?: 1080,
+                    startMs = startPos
+                )
+            }
+            is com.codetrio.spatialflow.domain.error.Result.Error -> {
+                hasPlaybackFailed = true
             }
         }
     }

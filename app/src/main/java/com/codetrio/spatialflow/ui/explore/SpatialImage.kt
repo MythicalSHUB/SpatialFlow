@@ -181,18 +181,9 @@ fun rememberSharedShimmerOffset(): androidx.compose.runtime.State<Float> {
         onPauseOrDispose { isResumed = false }
     }
     if (!isResumed) {
-        return remember { androidx.compose.runtime.mutableFloatStateOf(-300f) }
+        return remember { androidx.compose.runtime.mutableFloatStateOf(-0.35f) }
     }
-    val transition = rememberInfiniteTransition(label = "shared_shimmer")
-    return transition.animateFloat(
-        initialValue = -300f,
-        targetValue = 1200f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 650, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shared_shimmer_offset"
-    )
+    return rememberUnifiedShimmerProgress(durationMillis = 900)
 }
 
 /**
@@ -273,20 +264,47 @@ fun SpatialImage(
     val shapeModifier = if (effectiveShape != RectangleShape) Modifier.clip(effectiveShape) else Modifier
 
     val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val sharedShimmer = if (showShimmer) {
+        LocalSharedShimmer.current ?: LocalShimmerProgressState.current
+    } else {
+        null
+    }
+    val isLoadingState = remember(optimizedModel) { mutableStateOf(false) }
+
+    val backgroundOrShimmerModifier = if (showShimmer) {
+        val activeProgress = sharedShimmer ?: if (isLoadingState.value) {
+            rememberSharedShimmerOffset()
+        } else {
+            null
+        }
+        if (activeProgress != null) {
+            val (_, highlightColor) = rememberDefaultShimmerColors(baseColor)
+            Modifier.drawSharedShimmer(
+                progressState = activeProgress,
+                baseColor = baseColor,
+                highlightColor = highlightColor,
+                isActive = { isLoadingState.value }
+            )
+        } else {
+            Modifier.background(baseColor, effectiveShape)
+        }
+    } else {
+        Modifier.background(baseColor, effectiveShape)
+    }
+
     val borderModifier = if (innerBorder != null && (effectiveShape != RectangleShape || shape != null)) {
         Modifier.border(innerBorder, effectiveShape)
     } else {
         Modifier
     }
 
-    // Use static background placeholder with zero per-image state flips so scrolling thumbnails never recompose twice.
     AsyncImage(
         model = imageRequest,
         contentDescription = contentDescription,
         imageLoader = finalImageLoader,
         modifier = modifier
             .then(shapeModifier)
-            .background(baseColor, effectiveShape)
+            .then(backgroundOrShimmerModifier)
             .then(borderModifier),
         contentScale = contentScale,
         alignment = alignment,
@@ -295,57 +313,27 @@ fun SpatialImage(
         fallback = fallback,
         colorFilter = colorFilter,
         filterQuality = filterQuality,
-        onLoading = if (onLoading != null || onState != null) {
+        onLoading = if (showShimmer || onLoading != null || onState != null) {
             { state ->
+                if (showShimmer) isLoadingState.value = true
                 onLoading?.invoke(state)
                 onState?.invoke(state)
             }
         } else null,
-        onSuccess = if (onSuccess != null || onState != null) {
+        onSuccess = if (showShimmer || onSuccess != null || onState != null) {
             { state ->
+                if (showShimmer) isLoadingState.value = false
                 onSuccess?.invoke(state)
                 onState?.invoke(state)
             }
         } else null,
-        onError = if (onError != null || onState != null) {
+        onError = if (showShimmer || onError != null || onState != null) {
             { state ->
+                if (showShimmer) isLoadingState.value = false
                 onError?.invoke(state)
                 onState?.invoke(state)
             }
         } else null
     )
-}
-
-/**
- * Shared-clock shimmer modifier; never allocates per-item InfiniteTransitions.
- */
-@Composable
-private fun Modifier.spatialShimmer(
-    shimmerOffsetState: androidx.compose.runtime.State<Float>
-): Modifier {
-    val isDark = isSystemInDarkTheme()
-    val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
-    val midColor = MaterialTheme.colorScheme.surfaceContainerHighest
-    val beamColor = if (isDark) {
-        Color.White.copy(alpha = 0.35f)
-    } else {
-        Color.White.copy(alpha = 0.85f)
-    }
-
-    val colors = remember(baseColor, midColor, beamColor) {
-        listOf(baseColor, midColor, beamColor, midColor, baseColor)
-    }
-
-    return this.drawWithCache {
-        onDrawBehind {
-            val offset = shimmerOffsetState.value
-            val shimmerBrush = Brush.linearGradient(
-                colors = colors,
-                start = Offset(offset - 200f, offset - 200f),
-                end = Offset(offset + 200f, offset + 200f)
-            )
-            drawRect(brush = shimmerBrush)
-        }
-    }
 }
 

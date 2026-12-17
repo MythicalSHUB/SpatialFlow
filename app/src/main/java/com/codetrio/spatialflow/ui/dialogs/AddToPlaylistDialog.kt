@@ -228,126 +228,110 @@ fun AddToPlaylistBottomSheet(
 
             // ── 2. Queue Scope Selector (When Saving Multiple Tracks) ──
             if (songsFromCurrentIndex != null && songs != null && songs.size > 1 && songsFromCurrentIndex.size != songs.size) {
-                ButtonGroup(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                    expandedRatio = 0.25f,
-                    overflowIndicator = {}
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val groupScope = this
                     val scopeOptions = listOf(
                         "All Queue (${songs.size})" to 0,
                         "From Current (${songsFromCurrentIndex.size})" to 1
                     )
                     scopeOptions.forEachIndexed { index, (label, idx) ->
                         val checked = scopeIndex == idx
-                        customItem(
-                            buttonGroupContent = {
-                                val interactionSource = remember { MutableInteractionSource() }
-                                val shapes = if (index == 0) ButtonGroupDefaults.connectedLeadingButtonShapes() else ButtonGroupDefaults.connectedTrailingButtonShapes()
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val shapes = if (index == 0) ButtonGroupDefaults.connectedLeadingButtonShapes() else ButtonGroupDefaults.connectedTrailingButtonShapes()
 
-                                ToggleButton(
-                                    checked = checked,
-                                    onCheckedChange = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        scopeIndex = idx
-                                    },
-                                    modifier = with(groupScope) {
-                                        Modifier
-                                            .animateWidth(interactionSource)
-                                            .weight(1f)
-                                            .height(44.dp)
-                                    },
-                                    interactionSource = interactionSource,
-                                    shapes = shapes,
-                                    colors = ToggleButtonDefaults.toggleButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        contentColor = MaterialTheme.colorScheme.onSurface,
-                                        checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                }
+                        ToggleButton(
+                            checked = checked,
+                            onCheckedChange = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scopeIndex = idx
                             },
-                            menuContent = {}
-                        )
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp),
+                            interactionSource = interactionSource,
+                            shapes = shapes,
+                            colors = ToggleButtonDefaults.toggleButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
 
             // ── 3. Destination Native Expressive Connected Buttons (Local vs YouTube Music) ──
             if (isLoggedIn) {
-                ButtonGroup(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                    expandedRatio = 0.25f,
-                    overflowIndicator = {}
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val groupScope = this
                     val destOptions = listOf(
                         Triple("Local Library", R.drawable.ic_library_music, 0),
                         Triple("YouTube Music", R.drawable.ic_youtube_music, 1)
                     )
                     destOptions.forEachIndexed { index, (label, iconRes, tabIdx) ->
                         val checked = selectedTab == tabIdx
-                        customItem(
-                            buttonGroupContent = {
-                                val interactionSource = remember { MutableInteractionSource() }
-                                val shapes = if (index == 0) ButtonGroupDefaults.connectedLeadingButtonShapes() else ButtonGroupDefaults.connectedTrailingButtonShapes()
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val shapes = if (index == 0) ButtonGroupDefaults.connectedLeadingButtonShapes() else ButtonGroupDefaults.connectedTrailingButtonShapes()
 
-                                ToggleButton(
-                                    checked = checked,
-                                    onCheckedChange = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        selectedTab = tabIdx
-                                    },
-                                    modifier = with(groupScope) {
-                                        Modifier
-                                            .animateWidth(interactionSource)
-                                            .weight(1f)
-                                            .height(46.dp)
-                                    },
-                                    interactionSource = interactionSource,
-                                    shapes = shapes,
-                                    colors = ToggleButtonDefaults.toggleButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        contentColor = MaterialTheme.colorScheme.onSurface,
-                                        checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(id = iconRes),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(20.dp),
-                                            tint = if (tabIdx == 1) Color.Unspecified else (if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium
-                                        )
-                                    }
-                                }
+                        ToggleButton(
+                            checked = checked,
+                            onCheckedChange = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedTab = tabIdx
                             },
-                            menuContent = {}
-                        )
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp),
+                            interactionSource = interactionSource,
+                            shapes = shapes,
+                            colors = ToggleButtonDefaults.toggleButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = iconRes),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = if (tabIdx == 1) Color.Unspecified else (if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }

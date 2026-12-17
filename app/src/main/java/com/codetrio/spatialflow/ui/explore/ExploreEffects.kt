@@ -6,6 +6,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.codetrio.spatialflow.data.innertube.OnlineSong
+import com.codetrio.spatialflow.data.innertube.toSongItem
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.player.queue.YouTubeQueue
 import com.codetrio.spatialflow.ui.ObserveAsEvents
@@ -43,17 +45,7 @@ fun ExploreEffects(
                 val currentIndex = viewModel.currentOnlineIndex.value
                 if (song != null) {
                     if (onlineQueue.isNotEmpty()) {
-                        val songItems = onlineQueue.map { onlineSong ->
-                            SongItem.createOnlineSong(
-                                onlineSong.videoId,
-                                onlineSong.title,
-                                onlineSong.artist,
-                                "",
-                                onlineSong.durationMs,
-                                onlineSong.thumbnailUrl,
-                                onlineSong.artistId
-                            )
-                        }
+                        val songItems = onlineQueue.map(OnlineSong::toSongItem)
                         val queue = com.codetrio.spatialflow.player.queue.LocalPlaylistQueue(
                             playlistTitle = "Playlist",
                             songs = songItems,
@@ -61,16 +53,7 @@ fun ExploreEffects(
                         )
                         playerSharedViewModel.setQueue(queue, currentIndex)
                     } else {
-                        val songItem = SongItem.createOnlineSong(
-                            song.videoId,
-                            song.title,
-                            song.artist,
-                            "",
-                            song.durationMs,
-                            song.thumbnailUrl,
-                            song.artistId
-                        )
-                        val queue = YouTubeQueue.radio(songItem)
+                        val queue = YouTubeQueue.radio(song.toSongItem())
                         playerSharedViewModel.setQueue(queue)
                     }
                 }
@@ -97,17 +80,7 @@ fun ExploreEffects(
                 if (song != null) {
                     if (onlineQueue.isNotEmpty()) {
                         val queue = withContext(Dispatchers.Default) {
-                            val songItems = onlineQueue.map { onlineSong ->
-                                SongItem.createOnlineSong(
-                                    onlineSong.videoId,
-                                    onlineSong.title,
-                                    onlineSong.artist,
-                                    "",
-                                    onlineSong.durationMs,
-                                    onlineSong.thumbnailUrl,
-                                    onlineSong.artistId
-                                )
-                            }
+                            val songItems = onlineQueue.map(OnlineSong::toSongItem)
                             com.codetrio.spatialflow.player.queue.LocalPlaylistQueue(
                                 playlistTitle = "Playlist",
                                 songs = songItems,
@@ -117,16 +90,7 @@ fun ExploreEffects(
                         playerSharedViewModel.setQueue(queue, currentIndex)
                     } else {
                         val queue = withContext(Dispatchers.Default) {
-                            val songItem = SongItem.createOnlineSong(
-                                song.videoId,
-                                song.title,
-                                song.artist,
-                                "",
-                                song.durationMs,
-                                song.thumbnailUrl,
-                                song.artistId
-                            )
-                            YouTubeQueue.radio(songItem)
+                            YouTubeQueue.radio(song.toSongItem())
                         }
                         playerSharedViewModel.setQueue(queue)
                     }

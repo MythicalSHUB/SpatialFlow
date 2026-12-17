@@ -91,17 +91,29 @@ object MediaModule {
                     com.codetrio.spatialflow.util.StreamClientUtils.applyRequestProfile(reqBuilder, request).build()
                 }
                 val isMedia = request.url.host.contains("googlevideo.com")
+                val startNs = System.nanoTime()
                 val response = chain.proceed(profiled)
+                val ttfbMs = (System.nanoTime() - startNs) / 1_000_000L
                 if (isMedia && response.code == 403) {
                     com.codetrio.spatialflow.data.innertube.InnerTubeXResolver.onRefused(reqUrl)
                     android.util.Log.w("MediaModule", "GoogleVideo rejected media stream with HTTP 403 Forbidden for client=${request.url.queryParameter("c")}")
                 }
+                com.codetrio.spatialflow.service.StreamingDiagnostics.onHttpResponse(
+                    host = request.url.host,
+                    code = response.code,
+                    protocol = response.protocol.toString(),
+                    rangeHeader = profiled.header("Range"),
+                    contentRange = response.header("Content-Range"),
+                    contentLength = response.header("Content-Length"),
+                    ttfbMs = ttfbMs,
+                )
                 response
             }
             .build()
 
         return androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(okHttpClient)
-            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+            .setUserAgent(null)
+            .setTransferListener(com.codetrio.spatialflow.service.StreamingDiagnostics.transferListener)
     }
 
     @Provides
@@ -111,7 +123,10 @@ object MediaModule {
         cache: SimpleCache,
         httpDataSourceFactory: androidx.media3.datasource.okhttp.OkHttpDataSource.Factory
     ): CacheDataSource.Factory {
-        val chunkedHttpFactory = com.codetrio.spatialflow.data.innertube.ChunkedRangeDataSource.Factory(httpDataSourceFactory)
+        val chunkedHttpFactory = com.codetrio.spatialflow.data.innertube.ChunkedRangeDataSource.Factory(
+            upstreamFactory = httpDataSourceFactory,
+            streamRefresher = { uri -> com.codetrio.spatialflow.data.innertube.InnerTubeXResolver.refreshExpiredStreamSync(uri.toString()) }
+        )
         val defaultUpstreamFactory = DefaultDataSource.Factory(context, chunkedHttpFactory)
         return CacheDataSource.Factory()
             .setCache(cache)
@@ -126,7 +141,10 @@ object MediaModule {
         cacheDataSourceFactory: CacheDataSource.Factory,
         httpDataSourceFactory: androidx.media3.datasource.okhttp.OkHttpDataSource.Factory
     ): com.codetrio.spatialflow.data.sourcepool.SchemeRoutingDataSource.Factory {
-        val chunkedHttpFactory = com.codetrio.spatialflow.data.innertube.ChunkedRangeDataSource.Factory(httpDataSourceFactory)
+        val chunkedHttpFactory = com.codetrio.spatialflow.data.innertube.ChunkedRangeDataSource.Factory(
+            upstreamFactory = httpDataSourceFactory,
+            streamRefresher = { uri -> com.codetrio.spatialflow.data.innertube.InnerTubeXResolver.refreshExpiredStreamSync(uri.toString()) }
+        )
         val directFactory = DefaultDataSource.Factory(context, chunkedHttpFactory)
         val deezerFactory = com.codetrio.spatialflow.data.deezer.DeezerDecryptingDataSource.Factory(httpDataSourceFactory)
         val tidalDashFactory = com.codetrio.spatialflow.data.tidal.TidalProgressiveDashDataSource.Factory(

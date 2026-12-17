@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -162,6 +163,10 @@ class UpdateBottomSheet : BottomSheetDialogFragment() {
     private fun installApk(context: Context, path: String) {
         try {
             val apkFile = File(path)
+            if (!apkFile.exists() || apkFile.length() <= 0L) {
+                Log.w("UpdateBottomSheet", "Downloaded APK missing or empty: $path")
+                return
+            }
             
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (!context.packageManager.canRequestPackageInstalls()) {
@@ -236,24 +241,41 @@ fun UpdateBottomSheetContent(
             .crossfade(true)
             .build()
     }
-    var updateState by remember { mutableStateOf(UpdateState.AVAILABLE) }
-    var downloadId by remember { mutableLongStateOf(-1L) }
+    var updateState by rememberSaveable { mutableStateOf(UpdateState.AVAILABLE) }
+    var downloadId by rememberSaveable { mutableLongStateOf(-1L) }
     var progress by remember { mutableFloatStateOf(0f) }
     var bytesDownloaded by remember { mutableLongStateOf(0L) }
     var bytesTotal by remember { mutableLongStateOf(0L) }
-    var apkPath by remember { mutableStateOf<String?>(null) }
+    var apkPath by rememberSaveable { mutableStateOf<String?>(null) }
 
     val changelogLines = remember(changelog) {
-        changelog.split("\n").filter { line ->
+        val result = mutableListOf<String>()
+        for (line in changelog.split("\n")) {
             val trimmed = line.trim()
-            trimmed.isNotBlank()
-                    && !trimmed.startsWith("![")          // Markdown image (GIF banner)
-                    && !trimmed.startsWith("<img", ignoreCase = true)  // HTML img tag
-                    && !trimmed.startsWith("#")            // Markdown headings
-                    && !trimmed.matches(Regex("""^https?://\S+\.(gif|png|jpe?g|webp)(\?.*)?$""", RegexOption.IGNORE_CASE)) // Raw image URLs
-                    && !trimmed.matches(Regex("""^[-*_]{3,}$""")) // Horizontal rules (---, ***, ___)
-                    && !trimmed.startsWith("|")           // Markdown table rows
+            if (trimmed.isBlank()) continue
+            if (trimmed.startsWith("## ") && (
+                    trimmed.contains("Credits", ignoreCase = true) ||
+                        trimmed.contains("Previous Release", ignoreCase = true) ||
+                        trimmed.contains("Previous Highlights", ignoreCase = true)
+                    )
+            ) {
+                break
+            }
+            if (trimmed.startsWith("![") ||
+                trimmed.startsWith("<img", ignoreCase = true) ||
+                trimmed.matches(Regex("""^https?://\S+\.(gif|png|jpe?g|webp)(\?.*)?$""", RegexOption.IGNORE_CASE)) ||
+                trimmed.matches(Regex("""^[-*_]{3,}$""")) ||
+                trimmed.startsWith("|")
+            ) {
+                continue
+            }
+            // Skip top-level title/main section wrappers (# SpatialFlow..., ## What's Fixed...) but keep ### subheadings
+            if (trimmed.startsWith("# ") || trimmed.startsWith("## ")) {
+                continue
+            }
+            result.add(trimmed)
         }
+        result
     }
 
     // Download Polling Logic
@@ -293,6 +315,7 @@ fun UpdateBottomSheetContent(
                         DownloadManager.STATUS_SUCCESSFUL -> {
                             updateState = UpdateState.READY_TO_INSTALL
                             polling = false
+                            UpdateManager.markDownloadHandled(context, downloadId)
                             if (uriString != null) {
                                 val path = uriString.toUri().path
                                 if (path != null) {
@@ -511,6 +534,16 @@ fun UpdateBottomSheetContent(
                                 changelogLines.forEach { line ->
                                     val trimmed = line.trim()
                                     val primaryColor = MaterialTheme.colorScheme.primary
+                                    if (trimmed.startsWith("###")) {
+                                        Text(
+                                            text = trimmed.removePrefix("###").trim(),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = primaryColor,
+                                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                                        )
+                                        return@forEach
+                                    }
                                     val isBlockquote = trimmed.startsWith(">")
                                     val cleanText = if (isBlockquote) trimmed.removePrefix(">").trim() else trimmed
                                     val isImportant = cleanText.startsWith("Important:", ignoreCase = true) ||
@@ -609,9 +642,13 @@ fun UpdateBottomSheetContent(
 
                                 Button(
                                     onClick = {
-                                        updateState = UpdateState.DOWNLOADING
                                         val id = onUpdateClick(apkUrl)
-                                        downloadId = id
+                                        if (id > 0L) {
+                                            downloadId = id
+                                            updateState = UpdateState.DOWNLOADING
+                                        } else if (apkUrl.isNotBlank()) {
+                                            updateState = UpdateState.FAILED
+                                        }
                                     },
                                     shape = RoundedCornerShape(20.dp),
                                     colors = ButtonDefaults.buttonColors(

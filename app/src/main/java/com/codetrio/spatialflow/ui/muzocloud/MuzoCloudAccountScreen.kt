@@ -756,44 +756,30 @@ private fun MuzoYopeProfileView(
                                     )
                                     val importInteraction = remember { MutableInteractionSource() }
                                     val newInteraction = remember { MutableInteractionSource() }
-                                    ButtonGroup(
+                                    Row(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        expandedRatio = 0.18f,
-                                        overflowIndicator = {}
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        val groupScope = this
-                                        customItem(
-                                            buttonGroupContent = {
-                                                OutlinedButton(
-                                                    onClick = { showImportPlaylistDialog = true },
-                                                    interactionSource = importInteraction,
-                                                    modifier = with(groupScope) { Modifier.animateWidth(importInteraction) },
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                    shapes = ExpressiveButtonTokens.shapes()
-                                                ) {
-                                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                    Text("Import")
-                                                }
-                                            },
-                                            menuContent = {}
-                                        )
-                                        customItem(
-                                            buttonGroupContent = {
-                                                FilledTonalButton(
-                                                    onClick = { showCreatePlaylistDialog = true },
-                                                    interactionSource = newInteraction,
-                                                    modifier = with(groupScope) { Modifier.animateWidth(newInteraction) },
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                    shapes = ExpressiveButtonTokens.shapes()
-                                                ) {
-                                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                    Text("New")
-                                                }
-                                            },
-                                            menuContent = {}
-                                        )
+                                        OutlinedButton(
+                                            onClick = { showImportPlaylistDialog = true },
+                                            interactionSource = importInteraction,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            shapes = ExpressiveButtonTokens.shapes()
+                                        ) {
+                                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Import")
+                                        }
+                                        FilledTonalButton(
+                                            onClick = { showCreatePlaylistDialog = true },
+                                            interactionSource = newInteraction,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            shapes = ExpressiveButtonTokens.shapes()
+                                        ) {
+                                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("New")
+                                        }
                                     }
                                 }
                             }

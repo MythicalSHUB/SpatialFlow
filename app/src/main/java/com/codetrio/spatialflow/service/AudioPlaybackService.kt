@@ -422,6 +422,11 @@ class AudioPlaybackService : MediaSessionService() {
 
     private var currentSourceUri: Uri? = null
     private var originalSourceUri: Uri? = null
+    private var preUpgradeFallbackUri: Uri? = null
+    private var preUpgradeFormatTag: String? = null
+    private var preUpgradeProvider: String? = null
+    private var pendingUpgradeUrl: String? = null
+    private var pendingUpgradeVideoId: String? = null
     private var isProcessing = false
     private var isNextSongPreCached = false
     var currentSong: SongItem? = null
@@ -928,12 +933,23 @@ class AudioPlaybackService : MediaSessionService() {
                     crossmixDirector.schedule()
                 }
                 
-                // Preload next track only after current playback has reached STATE_READY and stabilized
-                handler.postDelayed({
-                    if (player.playbackState == Player.STATE_READY) {
-                        preloadNextSongIntoQueue()
-                    }
-                }, 1200)
+                // Preload next track only after current playback has reached STATE_READY and buffered ahead safely (>=12s on online streams)
+                val targetUriForPreload = currentSourceUri
+                fun schedulePreloadWhenBuffered(retriesRemaining: Int, delayMs: Long) {
+                    handler.postDelayed({
+                        if (player.playbackState == Player.STATE_READY && currentSourceUri == targetUriForPreload) {
+                            val scheme = currentSourceUri?.scheme
+                            val isOnline = scheme == "http" || scheme == "https" || scheme == "innertube" || scheme == "tidal-dash" || scheme == "deezer"
+                            val bufferedAheadMs = (player.bufferedPosition - player.currentPosition).coerceAtLeast(0L)
+                            if (!isOnline || bufferedAheadMs >= 12_000L || retriesRemaining <= 0) {
+                                preloadNextSongIntoQueue()
+                            } else {
+                                schedulePreloadWhenBuffered(retriesRemaining - 1, 2000L)
+                            }
+                        }
+                    }, delayMs)
+                }
+                schedulePreloadWhenBuffered(retriesRemaining = 4, delayMs = 1500L)
             }
             
             if (state == Player.STATE_ENDED) {
@@ -950,6 +966,47 @@ class AudioPlaybackService : MediaSessionService() {
                 "[PLAYBACK_STEP] ExoPlayer onPlayerError code=${error.errorCodeName}(${error.errorCode}) host=${curUri?.host} c=${curUri?.getQueryParameter("c")} pos=${player.currentPosition}ms msg=${error.message}",
                 error
             )
+
+            // --- QUALITY UPGRADE ROLLBACK: if swapped lossless stream fails, restore pre-upgrade stream ---
+            val failedUpgradeUrl = pendingUpgradeUrl
+            val rollbackUri = preUpgradeFallbackUri
+            val rollbackVid = pendingUpgradeVideoId
+            if (failedUpgradeUrl != null && rollbackUri != null && curUri?.toString() == failedUpgradeUrl) {
+                Log.w(TAG, "Upgraded stream failed (${error.errorCodeName}); rolling back to original stream $rollbackUri")
+                com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.markUrlFailed(failedUpgradeUrl)
+                rollbackVid?.let { com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.invalidate(it) }
+                val origFmt = preUpgradeFormatTag.orEmpty()
+                val origProv = preUpgradeProvider.orEmpty()
+                pendingUpgradeUrl = null
+                preUpgradeFallbackUri = null
+                preUpgradeFormatTag = null
+                preUpgradeProvider = null
+                pendingUpgradeVideoId = null
+                if (rollbackVid != null && origFmt.isNotBlank()) YouTubeMusic.setResolvedFormatTag(rollbackVid, origFmt)
+                if (rollbackVid != null && origProv.isNotBlank()) YouTubeMusic.setResolvedProvider(rollbackVid, origProv)
+                setResolvedStreamFormat(origFmt)
+                setResolvedStreamProvider(origProv)
+                invalidateAudioFormatCache()
+                viewModel?.updatePlaybackFormat(origFmt)
+                viewModel?.updatePlaybackProvider(origProv)
+                com.codetrio.spatialflow.service.quality.QualityUpgradeUiState.notifyUpgradeFailed(
+                    "Lossless stream failed; restored ${origFmt.ifBlank { "original audio" }}"
+                )
+                currentSourceUri = rollbackUri
+                val currentPos = player.currentPosition.coerceAtLeast(0L)
+                val wasPlaying = player.playWhenReady
+                val idx = player.currentMediaItemIndex.coerceAtLeast(0)
+                val rollbackItem = buildMediaItem(rollbackUri)
+                if (player.mediaItemCount > 0 && idx in 0 until player.mediaItemCount) {
+                    player.replaceMediaItem(idx, rollbackItem)
+                } else {
+                    player.setMediaItem(rollbackItem)
+                }
+                player.seekTo(idx, currentPos)
+                player.prepare()
+                if (wasPlaying) player.play()
+                return
+            }
             
             // --- LOCAL AUDIO FALLBACK RECOVERY ---
             val currentSong = this@AudioPlaybackService.currentSong ?: viewModel?.currentSong?.value
@@ -2237,10 +2294,10 @@ class AudioPlaybackService : MediaSessionService() {
 
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                25000,  // minBufferMs (25s buffer for Lossless/Hi-Res resilience)
-                60000,  // maxBufferMs (up to 60s in memory)
-                1500,   // bufferForPlaybackMs (1.5s cushion prevents immediate Hi-Res stutter)
-                3000    // bufferForPlaybackAfterRebufferMs (3s recovery cushion on network dips)
+                45000,  // minBufferMs (45s buffer for Lossless/Hi-Res resilience)
+                120000, // maxBufferMs (up to 120s in memory)
+                250,    // bufferForPlaybackMs (250ms rapid startup)
+                1500    // bufferForPlaybackAfterRebufferMs (1.5s fast recovery on network dips)
             )
             .setBackBuffer(15000, true) // Retain 15s of back buffer for instantaneous rewinds
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -2276,6 +2333,7 @@ class AudioPlaybackService : MediaSessionService() {
         playerInstance.skipSilenceEnabled = false
 
         // Add real-time format and DAC synchronization analytics listener
+        StreamingDiagnostics.attachToPlayer(playerInstance) { playerInstance == player }
         playerInstance.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
             override fun onLoadCompleted(
                 eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
@@ -2582,6 +2640,8 @@ class AudioPlaybackService : MediaSessionService() {
 
         streamProbeJob = serviceScope.launch(Dispatchers.IO) {
             try {
+                // Defer length probe so it does not compete with ExoPlayer's initial chunk fetch
+                kotlinx.coroutines.delay(2500L)
                 val req = okhttp3.Request.Builder()
                     .url(urlStr)
                     .header("Range", "bytes=0-0")
@@ -2676,6 +2736,11 @@ class AudioPlaybackService : MediaSessionService() {
         cachedAudioFormat = ""
         resolvedStreamProvider = ""
         currentStreamContentLength = -1L
+        preUpgradeFallbackUri = null
+        preUpgradeFormatTag = null
+        preUpgradeProvider = null
+        pendingUpgradeUrl = null
+        pendingUpgradeVideoId = null
         streamProbeJob?.cancel()
         qualityUpgradeJob?.cancel()
         viewModel?.updatePlaybackFormat("")
@@ -2740,11 +2805,20 @@ class AudioPlaybackService : MediaSessionService() {
         qualityUpgradeJob = serviceScope.launch(Dispatchers.Main) {
             val durSec = (player.duration / 1000L).takeIf { it > 0 }
             val upgraded = withContext(Dispatchers.IO) {
-                com.codetrio.spatialflow.service.quality.QualityUpgradeManager.lookAgain(
+                val candidate = com.codetrio.spatialflow.service.quality.QualityUpgradeManager.lookAgain(
                     videoId = mediaId,
                     playingDurationSec = durSec,
                     context = this@AudioPlaybackService
-                )
+                ) ?: return@withContext null
+                if (!com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.isUpgradeUrlPlayable(candidate.url)) {
+                    com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.markUrlFailed(candidate.url)
+                    com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.invalidate(mediaId)
+                    com.codetrio.spatialflow.service.quality.QualityUpgradeUiState.notifyUpgradeFailed(
+                        "Lossless source unavailable; keeping current audio"
+                    )
+                    return@withContext null
+                }
+                candidate
             }
             if (upgraded != null && isActive) {
                 swapInUpgradedStream(mediaId, upgraded)
@@ -2773,6 +2847,15 @@ class AudioPlaybackService : MediaSessionService() {
 
         Log.i(TAG, "✨ Hot-swapping stream for $mediaId to ${result.formatTag} (${result.providerName})")
         com.codetrio.spatialflow.service.quality.QualityUpgradeUiState.notifyUpgradeStarted()
+
+        val previousUri = currentSourceUri
+        if (previousUri != null && previousUri.toString() != result.url) {
+            preUpgradeFallbackUri = previousUri
+            preUpgradeFormatTag = cachedAudioFormat.ifBlank { YouTubeMusic.getResolvedFormatTag(mediaId) }
+            preUpgradeProvider = resolvedStreamProvider.ifBlank { YouTubeMusic.getResolvedProvider(mediaId) }
+            pendingUpgradeUrl = result.url
+            pendingUpgradeVideoId = mediaId
+        }
 
         val currentPosition = player.currentPosition
         val wasPlaying = player.isPlaying
@@ -4249,7 +4332,18 @@ class AudioPlaybackService : MediaSessionService() {
     fun isPlaying(): Boolean = activeMediaPlayer.isPlaying
     fun getCurrentSourceUri(): Uri? = originalSourceUri ?: currentSourceUri
 
+    private fun clearUpgradeRollbackState() {
+        preUpgradeFallbackUri = null
+        preUpgradeFormatTag = null
+        preUpgradeProvider = null
+        pendingUpgradeUrl = null
+        pendingUpgradeVideoId = null
+    }
+
     private fun loadAudioInternal(uri: Uri, keepPlayingUntilReady: Boolean = false) {
+        if (uri.toString() != pendingUpgradeUrl) {
+            clearUpgradeRollbackState()
+        }
         if (isCastSessionActive) {
             val rPlayer = remoteCastPlayer
             if (rPlayer != null) {
@@ -4315,6 +4409,10 @@ class AudioPlaybackService : MediaSessionService() {
                 this.currentArtist = currentSong.artist
             }
             val durMs = currentSong?.duration ?: 0L
+            StreamingDiagnostics.onTrackStarted(
+                isOnline = scheme == "http" || scheme == "https" || scheme == "innertube" || scheme == "tidal-dash" || scheme == "deezer",
+                label = "${currentSongName.ifBlank { uri.host ?: "unknown" }} (${scheme ?: "local"})"
+            )
             probeStreamContentLength(uri, durMs)
 
             if (currentSong != null && !currentSong.videoId.isNullOrEmpty()) {
@@ -4463,6 +4561,9 @@ class AudioPlaybackService : MediaSessionService() {
                     val now = System.currentTimeMillis()
                     if (nearCrossfadeWindow || now - lastTelemetryUpdateMs >= 1000L) {
                         lastTelemetryUpdateMs = now
+                        if (!isCastSessionActive) {
+                            (activeP as? ExoPlayer)?.let { StreamingDiagnostics.samplePeriodic(it) }
+                        }
                         telemetryManager.updateProgress(pos, dur)
                         if (::lastFmScrobbleManager.isInitialized) {
                             lastFmScrobbleManager.onPlaybackProgress(pos, dur)

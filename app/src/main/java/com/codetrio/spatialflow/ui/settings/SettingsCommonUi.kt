@@ -333,62 +333,46 @@ fun <T> ExpressiveConnectedButtonGroup(
 ) {
     val haptic = LocalHapticFeedback.current
 
-    ButtonGroup(
+    androidx.compose.foundation.layout.Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-        expandedRatio = if (animatePressing) expandedRatio else 0.0f,
-        overflowIndicator = {}
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        val scope = this
         items.forEachIndexed { index, item ->
             val checked = item == selectedItem
-            customItem(
-                buttonGroupContent = {
-                    val interactionSource = remember(item) { MutableInteractionSource() }
-                    val isPressed by interactionSource.collectIsPressedAsState()
+            val interactionSource = remember(item) { MutableInteractionSource() }
+            val isPressed by interactionSource.collectIsPressedAsState()
 
-                    val shapes = when {
-                        items.size == 1 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                        index == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                        index == items.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                    }
+            val shapes = when {
+                items.size == 1 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                index == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                index == items.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+            }
 
-                    ToggleButton(
-                        checked = if (animatePressing) (checked || isPressed) else checked,
-                        onCheckedChange = {
-                            if (!checked) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onItemSelected(item)
-                            }
-                        },
-                        interactionSource = interactionSource,
-                        modifier = with(scope) {
-                            if (animatePressing) {
-                                Modifier
-                                    .animateWidth(interactionSource)
-                                    .weight(1f)
-                                    .height(buttonHeight)
-                            } else {
-                                Modifier
-                                    .weight(1f)
-                                    .height(buttonHeight)
-                            }
-                        },
-                        shapes = shapes,
-                        colors = ToggleButtonDefaults.toggleButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                            checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ),
-                        contentPadding = contentPadding
-                    ) {
-                        itemContent(item, checked)
+            ToggleButton(
+                checked = if (animatePressing) (checked || isPressed) else checked,
+                onCheckedChange = {
+                    if (!checked) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onItemSelected(item)
                     }
                 },
-                menuContent = {}
-            )
+                interactionSource = interactionSource,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(buttonHeight),
+                shapes = shapes,
+                colors = ToggleButtonDefaults.toggleButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                ),
+                contentPadding = contentPadding
+            ) {
+                itemContent(item, checked)
+            }
         }
     }
 }

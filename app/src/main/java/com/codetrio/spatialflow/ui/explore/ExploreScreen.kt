@@ -2,6 +2,7 @@
 
 package com.codetrio.spatialflow.ui.explore
 
+import com.codetrio.spatialflow.data.innertube.toSongItem
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
 import androidx.compose.material3.ButtonDefaults
 import android.content.res.Configuration
@@ -337,34 +338,14 @@ fun ExploreScreen(
     val onSearchItemTouchDown = remember(playerSharedViewModel) {
         { item: SearchItem ->
             if (item is SearchItem.Song && item.song.videoId.length == 11) {
-                playerSharedViewModel.specPrefetch(
-                    SongItem.createOnlineSong(
-                        item.song.videoId,
-                        item.song.title,
-                        item.song.artist,
-                        "",
-                        item.song.durationMs,
-                        item.song.thumbnailUrl,
-                        item.song.artistId
-                    )
-                )
+                playerSharedViewModel.specPrefetch(item.song.toSongItem())
             }
         }
     }
 
     val onSongTouchDown = remember(playerSharedViewModel) {
         { song: OnlineSong ->
-            playerSharedViewModel.specPrefetch(
-                SongItem.createOnlineSong(
-                    song.videoId,
-                    song.title,
-                    song.artist,
-                    "",
-                    song.durationMs,
-                    song.thumbnailUrl,
-                    song.artistId
-                )
-            )
+            playerSharedViewModel.specPrefetch(song.toSongItem())
         }
     }
 

@@ -123,242 +123,240 @@ fun PlayerTransportControls(
 
     val haptic = LocalHapticFeedback.current
 
-    // ── Play-transport ButtonGroup ───────────────────────────────────────────────
-    ButtonGroup(
+    // ── Play-transport Row with crash-safe spring neighbor weights ──────────────
+    val prevInteraction = remember { MutableInteractionSource() }
+    val playInteraction = remember { MutableInteractionSource() }
+    val nextInteraction = remember { MutableInteractionSource() }
+    val isPrevPressed by prevInteraction.collectIsPressedAsState()
+    val isPlayPressed by playInteraction.collectIsPressedAsState()
+    val isNextPressed by nextInteraction.collectIsPressedAsState()
+    val weightSpec = spring<Float>(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
+    val prevWeight by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = when {
+            isPrevPressed -> 1.24f
+            isPlayPressed -> 0.90f
+            else -> 1f
+        },
+        animationSpec = weightSpec,
+        label = "PrevWeight"
+    )
+    val playWeight by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = when {
+            isPlayPressed -> 1.35f
+            isPrevPressed || isNextPressed -> 1.00f
+            else -> 1.15f
+        },
+        animationSpec = weightSpec,
+        label = "PlayWeight"
+    )
+    val nextWeight by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = when {
+            isNextPressed -> 1.24f
+            isPlayPressed -> 0.90f
+            else -> 1f
+        },
+        animationSpec = weightSpec,
+        label = "NextWeight"
+    )
+
+    Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = metrics.marginHorizontal),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        expandedRatio = 0.3f,
-        overflowIndicator = {}
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        val scope = this
-
         // Previous
-        customItem(
-            buttonGroupContent = {
-                val interactionSource = remember { MutableInteractionSource() }
-                val isPressed by interactionSource.collectIsPressedAsState()
-                val density = LocalDensity.current
-                val radiusNormalPx = remember(density) { with(density) { 50.dp.toPx() } }
-                val radiusPressedPx = remember(density) { with(density) { 16.dp.toPx() } }
-                val cornerRadiusPx by androidx.compose.animation.core.animateFloatAsState(
-                    targetValue = if (isPressed) radiusPressedPx else radiusNormalPx,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioLowBouncy,
-                        stiffness = Spring.StiffnessLow
-                    ),
-                    label = "PrevCorner"
-                )
-                val buttonShape = remember { MutableRoundedShape(radiusNormalPx) }
-                androidx.compose.material3.Button(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onPreviousClick()
-                    },
-                    modifier = with(scope) {
-                        Modifier
-                            .animateWidth(interactionSource)
-                            .weight(1f)
-                            .height(metrics.buttonHeight)
-                            .graphicsLayer {
-                                buttonShape.radiusPx = cornerRadiusPx
-                                shape = buttonShape
-                                clip = true
-                            }
-                    },
-                    interactionSource = interactionSource,
-                    shape = buttonShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = resolvedControlContainer,
-                        contentColor = contentColor
-                    ),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-                ) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_skip_previous),
-                            contentDescription = "Previous Song",
-                            tint = contentColor,
-                            modifier = Modifier.size(metrics.skipIconSize)
-                        )
-                    }
-                }
-            },
-            menuContent = {}
+        val prevDensity = LocalDensity.current
+        val prevNormalPx = remember(prevDensity) { with(prevDensity) { 50.dp.toPx() } }
+        val prevPressedPx = remember(prevDensity) { with(prevDensity) { 16.dp.toPx() } }
+        val prevCornerPx by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (isPrevPressed) prevPressedPx else prevNormalPx,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioLowBouncy,
+                stiffness = Spring.StiffnessLow
+            ),
+            label = "PrevCorner"
         )
+        val prevShape = remember { MutableRoundedShape(prevNormalPx) }
+        androidx.compose.material3.Button(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onPreviousClick()
+            },
+            modifier = Modifier
+                .weight(prevWeight)
+                .height(metrics.buttonHeight)
+                .graphicsLayer {
+                    prevShape.radiusPx = prevCornerPx
+                    shape = prevShape
+                    clip = true
+                },
+            interactionSource = prevInteraction,
+            shape = prevShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = resolvedControlContainer,
+                contentColor = contentColor
+            ),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_skip_previous),
+                    contentDescription = "Previous Song",
+                    tint = contentColor,
+                    modifier = Modifier.size(metrics.skipIconSize)
+                )
+            }
+        }
 
         // Play / Pause
-        customItem(
-            buttonGroupContent = {
-                val interactionSource = remember { MutableInteractionSource() }
-                val isPressed by interactionSource.collectIsPressedAsState()
-                val density = LocalDensity.current
-                val radiusPlayingPx = remember(density) { with(density) { 50.dp.toPx() } }
-                val radiusPausedPx = remember(density) { with(density) { 18.dp.toPx() } }
-                val radiusPressedPx = remember(density) { with(density) { 14.dp.toPx() } }
-                val cornerRadiusPx by androidx.compose.animation.core.animateFloatAsState(
-                    targetValue = if (isPressed) radiusPressedPx else if (isPlaying || isProcessing) radiusPlayingPx else radiusPausedPx,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioLowBouncy,
-                        stiffness = Spring.StiffnessLow
-                    ),
-                    label = "PlayCorner"
-                )
-                val buttonShape = remember { MutableRoundedShape(radiusPausedPx) }
-                val playPauseVisualState = when {
-                    isProcessing -> PlayPauseVisualState.PROCESSING
-                    isPlaying -> PlayPauseVisualState.PLAYING
-                    else -> PlayPauseVisualState.PAUSED
-                }
-                // WCAG AAA Dynamic Contrast:
-                // Calculate perceived luminance of the button container.
-                // If container is bright (e.g. yellow, cyan, lime, white), icon is crisp black.
-                // If container is dark (e.g. purple, navy, dark red, dark gray), icon is pure white.
-                val playBtnContentColor = playButtonContentColorOverride ?: run {
-                    val accentLuminance = remember(dynamicAccentColor) {
-                        androidx.core.graphics.ColorUtils.calculateLuminance(dynamicAccentColor.toArgb())
-                    }
-                    if (accentLuminance > 0.40f) Color(0xFF141218) else Color.White
-                }
-                val wavyStroke = remember(density) {
-                    Stroke(
-                        width = with(density) { 4.5.dp.toPx() },
-                        cap = StrokeCap.Round
-                    )
-                }
+        val playDensity = LocalDensity.current
+        val radiusPlayingPx = remember(playDensity) { with(playDensity) { 50.dp.toPx() } }
+        val radiusPausedPx = remember(playDensity) { with(playDensity) { 18.dp.toPx() } }
+        val radiusPressedPx = remember(playDensity) { with(playDensity) { 14.dp.toPx() } }
+        val cornerRadiusPx by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (isPlayPressed) radiusPressedPx else if (isPlaying || isProcessing) radiusPlayingPx else radiusPausedPx,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioLowBouncy,
+                stiffness = Spring.StiffnessLow
+            ),
+            label = "PlayCorner"
+        )
+        val buttonShape = remember { MutableRoundedShape(radiusPausedPx) }
+        val playPauseVisualState = when {
+            isProcessing -> PlayPauseVisualState.PROCESSING
+            isPlaying -> PlayPauseVisualState.PLAYING
+            else -> PlayPauseVisualState.PAUSED
+        }
+        val playBtnContentColor = playButtonContentColorOverride ?: run {
+            val accentLuminance = remember(dynamicAccentColor) {
+                androidx.core.graphics.ColorUtils.calculateLuminance(dynamicAccentColor.toArgb())
+            }
+            if (accentLuminance > 0.40f) Color(0xFF141218) else Color.White
+        }
+        val wavyStroke = remember(playDensity) {
+            Stroke(
+                width = with(playDensity) { 4.5.dp.toPx() },
+                cap = StrokeCap.Round
+            )
+        }
 
-                androidx.compose.material3.Button(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onPlayPauseClick()
+        androidx.compose.material3.Button(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onPlayPauseClick()
+            },
+            modifier = Modifier
+                .weight(playWeight)
+                .height(metrics.buttonHeight)
+                .graphicsLayer {
+                    buttonShape.radiusPx = cornerRadiusPx
+                    shape = buttonShape
+                    clip = true
+                },
+            interactionSource = playInteraction,
+            shape = buttonShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = dynamicAccentColor,
+                contentColor = playBtnContentColor
+            ),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                AnimatedContent(
+                    targetState = playPauseVisualState,
+                    transitionSpec = {
+                        (scaleIn(
+                            initialScale = 0.65f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ) + fadeIn(tween(180)))
+                            .togetherWith(
+                                scaleOut(
+                                    targetScale = 0.65f,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                ) + fadeOut(tween(120))
+                            )
                     },
-                    modifier = with(scope) {
-                        Modifier
-                            .animateWidth(interactionSource)
-                            .weight(1.15f)
-                            .height(metrics.buttonHeight)
-                            .graphicsLayer {
-                                buttonShape.radiusPx = cornerRadiusPx
-                                shape = buttonShape
-                                clip = true
-                            }
-                    },
-                    interactionSource = interactionSource,
-                    shape = buttonShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = dynamicAccentColor,
-                        contentColor = playBtnContentColor
-                    ),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-                ) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        AnimatedContent(
-                            targetState = playPauseVisualState,
-                            transitionSpec = {
-                                (scaleIn(
-                                    initialScale = 0.65f,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioLowBouncy,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    )
-                                ) + fadeIn(tween(180)))
-                                    .togetherWith(
-                                        scaleOut(
-                                            targetScale = 0.65f,
-                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                                        ) + fadeOut(tween(120))
-                                    )
-                            },
-                            label = "PlayPauseIconAnimation"
-                        ) { visualState ->
-                            when (visualState) {
-                                PlayPauseVisualState.PROCESSING -> {
-                                    CircularWavyProgressIndicator(
-                                        modifier = Modifier.size(metrics.playIconSize.coerceAtLeast(32.dp)),
-                                        color = playBtnContentColor,
-                                        trackColor = playBtnContentColor.copy(alpha = 0.30f),
-                                        stroke = wavyStroke,
-                                        trackStroke = wavyStroke
-                                    )
-                                }
-                                PlayPauseVisualState.PLAYING -> {
-                                    Icon(
-                                        painter = painterResource(id = R.drawable.ic_pause),
-                                        contentDescription = "Pause",
-                                        tint = playBtnContentColor,
-                                        modifier = Modifier.size(metrics.playIconSize)
-                                    )
-                                }
-                                PlayPauseVisualState.PAUSED -> {
-                                    Icon(
-                                        painter = painterResource(id = R.drawable.ic_play),
-                                        contentDescription = "Play",
-                                        tint = playBtnContentColor,
-                                        modifier = Modifier.size(metrics.playIconSize)
-                                    )
-                                }
-                            }
+                    label = "PlayPauseIconAnimation"
+                ) { visualState ->
+                    when (visualState) {
+                        PlayPauseVisualState.PROCESSING -> {
+                            CircularWavyProgressIndicator(
+                                modifier = Modifier.size(metrics.playIconSize.coerceAtLeast(32.dp)),
+                                color = playBtnContentColor,
+                                trackColor = playBtnContentColor.copy(alpha = 0.30f),
+                                stroke = wavyStroke,
+                                trackStroke = wavyStroke
+                            )
+                        }
+                        PlayPauseVisualState.PLAYING -> {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_pause),
+                                contentDescription = "Pause",
+                                tint = playBtnContentColor,
+                                modifier = Modifier.size(metrics.playIconSize)
+                            )
+                        }
+                        PlayPauseVisualState.PAUSED -> {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_play),
+                                contentDescription = "Play",
+                                tint = playBtnContentColor,
+                                modifier = Modifier.size(metrics.playIconSize)
+                            )
                         }
                     }
                 }
-            },
-            menuContent = {}
-        )
+            }
+        }
 
         // Next
-        customItem(
-            buttonGroupContent = {
-                val interactionSource = remember { MutableInteractionSource() }
-                val isPressed by interactionSource.collectIsPressedAsState()
-                val density = LocalDensity.current
-                val radiusNormalPx = remember(density) { with(density) { 50.dp.toPx() } }
-                val radiusPressedPx = remember(density) { with(density) { 16.dp.toPx() } }
-                val cornerRadiusPx by androidx.compose.animation.core.animateFloatAsState(
-                    targetValue = if (isPressed) radiusPressedPx else radiusNormalPx,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioLowBouncy,
-                        stiffness = Spring.StiffnessLow
-                    ),
-                    label = "NextCorner"
-                )
-                val buttonShape = remember { MutableRoundedShape(radiusNormalPx) }
-                androidx.compose.material3.Button(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onNextClick()
-                    },
-                    modifier = with(scope) {
-                        Modifier
-                            .animateWidth(interactionSource)
-                            .weight(1f)
-                            .height(metrics.buttonHeight)
-                            .graphicsLayer {
-                                buttonShape.radiusPx = cornerRadiusPx
-                                shape = buttonShape
-                                clip = true
-                            }
-                    },
-                    interactionSource = interactionSource,
-                    shape = buttonShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = resolvedControlContainer,
-                        contentColor = contentColor
-                    ),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-                ) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_skip_next),
-                            contentDescription = "Next Song",
-                            tint = contentColor,
-                            modifier = Modifier.size(metrics.skipIconSize)
-                        )
-                    }
-                }
-            },
-            menuContent = {}
+        val nextDensity = LocalDensity.current
+        val nextNormalPx = remember(nextDensity) { with(nextDensity) { 50.dp.toPx() } }
+        val nextPressedPx = remember(nextDensity) { with(nextDensity) { 16.dp.toPx() } }
+        val nextCornerPx by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (isNextPressed) nextPressedPx else nextNormalPx,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioLowBouncy,
+                stiffness = Spring.StiffnessLow
+            ),
+            label = "NextCorner"
         )
+        val nextShape = remember { MutableRoundedShape(nextNormalPx) }
+        androidx.compose.material3.Button(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onNextClick()
+            },
+            modifier = Modifier
+                .weight(nextWeight)
+                .height(metrics.buttonHeight)
+                .graphicsLayer {
+                    nextShape.radiusPx = nextCornerPx
+                    shape = nextShape
+                    clip = true
+                },
+            interactionSource = nextInteraction,
+            shape = nextShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = resolvedControlContainer,
+                contentColor = contentColor
+            ),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_skip_next),
+                    contentDescription = "Next Song",
+                    tint = contentColor,
+                    modifier = Modifier.size(metrics.skipIconSize)
+                )
+            }
+        }
     }
 
         Spacer(modifier = Modifier.height(if (metrics.isLandscape) 4.dp else 8.dp))

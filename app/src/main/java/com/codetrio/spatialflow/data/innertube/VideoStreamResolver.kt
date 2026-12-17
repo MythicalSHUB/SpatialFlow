@@ -20,7 +20,8 @@ data class VideoStreamInfo(
     val availableHeights: List<Int>,
     val selectedHeight: Int?,
     val mimeType: String = "video/mp4",
-    val captionTracks: List<VideoCaptionTrack> = emptyList()
+    val captionTracks: List<VideoCaptionTrack> = emptyList(),
+    val headers: Map<String, String> = emptyMap()
 )
 
 data class VideoCaptionTrack(
@@ -282,7 +283,8 @@ object VideoStreamResolver {
                     availableHeights = heights,
                     selectedHeight = selectedHeight,
                     mimeType = itxStream.mimeType,
-                    captionTracks = emptyList()
+                    captionTracks = emptyList(),
+                    headers = itxStream.headers
                 )
                 videoCache.put(cacheKey, CachedVideoStream(resInfo, System.currentTimeMillis()))
                 Log.i(TAG, "InnerTubeX resolved video stream: ${itxStream.width}x${itxStream.height} via ${itxStream.profileId}")
@@ -306,6 +308,12 @@ object VideoStreamResolver {
         }
 
         Result.Error(DataError.Network.NOT_FOUND)
+    }
+
+    fun invalidateVideoStream(videoId: String) {
+        if (videoId.isBlank()) return
+        videoCache.snapshot().keys.filter { it.startsWith("$videoId|") }.forEach { videoCache.remove(it) }
+        InnerTubeXResolver.invalidateVideo(videoId)
     }
 
     private suspend fun resolveFromInnerTube(

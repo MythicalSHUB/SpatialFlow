@@ -594,8 +594,10 @@ object UsbDacManager {
         val isUsbDac = hw.isUsbDac
         val channelMask = if (channelCount == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
 
-        // Target hardware PCM encoding based on bit depth
+        // Target hardware PCM encoding based on bit depth / float format
+        val preferFloat = (encoding == androidx.media3.common.C.ENCODING_PCM_FLOAT)
         val targetEncoding = when {
+            preferFloat -> AudioFormat.ENCODING_PCM_FLOAT
             bitDepth > 24 -> AudioFormat.ENCODING_PCM_32BIT
             bitDepth >= 24 -> AudioFormat.ENCODING_PCM_24BIT_PACKED
             else -> AudioFormat.ENCODING_PCM_16BIT
@@ -632,14 +634,20 @@ object UsbDacManager {
         val isResamplerActive = isUsbDac && (sampleRateHz != outputRate)
         val dacDevice = activeDacDevice
 
-        if ((!isBitPerfectMode || !isUsbDac) && dacDevice != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            try {
-                val attributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-                audioManager?.clearPreferredMixerAttributes(attributes, dacDevice)
-            } catch (_: Exception) {}
+        // Clear any stale HAL bit-perfect mixer preference whenever bypass conditions aren't met;
+        // leaving an older track's BIT_PERFECT rate active across a different sample rate can buzz on USB DACs.
+        if (dacDevice != null && (!isBitPerfectMode || !isUsbDac || !dacSupportsRate || !isNativeRateEnabled)) {
+            lastAppliedAttributes = null
+            lastAppliedDeviceId = null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                try {
+                    val attributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                    audioManager?.clearPreferredMixerAttributes(attributes, dacDevice)
+                } catch (_: Exception) {}
+            }
         }
 
         val isOboeStreamOpen = NativeOboeEngine.isStreamOpen
@@ -649,10 +657,22 @@ object UsbDacManager {
             isUsbDac && isOboeStreamOpen -> {
                 val rate = NativeOboeEngine.actualSampleRate.takeIf { it > 0 } ?: sampleRateHz
                 val depth = NativeOboeEngine.bitDepth.takeIf { it > 0 } ?: bitDepth
-                if (NativeOboeEngine.isExclusive || rate == sampleRateHz) {
+                if (NativeOboeEngine.isExclusive) {
                     BitPerfectResult.Verified(rate, depth)
+                } else if (dacDevice != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && dacSupportsRate) {
+                    // Shared AAudio still passes through the HAL mixer unless Android 14 BIT_PERFECT mixer is granted.
+                    val mixerResult = applyBitPerfectMixer(dacDevice, sampleRateHz, bitDepth, channelCount, preferFloat = preferFloat)
+                    if (mixerResult is BitPerfectResult.Verified) {
+                        lastAppliedAttributes = Triple(sampleRateHz, targetEncoding, channelCount)
+                        lastAppliedDeviceId = dacDevice.id
+                        BitPerfectResult.Verified(rate, depth)
+                    } else {
+                        lastAppliedAttributes = null
+                        lastAppliedDeviceId = null
+                        BitPerfectResult.Fallback("Oboe AAudio Shared (AudioFlinger Mixer)")
+                    }
                 } else {
-                    BitPerfectResult.Fallback("Oboe AAudio Resampling (${sampleRateHz} Hz → ${rate} Hz)")
+                    BitPerfectResult.Fallback("Oboe AAudio Shared (${NativeOboeEngine.sharingMode})")
                 }
             }
             !dacSupportsRate -> BitPerfectResult.Fallback("DAC hardware does not support ${sampleRateHz / 1000.0} kHz (Resampling to ${outputRate / 1000.0} kHz)")
@@ -665,7 +685,7 @@ object UsbDacManager {
                 if (lastAppliedAttributes == currentTuple && lastAppliedDeviceId == dacDevice.id) {
                     BitPerfectResult.Verified(sampleRateHz, bitDepth)
                 } else {
-                    val result = applyBitPerfectMixer(dacDevice, sampleRateHz, bitDepth, channelCount)
+                    val result = applyBitPerfectMixer(dacDevice, sampleRateHz, bitDepth, channelCount, preferFloat = preferFloat)
                     if (result is BitPerfectResult.Verified) {
                         lastAppliedAttributes = currentTuple
                         lastAppliedDeviceId = dacDevice.id
@@ -711,9 +731,9 @@ object UsbDacManager {
         }
         val isOboeBitMatched = isUsbDac && isOboeStreamOpen && (
             NativeOboeEngine.isExclusive ||
-            NativeOboeEngine.actualSampleRate == sampleRateHz
+            (NativeOboeEngine.actualSampleRate == sampleRateHz && verified)
         )
-        val isOboeVerified = isOboeBitMatched
+        val isOboeVerified = isUsbDac && isOboeStreamOpen && (NativeOboeEngine.isExclusive || verified)
         val isOboeDirect = isOboeBitMatched && !NativeOboeEngine.isExclusive
         val isOboeExclusive = isUsbDac && isOboeStreamOpen && NativeOboeEngine.isExclusive
         val isBluetooth = !isUsbDac && hw.isBluetooth
@@ -812,11 +832,13 @@ object UsbDacManager {
         val runtime = _runtimeState.value
 
         val isBitMatched = (sampleRateHz == src.sampleRateHz || src.sampleRateHz <= 0)
-        val isVerifiedDirect = isExclusive || isBitMatched
+        val hasHalBitPerfect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            lastAppliedDeviceId != null && lastAppliedDeviceId == activeDacDevice?.id && lastAppliedAttributes != null
+        val isVerifiedDirect = isExclusive || (isBitMatched && hasHalBitPerfect)
 
         val modeSummary = when {
             isExclusive -> "Oboe AAudio Exclusive MMAP (Bypassing AudioFlinger)"
-            isBitMatched -> "Oboe AAudio Direct Bit-Matched (${sampleRateHz}Hz)"
+            isVerifiedDirect -> "Oboe AAudio Direct Bit-Matched (${sampleRateHz}Hz HAL Verified)"
             else -> "Oboe AAudio Shared (${NativeOboeEngine.sharingMode})"
         }
 
@@ -899,7 +921,8 @@ object UsbDacManager {
         bitDepth: Int,
         channelCount: Int = 2,
         apiLevel: Int = Build.VERSION.SDK_INT,
-        provider: MixerAttributesProvider? = null
+        provider: MixerAttributesProvider? = null,
+        preferFloat: Boolean = false
     ): BitPerfectResult {
         if (apiLevel < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             return BitPerfectResult.Fallback("Requires Android 14 (API 34) for HAL bit-perfect mixer")
@@ -930,6 +953,7 @@ object UsbDacManager {
         }
 
         val targetEncoding = when {
+            preferFloat -> AudioFormat.ENCODING_PCM_FLOAT
             bitDepth > 24 -> AudioFormat.ENCODING_PCM_32BIT
             bitDepth >= 24 -> AudioFormat.ENCODING_PCM_24BIT_PACKED
             else -> AudioFormat.ENCODING_PCM_16BIT
@@ -937,11 +961,17 @@ object UsbDacManager {
 
         val matchingAttr = bitPerfectAttributes.firstOrNull { attr ->
             attr.sampleRate == sampleRateHz && attr.encoding == targetEncoding
-        } ?: if (bitDepth == 24) {
-            bitPerfectAttributes.firstOrNull { attr ->
+        } ?: when {
+            preferFloat -> bitPerfectAttributes.firstOrNull { attr ->
+                attr.sampleRate == sampleRateHz && attr.encoding == AudioFormat.ENCODING_PCM_32BIT
+            } ?: bitPerfectAttributes.firstOrNull { attr ->
+                attr.sampleRate == sampleRateHz && attr.encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED
+            }
+            bitDepth == 24 -> bitPerfectAttributes.firstOrNull { attr ->
                 attr.sampleRate == sampleRateHz && attr.encoding == AudioFormat.ENCODING_PCM_32BIT
             }
-        } else null
+            else -> null
+        }
 
         if (matchingAttr == null) {
             Log.w(TAG, "Hardware does not list bit-perfect attributes for $sampleRateHz Hz / $bitDepth-bit.")

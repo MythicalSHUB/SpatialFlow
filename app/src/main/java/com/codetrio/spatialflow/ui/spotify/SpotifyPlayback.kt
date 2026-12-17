@@ -4,6 +4,7 @@ import com.codetrio.spatialflow.data.innertube.OnlineSong
 import com.codetrio.spatialflow.data.innertube.SearchFilter
 import com.codetrio.spatialflow.data.innertube.SearchItem
 import com.codetrio.spatialflow.data.innertube.YouTubeMusic
+import com.codetrio.spatialflow.data.sourcepool.TrackMatching
 import com.codetrio.spatialflow.data.spotify.SpotifyTrack
 import com.codetrio.spatialflow.data.spotify.buildSearchQuery
 import com.codetrio.spatialflow.model.SongItem
@@ -36,8 +37,10 @@ internal suspend fun SpotifyTrack.resolveForPlayback(): SongItem? {
     val key = id.ifEmpty { buildSearchQuery() }
     spotifyResolutionCache[key]?.let { return it }
 
-    val rawArtist = artists.firstOrNull()?.name.orEmpty().trim()
+    val wantedArtists = artists.map { it.name.trim() }.filter { it.isNotBlank() }
+    val rawArtist = wantedArtists.firstOrNull().orEmpty()
     val rawTitle = name.trim()
+    val wantedDurationMs = durationMs.toLong().takeIf { it > 0L }
     val cleanedTitle = cleanSpotifyTrackTitle(rawTitle)
     val cleanedQuery = if (rawArtist.isNotBlank()) "$rawArtist $cleanedTitle" else cleanedTitle
     val rawQuery = if (rawArtist.isNotBlank()) "$rawArtist $rawTitle" else rawTitle
@@ -45,27 +48,27 @@ internal suspend fun SpotifyTrack.resolveForPlayback(): SongItem? {
     var match: OnlineSong? = null
 
     // Tier 1: Cleaned query with SONGS catalog filter
-    match = searchAndExtractSong(cleanedQuery, SearchFilter.SONGS)
+    match = searchAndExtractSong(cleanedQuery, SearchFilter.SONGS, rawTitle, wantedArtists, wantedDurationMs)
 
     // Tier 2: Cleaned query unfiltered (allows Music Video / Topic songs)
     if (match == null) {
-        match = searchAndExtractSong(cleanedQuery, null)
+        match = searchAndExtractSong(cleanedQuery, null, rawTitle, wantedArtists, wantedDurationMs)
     }
 
     // Tier 3: Raw query with SONGS filter (if different from cleaned)
     if (match == null && rawQuery != cleanedQuery) {
-        match = searchAndExtractSong(rawQuery, SearchFilter.SONGS)
+        match = searchAndExtractSong(rawQuery, SearchFilter.SONGS, rawTitle, wantedArtists, wantedDurationMs)
     }
 
     // Tier 4: Raw query unfiltered
     if (match == null && rawQuery != cleanedQuery) {
-        match = searchAndExtractSong(rawQuery, null)
+        match = searchAndExtractSong(rawQuery, null, rawTitle, wantedArtists, wantedDurationMs)
     }
 
-    // Tier 5: Cleaned title only (when artist metadata confuses YT Music search)
+    // Tier 5: Cleaned title only (strictly verified against wanted artist + title + duration)
     if (match == null && cleanedTitle.isNotBlank() && rawArtist.isNotBlank()) {
-        match = searchAndExtractSong(cleanedTitle, SearchFilter.SONGS)
-            ?: searchAndExtractSong(cleanedTitle, null)
+        match = searchAndExtractSong(cleanedTitle, SearchFilter.SONGS, rawTitle, wantedArtists, wantedDurationMs)
+            ?: searchAndExtractSong(cleanedTitle, null, rawTitle, wantedArtists, wantedDurationMs)
     }
 
     if (match == null) return null
@@ -84,19 +87,65 @@ internal suspend fun SpotifyTrack.resolveForPlayback(): SongItem? {
     return song
 }
 
-private suspend fun searchAndExtractSong(query: String, filter: SearchFilter?): OnlineSong? {
+internal fun selectBestSpotifyCandidate(
+    candidates: List<OnlineSong>,
+    wantedTitle: String,
+    wantedArtists: List<String>,
+    wantedDurationMs: Long?
+): OnlineSong? {
+    return candidates
+        .asSequence()
+        .filter { it.videoId.isNotBlank() }
+        .map { candidate ->
+            val cleanedArtist = candidate.artist.replace(Regex("(?i)\\s*-\\s*topic$"), "").trim()
+            val artistVariants = (cleanedArtist.split(Regex("[,&•]|\\b(?:feat\\.?|ft\\.?|featuring|x)\\b", RegexOption.IGNORE_CASE))
+                .map { it.trim() } + cleanedArtist)
+                .filter { it.isNotBlank() }
+                .distinct()
+                .ifEmpty { listOf("") }
+            val candDurMs = candidate.durationMs.takeIf { it > 0L }
+            val bestScore = artistVariants.maxOf { artistVariant ->
+                TrackMatching.score(
+                    wantedTitle = wantedTitle,
+                    wantedArtists = wantedArtists,
+                    candidateTitle = candidate.title,
+                    candidateArtist = artistVariant,
+                    wantedDurationMs = wantedDurationMs,
+                    candidateDurationMs = candDurMs
+                )
+            }
+            candidate to bestScore
+        }
+        .filter { (_, score) -> score >= TrackMatching.MIN_MATCH_SCORE }
+        .maxByOrNull { (_, score) -> score }
+        ?.first
+}
+
+private suspend fun searchAndExtractSong(
+    query: String,
+    filter: SearchFilter?,
+    wantedTitle: String,
+    wantedArtists: List<String>,
+    wantedDurationMs: Long?
+): OnlineSong? {
     val result = YouTubeMusic.search(query, filter).getOrNull() ?: return null
     if (result.items.isEmpty()) return null
 
-    // 1. Look for direct Song item
-    val directSong = result.items.filterIsInstance<SearchItem.Song>().firstOrNull()?.song
-    if (directSong != null && directSong.videoId.isNotBlank()) return directSong
-
-    // 2. Look for TopResult with an attached song
-    val topSong = result.items.filterIsInstance<SearchItem.TopResult>().firstOrNull()?.song
-    if (topSong != null && topSong.videoId.isNotBlank()) return topSong
-
-    return null
+    val candidates = buildList {
+        result.items.forEach { item ->
+            when (item) {
+                is SearchItem.Song -> add(item.song)
+                is SearchItem.TopResult -> item.song?.let(::add)
+                else -> Unit
+            }
+        }
+    }
+    return selectBestSpotifyCandidate(
+        candidates = candidates,
+        wantedTitle = wantedTitle,
+        wantedArtists = wantedArtists,
+        wantedDurationMs = wantedDurationMs
+    )
 }
 
 /**

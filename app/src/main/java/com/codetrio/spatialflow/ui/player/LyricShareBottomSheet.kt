@@ -866,49 +866,35 @@ fun LyricShareBottomSheet(
                                                     val can4k = remember {
                                                         LyricsVideoExporter.VideoEncoderCapabilities.is4kSupported(LyricsShareAspectRatio.STORY_9_16)
                                                     }
-                                                    ButtonGroup(
+                                                    Row(
                                                         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                                                        expandedRatio = 0.25f,
-                                                        overflowIndicator = {}
+                                                        verticalAlignment = Alignment.CenterVertically
                                                     ) {
-                                                        val qScope = this
                                                         LyricsVideoQuality.entries.forEach { quality ->
                                                             val checked = shareOptions.videoQuality == quality
                                                             val enabled = quality == LyricsVideoQuality.FHD_1080P || can4k
-                                                            customItem(
-                                                                buttonGroupContent = {
-                                                                    val interactionSource = remember { MutableInteractionSource() }
-                                                                    val isPressed by interactionSource.collectIsPressedAsState()
-                                                                    val cornerRadius by animateDpAsState(
-                                                                        targetValue = if (isPressed) 6.dp else if (checked) 16.dp else 8.dp,
-                                                                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-                                                                        label = "QualityCorner"
-                                                                    )
-                                                                    Button(
-                                                                        onClick = {
-                                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                            shareOptions = shareOptions.copy(videoQuality = quality)
-                                                                        },
-                                                                        enabled = enabled,
-                                                                        modifier = with(qScope) {
-                                                                            Modifier.animateWidth(interactionSource).height(36.dp)
-                                                                        },
-                                                                        shapes = ExpressiveButtonTokens.shapes(),
-                                                                        colors = ButtonDefaults.buttonColors(
-                                                                            containerColor = if (checked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                                            contentColor = if (checked) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
-                                                                        ),
-                                                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
-                                                                    ) {
-                                                                        Text(
-                                                                            text = quality.label,
-                                                                            style = MaterialTheme.typography.labelMedium,
-                                                                            fontWeight = FontWeight.Bold
-                                                                        )
-                                                                    }
+                                                            val interactionSource = remember { MutableInteractionSource() }
+                                                            Button(
+                                                                onClick = {
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                    shareOptions = shareOptions.copy(videoQuality = quality)
                                                                 },
-                                                                menuContent = {}
-                                                            )
+                                                                enabled = enabled,
+                                                                interactionSource = interactionSource,
+                                                                modifier = Modifier.height(36.dp),
+                                                                shapes = ExpressiveButtonTokens.shapes(),
+                                                                colors = ButtonDefaults.buttonColors(
+                                                                    containerColor = if (checked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                                    contentColor = if (checked) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
+                                                                ),
+                                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = quality.label,
+                                                                    style = MaterialTheme.typography.labelMedium,
+                                                                    fontWeight = FontWeight.Bold
+                                                                )
+                                                            }
                                                         }
                                                     }
 
@@ -942,52 +928,38 @@ fun LyricShareBottomSheet(
                                                     )
                                                 }
                                             } else {
-                                                ButtonGroup(
+                                                Row(
                                                     horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                                                    expandedRatio = 0.25f,
-                                                    overflowIndicator = {},
+                                                    verticalAlignment = Alignment.CenterVertically,
                                                     modifier = Modifier.fillMaxWidth()
                                                 ) {
-                                                    val scope = this
                                                     LyricsShareAspectRatio.entries.forEach { ratio ->
                                                         val checked = shareOptions.aspectRatio == ratio
-                                                        customItem(
-                                                            buttonGroupContent = {
-                                                                val interactionSource = remember { MutableInteractionSource() }
-                                                                val isPressed by interactionSource.collectIsPressedAsState()
-                                                                val cornerRadius by animateDpAsState(
-                                                                    targetValue = if (isPressed) 6.dp else if (checked) 16.dp else 8.dp,
-                                                                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-                                                                    label = "RatioCorner"
-                                                                )
-                                                                Button(
-                                                                    onClick = {
-                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                        shareOptions = shareOptions.copy(aspectRatio = ratio)
-                                                                    },
-                                                                    modifier = with(scope) {
-                                                                        Modifier.weight(1f).animateWidth(interactionSource).height(36.dp)
-                                                                    },
-                                                                    shapes = ExpressiveButtonTokens.shapes(),
-                                                                    colors = ButtonDefaults.buttonColors(
-                                                                        containerColor = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                                                        contentColor = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                                                                    ),
-                                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                                                ) {
-                                                                    Text(
-                                                                        text = when (ratio) {
-                                                                            LyricsShareAspectRatio.SQUARE_1_1 -> "1:1"
-                                                                            LyricsShareAspectRatio.PORTRAIT_4_5 -> "4:5"
-                                                                            LyricsShareAspectRatio.STORY_9_16 -> "9:16"
-                                                                        },
-                                                                        style = MaterialTheme.typography.labelMedium,
-                                                                        fontWeight = FontWeight.Bold
-                                                                    )
-                                                                }
+                                                        val interactionSource = remember { MutableInteractionSource() }
+                                                        Button(
+                                                            onClick = {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                shareOptions = shareOptions.copy(aspectRatio = ratio)
                                                             },
-                                                            menuContent = {}
-                                                        )
+                                                            interactionSource = interactionSource,
+                                                            modifier = Modifier.weight(1f).height(36.dp),
+                                                            shapes = ExpressiveButtonTokens.shapes(),
+                                                            colors = ButtonDefaults.buttonColors(
+                                                                containerColor = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                                contentColor = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                                            ),
+                                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = when (ratio) {
+                                                                    LyricsShareAspectRatio.SQUARE_1_1 -> "1:1"
+                                                                    LyricsShareAspectRatio.PORTRAIT_4_5 -> "4:5"
+                                                                    LyricsShareAspectRatio.STORY_9_16 -> "9:16"
+                                                                },
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }

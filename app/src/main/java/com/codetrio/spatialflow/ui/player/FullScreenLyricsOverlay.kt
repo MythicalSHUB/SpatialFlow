@@ -519,16 +519,14 @@ internal fun UnifiedLyricsBottomSheetContent(
     ) {
         val haptic = LocalHapticFeedback.current
 
-        // Expressive Material 3 ButtonGroup Tab Switcher (3 Tabs: Providers, Sync Control, Manage)
-        ButtonGroup(
+        // Crash-safe connected Row tab switcher (3 Tabs: Providers, Sync Control, Manage)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-            expandedRatio = 0.25f,
-            overflowIndicator = {}
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            val scope = this
             val tabs = listOf(
                 Triple(0, R.drawable.ic_lyrics, "Providers"),
                 Triple(1, R.drawable.ic_timer, "Sync"),
@@ -536,82 +534,66 @@ internal fun UnifiedLyricsBottomSheetContent(
             )
             tabs.forEach { (tabIdx, iconRes, label) ->
                 val checked = activeTabIndex == tabIdx
-                customItem(
-                    buttonGroupContent = {
-                        val interactionSource = remember { MutableInteractionSource() }
-                        val isPressed by interactionSource.collectIsPressedAsState()
-                        val cornerRadius by animateDpAsState(
-                            targetValue = if (isPressed) 6.dp else if (checked) 20.dp else 10.dp,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            ),
-                            label = "LyricsTabCorner"
+                val interactionSource = remember { MutableInteractionSource() }
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        activeTabIndex = tabIdx
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    interactionSource = interactionSource,
+                    shapes = ExpressiveButtonTokens.shapes(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                        contentColor = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        if (tabIdx == 2) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = label,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else if (iconRes != null) {
+                            Icon(
+                                painter = painterResource(id = iconRes),
+                                contentDescription = label,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
-
-                        Button(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                activeTabIndex = tabIdx
-                            },
-                            modifier = with(scope) {
-                                Modifier
-                                    .animateWidth(interactionSource)
-                                    .weight(1f)
-                                    .height(48.dp)
-                            },
-                            interactionSource = interactionSource,
-                            shapes = ExpressiveButtonTokens.shapes(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                contentColor = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                            ),
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
+                        if (tabIdx == 1 && syncOffsetMs != 0L) {
+                            Spacer(Modifier.width(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
                             ) {
-                                if (tabIdx == 2) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Edit,
-                                        contentDescription = label,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                } else if (iconRes != null) {
-                                    Icon(
-                                        painter = painterResource(id = iconRes),
-                                        contentDescription = label,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium
+                                    text = String.format(java.util.Locale.US, "%+.1fs", syncOffsetMs / 1000f),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary
                                 )
-                                if (tabIdx == 1 && syncOffsetMs != 0L) {
-                                    Spacer(Modifier.width(4.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(MaterialTheme.colorScheme.primary)
-                                            .padding(horizontal = 4.dp, vertical = 1.dp)
-                                    ) {
-                                        Text(
-                                            text = String.format(java.util.Locale.US, "%+.1fs", syncOffsetMs / 1000f),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onPrimary
-                                        )
-                                    }
-                                }
                             }
                         }
-                    },
-                    menuContent = {}
-                )
+                    }
+                }
             }
         }
 

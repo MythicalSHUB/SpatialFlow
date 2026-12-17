@@ -371,60 +371,126 @@ internal fun PillChip(
     } else {
         contentColor.copy(alpha = 0.90f)
     }
-    val progressColor = accentColor.copy(alpha = if (isDark) 0.35f else 0.25f)
+    val glowColor = if (isDark) Color.White else accentColor
+    val trackStrokeColor = contentColor.copy(alpha = if (isDark) 0.24f else 0.18f)
 
-    val animatedFill by animateFloatAsState(
-        targetValue = progress ?: 0f,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 150f),
+    val animatedFillState = animateFloatAsState(
+        targetValue = (progress ?: 0f).coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "DownloadChipProgress"
     )
 
     Box(
-        modifier = modifier
-            .height(chipHeight)
-            .clip(CircleShape)
-            .background(backgroundColor)
-            .drawBehind {
-                if (progress != null && progress > 0f) {
-                    drawRect(
-                        color = progressColor,
-                        size = size.copy(width = size.width * animatedFill)
-                    )
-                }
-            }
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.CenterStart
+        modifier = modifier,
+        contentAlignment = Alignment.Center
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            when (icon) {
-                is ImageVector -> {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = label,
-                        tint = tintColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                is Painter -> {
-                    Icon(
-                        painter = icon,
-                        contentDescription = label,
-                        tint = tintColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
+        if (progress != null) {
+            val pct = kotlin.math.round(animatedFillState.value.coerceIn(0f, 1f) * 100f).toInt()
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
+                text = "$pct%",
+                style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 12.sp,
-                color = tintColor
+                fontSize = 11.sp,
+                color = glowColor,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = (-17).dp)
             )
+        }
+
+        Box(
+            modifier = Modifier
+                .height(chipHeight)
+                .drawWithCache {
+                    val gapPx = 3.5.dp.toPx()
+                    val left = -gapPx
+                    val top = -gapPx
+                    val right = size.width + gapPx
+                    val bottom = size.height + gapPx
+                    val outerW = right - left
+                    val outerH = bottom - top
+                    val r = outerH / 2f
+                    val cx = size.width / 2f
+
+                    val outerPath = androidx.compose.ui.graphics.Path().apply {
+                        if (outerW > outerH) {
+                            moveTo(cx, top)
+                            lineTo(right - r, top)
+                            arcTo(
+                                rect = androidx.compose.ui.geometry.Rect(right - outerH, top, right, bottom),
+                                startAngleDegrees = -90f,
+                                sweepAngleDegrees = 180f,
+                                forceMoveTo = false
+                            )
+                            lineTo(left + r, bottom)
+                            arcTo(
+                                rect = androidx.compose.ui.geometry.Rect(left, top, left + outerH, bottom),
+                                startAngleDegrees = 90f,
+                                sweepAngleDegrees = 180f,
+                                forceMoveTo = false
+                            )
+                            lineTo(cx, top)
+                        } else {
+                            addOval(androidx.compose.ui.geometry.Rect(left, top, right, bottom))
+                        }
+                    }
+                    val pathMeasure = androidx.compose.ui.graphics.PathMeasure().apply {
+                        setPath(outerPath, false)
+                    }
+                    val totalLen = pathMeasure.length
+                    val segmentPath = androidx.compose.ui.graphics.Path()
+                    val trackStroke = Stroke(width = 1.5.dp.toPx())
+                    val glowStroke = Stroke(width = 5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                    val arcStroke = Stroke(width = 2.2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+
+                    onDrawBehind {
+                        if (progress == null) return@onDrawBehind
+                        drawPath(path = outerPath, color = trackStrokeColor, style = trackStroke)
+
+                        val stopLen = totalLen * animatedFillState.value.coerceIn(0.008f, 1f)
+                        segmentPath.reset()
+                        if (totalLen > 0f && pathMeasure.getSegment(0f, stopLen, segmentPath, true)) {
+                            drawPath(path = segmentPath, color = glowColor.copy(alpha = 0.36f), style = glowStroke)
+                            drawPath(path = segmentPath, color = glowColor, style = arcStroke)
+                        }
+                    }
+                }
+                .clip(CircleShape)
+                .background(backgroundColor)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                when (icon) {
+                    is ImageVector -> {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = label,
+                            tint = tintColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    is Painter -> {
+                        Icon(
+                            painter = icon,
+                            contentDescription = label,
+                            tint = tintColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    color = tintColor
+                )
+            }
         }
     }
 }

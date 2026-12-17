@@ -155,7 +155,8 @@ fun SpotifyLibraryTab(
                                     com.codetrio.spatialflow.player.queue.StaticQueue(
                                         currentTitle = "Spotify Liked Songs",
                                         initialItems = listOf(song),
-                                        startIndex = 0
+                                        startIndex = 0,
+                                        allowRadioHandoff = false
                                     )
                                 )
                                 scope.launch(kotlinx.coroutines.Dispatchers.IO) {

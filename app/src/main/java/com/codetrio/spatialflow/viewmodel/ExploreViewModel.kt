@@ -801,11 +801,24 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
         // Parallel fetch: fire home() and explore() simultaneously
         var homePage: com.codetrio.spatialflow.data.innertube.HomePage? = null
         var explorePage: com.codetrio.spatialflow.data.innertube.HomePage? = null
+        var homeFailure: Throwable? = null
+        var exploreFailure: Throwable? = null
         kotlinx.coroutines.supervisorScope {
-            val homeDeferred = async { YouTubeMusic.home().getOrNull() }
-            val exploreDeferred = async { YouTubeMusic.explore().getOrNull() }
-            homePage = homeDeferred.await()
-            explorePage = exploreDeferred.await()
+            val homeDeferred = async { YouTubeMusic.home() }
+            val exploreDeferred = async { YouTubeMusic.explore() }
+            val homeResult = homeDeferred.await()
+            val exploreResult = exploreDeferred.await()
+            homePage = homeResult.getOrNull()
+            explorePage = exploreResult.getOrNull()
+            homeFailure = homeResult.exceptionOrNull()
+            exploreFailure = exploreResult.exceptionOrNull()
+        }
+        if (homePage == null && explorePage == null) {
+            val rootFailure = homeFailure ?: exploreFailure
+            if (rootFailure != null) {
+                Log.w(TAG, "Both YTM home() and explore() failed: ${rootFailure.message}", rootFailure)
+                throw rootFailure
+            }
         }
 
         val primaryPage = if (homePage != null && homePage!!.sections.isNotEmpty()) homePage else explorePage
@@ -922,7 +935,12 @@ class ExploreViewModel(application: Application) : AndroidViewModel(application)
                         state.copy(
                             homeSections = if (changed) mergedSections else state.homeSections,
                             isLoadingHome = false,
-                            isRefreshing = false
+                            isRefreshing = false,
+                            error = if (mergedSections.isEmpty() && state.homeSections.isEmpty()) {
+                                "Unable to load YouTube Music feed"
+                            } else {
+                                null
+                            }
                         )
                     }
                     homeLoaded = true

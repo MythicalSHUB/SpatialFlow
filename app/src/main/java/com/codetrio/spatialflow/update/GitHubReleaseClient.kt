@@ -3,8 +3,6 @@ package com.codetrio.spatialflow.update
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -18,80 +16,89 @@ class GitHubReleaseClient(private val owner: String, private val repo: String) {
         get() = fetchLatestRelease()
 
     fun fetchLatestRelease(): ReleaseInfo? {
+        var connection: HttpURLConnection? = null
         try {
             val apiUrl = "https://api.github.com/repos/$owner/$repo/releases/latest"
-            val url = URL(apiUrl)
-            val connection = url.openConnection() as HttpURLConnection
-            connection.requestMethod = "GET"
-            connection.setRequestProperty("User-Agent", "SpatialFlow-UpdateChecker")
-            connection.connectTimeout = 10000
-            connection.readTimeout = 10000
+            connection = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "SpatialFlow-UpdateChecker")
+                setRequestProperty("Accept", "application/vnd.github+json")
+                connectTimeout = 10000
+                readTimeout = 10000
+            }
 
             val responseCode = connection.responseCode
             if (responseCode == 200) {
-                val reader = BufferedReader(InputStreamReader(connection.inputStream))
-                val response = StringBuilder()
-                var line: String? = null
-                while (reader.readLine().also { line = it } != null) {
-                    response.append(line)
-                }
-                reader.close()
-
-                val json = JSONObject(response.toString())
-                val tagName = json.getString("tag_name")
+                val responseText = connection.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(responseText)
+                val tagName = json.optString("tag_name", "")
                 val body = json.optString("body", "")
-                val assets = json.getJSONArray("assets")
+                val assets = json.optJSONArray("assets") ?: JSONArray()
 
                 val assetNames = mutableMapOf<String, String>()
                 for (i in 0 until assets.length()) {
                     val asset = assets.getJSONObject(i)
-                    assetNames[asset.getString("name")] = asset.getString("browser_download_url")
+                    val name = asset.optString("name", "")
+                    val downloadUrl = asset.optString("browser_download_url", "")
+                    if (name.isNotBlank() && downloadUrl.isNotBlank()) {
+                        assetNames[name] = downloadUrl
+                    }
                 }
 
                 val apkUrl = resolveApkUrl(assetNames)
                 val checksumUrl = assetNames["checksum.txt"]
 
-                if (apkUrl != null) {
+                if (tagName.isNotBlank() && apkUrl != null) {
                     return ReleaseInfo(tagName, body, apkUrl, checksumUrl)
                 }
-            } else if (responseCode == 403) {
-                Log.w(TAG, "GitHub API rate limit hit (403), using web redirect fallback")
-                return fetchLatestReleaseViaRedirect()
+                Log.w(TAG, "Latest release '$tagName' has no APK assets yet; skipping prompt")
+                return null
+            } else if (responseCode == 404) {
+                Log.w(TAG, "No published GitHub release found (404)")
+                return null
             } else {
-                Log.e(TAG, "GitHub API returned code: $responseCode")
+                Log.w(TAG, "GitHub API returned code $responseCode, using web redirect fallback")
+                return fetchLatestReleaseViaRedirect()
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to fetch latest release from API, trying fallback", e)
             return fetchLatestReleaseViaRedirect()
+        } finally {
+            connection?.disconnect()
         }
-        return null
     }
 
     private fun fetchLatestReleaseViaRedirect(): ReleaseInfo? {
+        var conn: HttpURLConnection? = null
         return try {
             val webUrl = "https://github.com/$owner/$repo/releases/latest"
-            val conn = URL(webUrl).openConnection() as HttpURLConnection
-            conn.instanceFollowRedirects = false
-            conn.connectTimeout = 8000
-            conn.readTimeout = 8000
-            conn.setRequestProperty("User-Agent", "SpatialFlow-UpdateChecker")
+            conn = (URL(webUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("User-Agent", "SpatialFlow-UpdateChecker")
+            }
 
             val location = conn.getHeaderField("Location")
-            conn.disconnect()
+            val tag = location
+                ?.takeIf { it.contains("/releases/tag/") }
+                ?.substringAfterLast("/releases/tag/")
+                ?.substringBefore("?")
+                ?.substringBefore("#")
+                ?.trim()
 
-            if (!location.isNullOrBlank()) {
-                val tag = location.substringAfterLast("/")
-                if (tag.isNotBlank()) {
-                    val supportedAbis = android.os.Build.SUPPORTED_ABIS
-                    val primaryAbi = supportedAbis.firstOrNull() ?: "arm64-v8a"
-                    val apkUrl = "https://github.com/$owner/$repo/releases/download/$tag/app-$primaryAbi-release.apk"
-                    return ReleaseInfo(tag, "New update available ($tag)", apkUrl, null)
-                }
+            if (!tag.isNullOrBlank()) {
+                val primaryAbi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+                val apkUrl = "https://github.com/$owner/$repo/releases/download/$tag/app-$primaryAbi-release.apk"
+                ReleaseInfo(tag, "New update available ($tag)", apkUrl, null)
+            } else {
+                null
             }
-            null
         } catch (e: Exception) {
             Log.e(TAG, "Fallback release check failed", e)
             null
+        } finally {
+            conn?.disconnect()
         }
     }
 
@@ -136,29 +143,26 @@ class GitHubReleaseClient(private val owner: String, private val repo: String) {
 
     fun getAllReleases(): List<ReleaseInfo> {
         val releases = ArrayList<ReleaseInfo>()
+        var connection: HttpURLConnection? = null
         try {
             val apiUrl = "https://api.github.com/repos/$owner/$repo/releases"
-            val url = URL(apiUrl)
-            val connection = url.openConnection() as HttpURLConnection
-            connection.requestMethod = "GET"
-            connection.setRequestProperty("User-Agent", "SpatialFlow-UpdateChecker")
-            connection.connectTimeout = 10000
-            connection.readTimeout = 10000
+            connection = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "SpatialFlow-UpdateChecker")
+                setRequestProperty("Accept", "application/vnd.github+json")
+                connectTimeout = 10000
+                readTimeout = 10000
+            }
 
             val responseCode = connection.responseCode
             if (responseCode == 200) {
-                val reader = BufferedReader(InputStreamReader(connection.inputStream))
-                val response = StringBuilder()
-                var line: String? = null
-                while (reader.readLine().also { line = it } != null) {
-                    response.append(line)
-                }
-                reader.close()
-
-                val jsonArray = JSONArray(response.toString())
+                val responseText = connection.inputStream.bufferedReader().use { it.readText() }
+                val jsonArray = JSONArray(responseText)
                 for (j in 0 until jsonArray.length()) {
                     val json = jsonArray.getJSONObject(j)
-                    val tagName = json.getString("tag_name")
+                    if (json.optBoolean("draft", false)) continue
+                    val tagName = json.optString("tag_name", "")
+                    if (tagName.isBlank()) continue
                     val body = json.optString("body", "")
                     val assets = json.optJSONArray("assets")
 
@@ -169,7 +173,11 @@ class GitHubReleaseClient(private val owner: String, private val repo: String) {
                         val assetNames = mutableMapOf<String, String>()
                         for (i in 0 until assets.length()) {
                             val asset = assets.getJSONObject(i)
-                            assetNames[asset.getString("name")] = asset.getString("browser_download_url")
+                            val name = asset.optString("name", "")
+                            val downloadUrl = asset.optString("browser_download_url", "")
+                            if (name.isNotBlank() && downloadUrl.isNotBlank()) {
+                                assetNames[name] = downloadUrl
+                            }
                         }
 
                         apkUrl = resolveApkUrl(assetNames)
@@ -182,6 +190,8 @@ class GitHubReleaseClient(private val owner: String, private val repo: String) {
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to fetch all releases", e)
+        } finally {
+            connection?.disconnect()
         }
         return releases
     }

@@ -98,15 +98,25 @@ class OboeAudioSink(
     private var lastOutputChannels: IntArray? = null
     private var lastHasLegacyConfig: Boolean = false
 
+    private val oboeLock = Any()
+    private val idleSuspendExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var scratchBytes: ByteArray = ByteArray(0)
+
     private val idleHandler = Handler(Looper.getMainLooper())
     private val suspendRunnable = Runnable {
-        if (!isPlaying && isOboeActive) {
-            Log.i(TAG, "Oboe audio sink idle for 30s while paused: auto-suspending native stream to conserve external DAC power.")
-            NativeOboeEngine.stop()
-            NativeOboeEngine.close()
-            isOboeActive = false
-            isOboeStarted = false
-            UsbDacManager.onOboeStreamInactive()
+        if (!idleSuspendExecutor.isShutdown) {
+            idleSuspendExecutor.execute {
+                synchronized(oboeLock) {
+                    if (!isPlaying && isOboeActive) {
+                        Log.i(TAG, "Oboe audio sink idle for 30s while paused: auto-suspending native stream to conserve external DAC power.")
+                        NativeOboeEngine.stop()
+                        NativeOboeEngine.close()
+                        isOboeActive = false
+                        isOboeStarted = false
+                        UsbDacManager.onOboeStreamInactive()
+                    }
+                }
+            }
         }
     }
 
@@ -178,14 +188,19 @@ class OboeAudioSink(
         }
     }
 
-    private fun handleUnexpectedOboeDisconnectIfNeeded(): Boolean {
-        if (!isOboeActive) return false
-        if (!NativeOboeEngine.streamDisconnected && NativeOboeEngine.isStreamOpen) return false
-        Log.w(TAG, "Native Oboe stream disconnected; cleanly handing back to AudioSink on playback thread.")
-        cancelSuspendTimer()
-        NativeOboeEngine.close()
-        isOboeActive = false
-        isOboeStarted = false
+    private fun handleUnexpectedOboeDisconnectIfNeeded(forceClose: Boolean = false): Boolean {
+        val disconnected = synchronized(oboeLock) {
+            if (!isOboeActive) return false
+            if (!forceClose && !NativeOboeEngine.streamDisconnected && NativeOboeEngine.isStreamOpen) return false
+            Log.w(TAG, "Native Oboe stream disconnected; cleanly handing back to AudioSink on playback thread.")
+            cancelSuspendTimer()
+            NativeOboeEngine.stop()
+            NativeOboeEngine.close()
+            isOboeActive = false
+            isOboeStarted = false
+            true
+        }
+        if (!disconnected) return false
         UsbDacManager.onOboeStreamInactive()
         reconfigureActiveFallbackIfNeeded()
         activeFallback.flush()
@@ -193,6 +208,16 @@ class OboeAudioSink(
             activeFallback.play()
         }
         return true
+    }
+
+    private fun ensureOboeStartedLocked(): Boolean {
+        if (isOboeStarted) return true
+        val ok = NativeOboeEngine.start()
+        if (ok) {
+            isOboeStarted = true
+            return true
+        }
+        return false
     }
 
     private fun scheduleSuspendTimer() {
@@ -226,7 +251,10 @@ class OboeAudioSink(
         if (ctx != null) {
             val isDirectUsb = QualityModeSelector.isUsbExclusiveModeEnabled(ctx)
             val isBitPerfect = QualityModeSelector.isDacBitPerfectEnabled(ctx)
-            if (!isDirectUsb || !isBitPerfect) {
+            val nativeRateEnabled = QualityModeSelector.isNativeSampleRateEnabled(ctx)
+            // Oboe opens bit-exact streams without software resampling; if native rate is disabled,
+            // route through DefaultAudioSink so AudioFlinger handles sample-rate conversion cleanly.
+            if (!isDirectUsb || !isBitPerfect || !nativeRateEnabled) {
                 return false
             }
         }
@@ -238,10 +266,7 @@ class OboeAudioSink(
             return false
         }
         val dacDevice = UsbDacManager.activeDacDevice ?: return false
-        val ctx = UsbDacManager.appContext
-        val nativeRateEnabled = ctx == null || QualityModeSelector.isNativeSampleRateEnabled(ctx)
-
-        val requestedRate = if (nativeRateEnabled && inputFormat.sampleRate > 0) inputFormat.sampleRate else 48000
+        val requestedRate = if (inputFormat.sampleRate > 0) inputFormat.sampleRate else 48000
         val channels = if (inputFormat.channelCount > 0) inputFormat.channelCount else 2
         val bitDepth = when (inputFormat.pcmEncoding) {
             C.ENCODING_PCM_24BIT -> 24
@@ -393,9 +418,7 @@ class OboeAudioSink(
         }
 
         if (shouldUseOboeEngine() && MimeTypes.AUDIO_RAW == inputFormat.sampleMimeType) {
-            val ctx = UsbDacManager.appContext
-            val nativeRateEnabled = ctx == null || QualityModeSelector.isNativeSampleRateEnabled(ctx)
-            val sampleRate = if (nativeRateEnabled && inputFormat.sampleRate > 0) inputFormat.sampleRate else 48000
+            val sampleRate = if (inputFormat.sampleRate > 0) inputFormat.sampleRate else 48000
             val channels = if (inputFormat.channelCount > 0) inputFormat.channelCount else 2
             val bitDepth = when (inputFormat.pcmEncoding) {
                 C.ENCODING_PCM_24BIT -> 24
@@ -404,20 +427,34 @@ class OboeAudioSink(
                 else -> 16
             }
 
-            if (isOboeActive && (currentSampleRate != sampleRate || currentBitDepth != bitDepth || currentChannels != channels)) {
-                Log.d(TAG, "Format changed ($currentSampleRate Hz -> $sampleRate Hz), closing existing Oboe stream for lazy re-open on buffer arrival")
-                NativeOboeEngine.stop()
-                NativeOboeEngine.close()
-                isOboeActive = false
-                isOboeStarted = false
+            val closedStale = synchronized(oboeLock) {
+                if (isOboeActive && (currentSampleRate != sampleRate || currentBitDepth != bitDepth || currentChannels != channels)) {
+                    Log.d(TAG, "Format changed ($currentSampleRate Hz -> $sampleRate Hz), closing existing Oboe stream for lazy re-open on buffer arrival")
+                    NativeOboeEngine.stop()
+                    NativeOboeEngine.close()
+                    isOboeActive = false
+                    isOboeStarted = false
+                    true
+                } else {
+                    false
+                }
+            }
+            if (closedStale) {
                 UsbDacManager.onOboeStreamInactive()
             }
         } else {
-            if (isOboeActive) {
-                NativeOboeEngine.stop()
-                NativeOboeEngine.close()
-                isOboeActive = false
-                isOboeStarted = false
+            val closedInactive = synchronized(oboeLock) {
+                if (isOboeActive) {
+                    NativeOboeEngine.stop()
+                    NativeOboeEngine.close()
+                    isOboeActive = false
+                    isOboeStarted = false
+                    true
+                } else {
+                    false
+                }
+            }
+            if (closedInactive) {
                 UsbDacManager.onOboeStreamInactive()
             }
         }
@@ -430,12 +467,22 @@ class OboeAudioSink(
         val expectsOboeRaw = shouldUseOboeEngine() &&
             (lastFormat == null || MimeTypes.AUDIO_RAW == lastFormat!!.sampleMimeType) &&
             !oboeAttemptedForCurrentFormat
-        if (isOboeActive && NativeOboeEngine.isStreamOpen && !NativeOboeEngine.streamDisconnected) {
-            if (!NativeOboeEngine.hasDrained() && !isOboeStarted) {
-                NativeOboeEngine.start()
-                isOboeStarted = true
+        val startFailed = synchronized(oboeLock) {
+            if (isOboeActive && NativeOboeEngine.isStreamOpen && !NativeOboeEngine.streamDisconnected) {
+                if (!NativeOboeEngine.hasDrained() && !isOboeStarted) {
+                    !ensureOboeStartedLocked()
+                } else {
+                    false
+                }
+            } else {
+                false
             }
-        } else if (!expectsOboeRaw) {
+        }
+        if (startFailed) {
+            handleUnexpectedOboeDisconnectIfNeeded(forceClose = true)
+            return
+        }
+        if (!isOboeActive && !expectsOboeRaw) {
             reconfigureActiveFallbackIfNeeded()
             activeFallback.play()
         }
@@ -456,16 +503,23 @@ class OboeAudioSink(
         handleUnexpectedOboeDisconnectIfNeeded()
 
         // Mid-stream seamless transition without unprompted auto-play or buffer flush
-        if (isOboeActive && !useOboe) {
-            Log.i(TAG, "Seamless routing transition: Bit-Perfect/Direct USB disabled -> switching to fallback AudioSink")
-            NativeOboeEngine.stop()
-            NativeOboeEngine.close()
-            isOboeActive = false
-            isOboeStarted = false
-            preFillBytesWritten = 0
-            isFirstBufferAfterFlush = true
-            startMediaTimeUs = C.TIME_UNSET
-            startFramePosition = 0L
+        val closedForFallback = synchronized(oboeLock) {
+            if (isOboeActive && !useOboe) {
+                Log.i(TAG, "Seamless routing transition: Bit-Perfect/Direct USB disabled -> switching to fallback AudioSink")
+                NativeOboeEngine.stop()
+                NativeOboeEngine.close()
+                isOboeActive = false
+                isOboeStarted = false
+                preFillBytesWritten = 0
+                isFirstBufferAfterFlush = true
+                startMediaTimeUs = C.TIME_UNSET
+                startFramePosition = 0L
+                true
+            } else {
+                false
+            }
+        }
+        if (closedForFallback) {
             UsbDacManager.onOboeStreamInactive()
             activeFallback.pause()
             activeFallback.flush()
@@ -483,7 +537,9 @@ class OboeAudioSink(
                 activeFallback.pause()
                 activeFallback.flush()
                 activeFallback.reset()
-                val opened = openOboeStream(lastFormat!!)
+                val opened = synchronized(oboeLock) {
+                    openOboeStream(lastFormat!!)
+                }
                 if (!opened && isPlaying) {
                     activeFallback = selectFallbackSink()
                     runCatching { configureFromSavedState(activeFallback) }
@@ -491,62 +547,80 @@ class OboeAudioSink(
             }
         }
 
-        if (isOboeActive && NativeOboeEngine.isStreamOpen && !NativeOboeEngine.streamDisconnected) {
-            val remaining = buffer.remaining()
-            if (remaining == 0) return true
+        var oboeStartFailed = false
+        val oboeWriteResult: Int = synchronized(oboeLock) {
+            if (isOboeActive && NativeOboeEngine.isStreamOpen && !NativeOboeEngine.streamDisconnected) {
+                val remaining = buffer.remaining()
+                if (remaining == 0) {
+                    1
+                } else {
+                    if (isFirstBufferAfterFlush) {
+                        startMediaTimeUs = presentationTimeUs
+                        startFramePosition = NativeOboeEngine.totalFramesRendered
+                        isFirstBufferAfterFlush = false
+                        Log.d(TAG, "Syncing media presentation timebase: startMediaTimeUs=$startMediaTimeUs, startFramePosition=$startFramePosition")
+                    }
 
-            if (isFirstBufferAfterFlush) {
-                startMediaTimeUs = presentationTimeUs
-                startFramePosition = NativeOboeEngine.totalFramesRendered
-                isFirstBufferAfterFlush = false
-                Log.d(TAG, "Syncing media presentation timebase: startMediaTimeUs=$startMediaTimeUs, startFramePosition=$startFramePosition")
-            }
+                    val written = if (buffer.isDirect) {
+                        // Zero-copy direct memory write into native lock-free ring buffer
+                        NativeOboeEngine.writeDirectBuffer(buffer, buffer.position(), remaining)
+                    } else {
+                        // Array-backed buffer fallback reusing pre-allocated scratch array
+                        if (scratchBytes.size < remaining) {
+                            scratchBytes = ByteArray(remaining)
+                        }
+                        val pos = buffer.position()
+                        buffer.get(scratchBytes, 0, remaining)
+                        buffer.position(pos)
+                        NativeOboeEngine.writeByteArray(scratchBytes, 0, remaining)
+                    }
 
-            val written = if (buffer.isDirect) {
-                // Zero-copy direct memory write into native lock-free ring buffer
-                NativeOboeEngine.writeDirectBuffer(buffer, buffer.position(), remaining)
-            } else {
-                // Array-backed buffer fallback
-                val bytes = ByteArray(remaining)
-                val pos = buffer.position()
-                buffer.get(bytes)
-                buffer.position(pos)
-                NativeOboeEngine.writeByteArray(bytes, 0, remaining)
-            }
-
-            val nowNs = System.nanoTime()
-            if (written > 0) {
-                buffer.position(buffer.position() + written)
-                lastRingWriteProgressNs = nowNs
-                if (!isOboeStarted) {
-                    preFillBytesWritten += written
-                }
-            }
-
-            // Pre-fill ring buffer (~40ms) before starting native callback thread to avoid initial underrun distortion
-            if (isPlaying && !isOboeStarted && (preFillBytesWritten >= preFillThresholdBytes || written == 0)) {
-                NativeOboeEngine.start()
-                isOboeStarted = true
-                lastRingWriteProgressNs = nowNs
-            }
-
-            // A short write means the ring is full — signal Media3
-            // to hold the remaining buffer and retry, rather than dropping it.
-            // Only log if zero progress persists for >= 1s while actively playing.
-            if (written < remaining) {
-                if (written == 0 && isPlaying) {
-                    if (lastRingWriteProgressNs == 0L) {
+                    val nowNs = System.nanoTime()
+                    if (written > 0) {
+                        buffer.position(buffer.position() + written)
                         lastRingWriteProgressNs = nowNs
-                    } else if (nowNs - lastRingWriteProgressNs >= BACKPRESSURE_STALL_WARN_NS &&
-                        nowNs - lastBackpressureLogNs >= BACKPRESSURE_LOG_THROTTLE_NS
-                    ) {
-                        lastBackpressureLogNs = nowNs
-                        Log.w(TAG, "Ring buffer stalled with zero write progress for >=1s ($remaining bytes pending)")
+                        if (!isOboeStarted) {
+                            preFillBytesWritten += written
+                        }
+                    }
+
+                    // Pre-fill ring buffer (~40ms) before starting native callback thread to avoid initial underrun distortion
+                    if (isPlaying && !isOboeStarted && (preFillBytesWritten >= preFillThresholdBytes || written == 0)) {
+                        if (ensureOboeStartedLocked()) {
+                            lastRingWriteProgressNs = nowNs
+                        } else {
+                            oboeStartFailed = true
+                        }
+                    }
+
+                    // A short write means the ring is full — signal Media3
+                    // to hold the remaining buffer and retry, rather than dropping it.
+                    if (written < remaining) {
+                        if (written == 0 && isPlaying) {
+                            if (lastRingWriteProgressNs == 0L) {
+                                lastRingWriteProgressNs = nowNs
+                            } else if (nowNs - lastRingWriteProgressNs >= BACKPRESSURE_STALL_WARN_NS &&
+                                nowNs - lastBackpressureLogNs >= BACKPRESSURE_LOG_THROTTLE_NS
+                            ) {
+                                lastBackpressureLogNs = nowNs
+                                Log.w(TAG, "Ring buffer stalled with zero write progress for >=1s ($remaining bytes pending)")
+                            }
+                        }
+                        0
+                    } else {
+                        1
                     }
                 }
-                return false
+            } else {
+                -1
             }
-            return true
+        }
+        if (oboeStartFailed) {
+            handleUnexpectedOboeDisconnectIfNeeded(forceClose = true)
+            return false
+        }
+        if (oboeWriteResult >= 0) {
+            return oboeWriteResult == 1
         }
 
         reconfigureActiveFallbackIfNeeded()
@@ -568,13 +642,24 @@ class OboeAudioSink(
     }
 
     override fun playToEndOfStream() {
-        if (isOboeActive && !NativeOboeEngine.streamDisconnected && NativeOboeEngine.isStreamOpen) {
-            if (isPlaying && !isOboeStarted && preFillBytesWritten > 0) {
-                NativeOboeEngine.start()
-                isOboeStarted = true
+        var eosStartFailed = false
+        val handledByOboe = synchronized(oboeLock) {
+            if (isOboeActive && !NativeOboeEngine.streamDisconnected && NativeOboeEngine.isStreamOpen) {
+                if (isPlaying && !isOboeStarted && preFillBytesWritten > 0) {
+                    if (!ensureOboeStartedLocked()) {
+                        eosStartFailed = true
+                    }
+                }
+                handledEndOfStream = true
+                true
+            } else {
+                false
             }
-            handledEndOfStream = true
-        } else {
+        }
+        if (eosStartFailed) {
+            handleUnexpectedOboeDisconnectIfNeeded(forceClose = true)
+            activeFallback.playToEndOfStream()
+        } else if (!handledByOboe) {
             activeFallback.playToEndOfStream()
         }
     }
@@ -693,9 +778,16 @@ class OboeAudioSink(
     override fun pause() {
         isPlaying = false
         lastRingWriteProgressNs = 0L
-        if (isOboeActive) {
-            NativeOboeEngine.pause()
-            isOboeStarted = false
+        val pausedOboe = synchronized(oboeLock) {
+            if (isOboeActive) {
+                NativeOboeEngine.pause()
+                isOboeStarted = false
+                true
+            } else {
+                false
+            }
+        }
+        if (pausedOboe) {
             scheduleSuspendTimer()
         } else {
             activeFallback.pause()
@@ -706,9 +798,11 @@ class OboeAudioSink(
         cancelSuspendTimer()
         lastRingWriteProgressNs = 0L
         preFillBytesWritten = 0
-        if (isOboeActive) {
-            NativeOboeEngine.flush()
-            isOboeStarted = false
+        synchronized(oboeLock) {
+            if (isOboeActive) {
+                NativeOboeEngine.flush()
+                isOboeStarted = false
+            }
         }
         isFirstBufferAfterFlush = true
         startMediaTimeUs = C.TIME_UNSET
@@ -726,11 +820,18 @@ class OboeAudioSink(
         preFillBytesWritten = 0
         oboeAttemptedForCurrentFormat = false
         attemptedDacDeviceId = -1
-        if (isOboeActive) {
-            NativeOboeEngine.stop()
-            NativeOboeEngine.close()
-            isOboeActive = false
-            isOboeStarted = false
+        val closedOboe = synchronized(oboeLock) {
+            if (isOboeActive) {
+                NativeOboeEngine.stop()
+                NativeOboeEngine.close()
+                isOboeActive = false
+                isOboeStarted = false
+                true
+            } else {
+                false
+            }
+        }
+        if (closedOboe) {
             UsbDacManager.onOboeStreamInactive()
         }
         isFirstBufferAfterFlush = true
@@ -742,16 +843,24 @@ class OboeAudioSink(
 
     override fun release() {
         cancelSuspendTimer()
+        idleSuspendExecutor.shutdown()
         isPlaying = false
         lastRingWriteProgressNs = 0L
         lastBackpressureLogNs = 0L
         oboeAttemptedForCurrentFormat = false
         attemptedDacDeviceId = -1
-        if (isOboeActive) {
-            NativeOboeEngine.stop()
-            NativeOboeEngine.close()
-            isOboeActive = false
-            isOboeStarted = false
+        val closedOboe = synchronized(oboeLock) {
+            if (isOboeActive) {
+                NativeOboeEngine.stop()
+                NativeOboeEngine.close()
+                isOboeActive = false
+                isOboeStarted = false
+                true
+            } else {
+                false
+            }
+        }
+        if (closedOboe) {
             UsbDacManager.onOboeStreamInactive()
         }
         isFirstBufferAfterFlush = true

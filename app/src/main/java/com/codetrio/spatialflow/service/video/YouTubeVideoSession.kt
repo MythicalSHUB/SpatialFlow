@@ -280,7 +280,11 @@ class YouTubeVideoSession internal constructor(context: Context, val videoId: St
     }
 
     private fun mediaSourceFor(s: VideoStreams): MediaSource {
-        val dataSource = OkHttpDataSource.Factory(YouTubeVideoHttp.client).setDefaultRequestProperties(s.headers)
+        val rawHttp = OkHttpDataSource.Factory(YouTubeVideoHttp.client).setDefaultRequestProperties(s.headers)
+        val dataSource = com.codetrio.spatialflow.data.innertube.ChunkedRangeDataSource.Factory(
+            upstreamFactory = rawHttp,
+            chunkBytes = 256 * 1024L
+        )
         val family = s.tracksFor(capShortSide())
         loadedFamily = family
         val manifest = VideoDash.manifest(family, s.durationMs)?.let { xml ->

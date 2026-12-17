@@ -197,28 +197,80 @@ object InnerTubeBase {
         warm(WARM_DELAY_MS)
     }
 
+    @Volatile
+    private var authFallbackBlockedCookie: String? = null
+
     fun syncSession(
         cookie: String?,
         pageId: String?,
         visitorData: String? = innerTube.visitorData,
         useLoginForBrowse: Boolean = !cookie.isNullOrBlank(),
+        force: Boolean = false,
     ) {
-        val cleanCookie = cookie?.takeIf { it.isNotBlank() }
-        val cleanPageId = pageId?.takeIf { it.isNotBlank() }
+        val rawCookie = cookie?.takeIf { it.isNotBlank() }
+        val cleanCookie = if (!force && rawCookie != null && rawCookie == authFallbackBlockedCookie) null else rawCookie
+        val cleanPageId = if (cleanCookie != null) pageId?.takeIf { it.isNotBlank() } else null
+        val effectiveUseLogin = useLoginForBrowse && cleanCookie != null
+        val snap = innerTube.sessionSnapshot()
+        if (!force &&
+            snap.cookie == cleanCookie &&
+            snap.delegatedSessionId == cleanPageId &&
+            snap.visitorData == visitorData &&
+            snap.useLoginForBrowse == effectiveUseLogin
+        ) {
+            return
+        }
+        if (force || rawCookie != authFallbackBlockedCookie) {
+            authFallbackBlockedCookie = null
+        }
         innerTube.replaceSession(
             cookie = cleanCookie,
             visitorData = visitorData,
             dataSyncId = innerTube.dataSyncId,
             authUser = innerTube.authUser,
-            useLoginForBrowse = useLoginForBrowse && cleanCookie != null,
+            useLoginForBrowse = effectiveUseLogin,
             delegatedSessionId = cleanPageId,
         )
         _sessionGeneration.update { it + 1 }
     }
 
+    suspend fun <T> withAnonymousFallbackOnAuthError(block: suspend () -> T): T {
+        return try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            val activeCookie = innerTube.cookie
+            if (activeCookie.isNullOrBlank() || !isLikelyAuthFailure(e)) throw e
+            AppTrackLog.w(TAG, "InnerTube auth error with active cookie (${e.message}); falling back to anonymous browse")
+            authFallbackBlockedCookie = activeCookie
+            innerTube.replaceSession(
+                cookie = null,
+                visitorData = innerTube.visitorData,
+                dataSyncId = null,
+                authUser = innerTube.authUser,
+                useLoginForBrowse = false,
+                delegatedSessionId = null,
+            )
+            _sessionGeneration.update { it + 1 }
+            block()
+        }
+    }
+
+    private fun isLikelyAuthFailure(error: Throwable): Boolean {
+        val msg = generateSequence(error) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" | ")
+        return msg.contains("401") ||
+            msg.contains("403") ||
+            msg.contains("UNAUTHENTICATED", ignoreCase = true) ||
+            msg.contains("LOGIN_REQUIRED", ignoreCase = true) ||
+            msg.contains("Sign in", ignoreCase = true)
+    }
+
     fun syncRegion(regionCode: String, isOverride: Boolean = isRegionOverrideActive(appContext)) {
         val gl = regionCode.trim().uppercase(Locale.ROOT).ifBlank { "US" }
-        val hl = Locale.getDefault().toLanguageTag().ifBlank { "en" }
+        val hl = Locale.getDefault().toLanguageTag().substringBefore('-').ifBlank { "en" }
         innerTube.locale = YouTubeLocale(gl = gl, hl = hl)
         innerTube.regionOverrideActive = isOverride
     }

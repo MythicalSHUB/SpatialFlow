@@ -22,34 +22,41 @@ class UpdateReceiver : BroadcastReceiver() {
         }
 
         val downloadId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1)
-        val prefs = context.getSharedPreferences("update_prefs", Context.MODE_PRIVATE)
-        val savedDownloadId = prefs.getLong("download_id", -1)
+        val prefs = context.getSharedPreferences(UpdateManager.PREFS_NAME, Context.MODE_PRIVATE)
+        val savedDownloadId = prefs.getLong(UpdateManager.KEY_DOWNLOAD_ID, -1)
+        val handledDownloadId = prefs.getLong(UpdateManager.KEY_HANDLED_DOWNLOAD_ID, -1)
 
-        if (downloadId != savedDownloadId) {
-            return // Not our download
+        if (downloadId <= 0L || downloadId != savedDownloadId || downloadId == handledDownloadId) {
+            return // Not our download or already handled by the in-app sheet
         }
 
-        val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return
         val query = DownloadManager.Query().setFilterById(downloadId)
-        val cursor = downloadManager.query(query)
-        if (cursor.moveToFirst()) {
-            val statusIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
-            val status = cursor.getInt(statusIndex)
+        val cursor = downloadManager.query(query) ?: return
+        try {
+            if (cursor.moveToFirst()) {
+                val statusIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                val status = if (statusIndex >= 0) cursor.getInt(statusIndex) else -1
 
-            if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                val uriIndex = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
-                val uriString = cursor.getString(uriIndex)
+                if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                    val uriIndex = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+                    val uriString = if (uriIndex >= 0) cursor.getString(uriIndex) else null
 
-                if (uriString != null) {
-                    val path = Uri.parse(uriString).path
-                    if (path != null) {
-                        val apkFile = File(path)
-                        installApk(context, apkFile)
+                    if (uriString != null) {
+                        val path = Uri.parse(uriString).path
+                        if (path != null) {
+                            val apkFile = File(path)
+                            if (apkFile.exists() && apkFile.length() > 0L) {
+                                UpdateManager.markDownloadHandled(context, downloadId)
+                                installApk(context, apkFile)
+                            }
+                        }
                     }
                 }
             }
+        } finally {
+            cursor.close()
         }
-        cursor.close()
     }
 
     private fun installApk(context: Context, apkFile: File) {

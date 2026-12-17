@@ -367,55 +367,41 @@ private fun DownloadsScreenImpl(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // M3 Expressive Connected ButtonGroup tab switcher
-            ButtonGroup(
+            // Crash-safe connected Row tab switcher
+            androidx.compose.foundation.layout.Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                overflowIndicator = {}
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                customItem(
-                    buttonGroupContent = {
-                        val interaction = remember { MutableInteractionSource() }
-                        ToggleButton(
-                            checked = selectedTab == 0,
-                            onCheckedChange = {
-                                selectedTab = 0
-                                refreshData()
-                            },
-                            interactionSource = interaction,
-                            shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                            modifier = Modifier
-                                .animateWidth(interaction)
-                                .weight(1f)
-                        ) {
-                            Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Tracks (${downloadedSongs.size})", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                val tracksInteraction = remember { MutableInteractionSource() }
+                ToggleButton(
+                    checked = selectedTab == 0,
+                    onCheckedChange = {
+                        selectedTab = 0
+                        refreshData()
                     },
-                    menuContent = {}
-                )
-                customItem(
-                    buttonGroupContent = {
-                        val interaction = remember { MutableInteractionSource() }
-                        ToggleButton(
-                            checked = selectedTab == 1,
-                            onCheckedChange = { selectedTab = 1 },
-                            interactionSource = interaction,
-                            shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                            modifier = Modifier
-                                .animateWidth(interaction)
-                                .weight(1f)
-                        ) {
-                            Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Preferences", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    },
-                    menuContent = {}
-                )
+                    interactionSource = tracksInteraction,
+                    shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Tracks (${downloadedSongs.size})", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                val prefsInteraction = remember { MutableInteractionSource() }
+                ToggleButton(
+                    checked = selectedTab == 1,
+                    onCheckedChange = { selectedTab = 1 },
+                    interactionSource = prefsInteraction,
+                    shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Preferences", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
 
             if (selectedTab == 0) {
@@ -958,36 +944,29 @@ internal fun <T> ConnectedToggleRow(
     labelFor: (T) -> String,
     onSelect: (Int) -> Unit
 ) {
-    ButtonGroup(
+    androidx.compose.foundation.layout.Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-        overflowIndicator = {}
+        verticalAlignment = Alignment.CenterVertically
     ) {
         items.forEachIndexed { index, item ->
-            customItem(
-                buttonGroupContent = {
-                    val interaction = remember { MutableInteractionSource() }
-                    val shapes = when {
-                        items.size == 1 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                        index == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                        index == items.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                    }
-                    ToggleButton(
-                        checked = selectedIndex == index,
-                        onCheckedChange = { if (selectedIndex != index) onSelect(index) },
-                        interactionSource = interaction,
-                        shapes = shapes,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .animateWidth(interaction)
-                            .weight(1f)
-                    ) {
-                        Text(labelFor(item), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                },
-                menuContent = {}
-            )
+            val interaction = remember { MutableInteractionSource() }
+            val shapes = when {
+                items.size == 1 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                index == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                index == items.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+            }
+            ToggleButton(
+                checked = selectedIndex == index,
+                onCheckedChange = { if (selectedIndex != index) onSelect(index) },
+                interactionSource = interaction,
+                shapes = shapes,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(labelFor(item), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }

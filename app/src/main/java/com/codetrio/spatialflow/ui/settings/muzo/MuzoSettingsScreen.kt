@@ -163,7 +163,7 @@ private val MUZO_ENDPOINTS = listOf(
     ),
     MuzoEndpointSpec(
         path = "/api/v1/stream/add",
-        method = "GET",
+        method = "POST",
         title = "Catalog Ingest",
         quotaBadge = "Free • Open",
         isUnmetered = true
@@ -320,7 +320,8 @@ fun MuzoSettingsScreen(
                 item(key = "connect_hero", contentType = "connect_hero") {
                     MuzoConnectHeroSection(
                         viewModel = viewModel,
-                        onConnectKey = onConnectKey
+                        onConnectKey = onConnectKey,
+                        onOpenConsole = onOpenConsole
                     )
                 }
             } else {
@@ -358,6 +359,8 @@ fun MuzoSettingsScreen(
 
                 // 2. Cloudflare Edge CDN Nodes (Segmented Connected List with Unsqueezed Pill)
                 item(key = "edge_nodes_header", contentType = "section_header") {
+                    val edgeNodesList by viewModel.edgeNodes.collectAsStateWithLifecycle()
+                    val onlineCount = edgeNodesList.count { it.isOnline }
                     MuzoSectionHeader(
                         title = "Cloudflare Edge CDNs",
                         modifier = Modifier.padding(top = 16.dp),
@@ -367,7 +370,7 @@ fun MuzoSettingsScreen(
                                 color = MaterialTheme.colorScheme.primaryContainer
                             ) {
                                 Text(
-                                    text = "3 Online",
+                                    text = "$onlineCount Online",
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = GoogleSansFlexLabel),
                                     fontWeight = FontWeight.Bold,
@@ -516,7 +519,14 @@ fun MuzoSettingsScreen(
         MuzoVoucherDialog(
             onDismiss = { showVoucherDialog = false },
             onCheck = { code, cb -> viewModel.checkPromoCode(code, cb) },
-            onRedeem = { code, cb -> viewModel.redeemPromoCode(code, cb) }
+            onRedeem = { code, cb ->
+                viewModel.redeemPromoCode(code) { success, msg ->
+                    if (success) {
+                        SnackbarController.showMessage(msg)
+                    }
+                    cb(success, msg)
+                }
+            }
         )
     }
 
@@ -596,12 +606,14 @@ fun MuzoSettingsScreen(
 @Composable
 private fun MuzoConnectHeroSection(
     viewModel: MuzoViewModel,
-    onConnectKey: (String) -> Unit
+    onConnectKey: (String) -> Unit,
+    onOpenConsole: () -> Unit
 ) {
     val isActionLoading by viewModel.isActionLoading.collectAsStateWithLifecycle()
     MuzoConnectHeroCard(
         isConnecting = isActionLoading,
-        onConnectKey = onConnectKey
+        onConnectKey = onConnectKey,
+        onOpenConsole = onOpenConsole
     )
 }
 
@@ -703,7 +715,8 @@ private fun MuzoSectionHeader(
 @Composable
 private fun MuzoConnectHeroCard(
     isConnecting: Boolean,
-    onConnectKey: (String) -> Unit
+    onConnectKey: (String) -> Unit,
+    onOpenConsole: () -> Unit
 ) {
     val context = LocalContext.current
     var keyInput by remember { mutableStateOf("") }
@@ -744,13 +757,53 @@ private fun MuzoConnectHeroCard(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = "Studio 24-bit FLAC audio & syllable synced lyrics.",
+                text = "True lossless FLAC audio & syllable synced lyrics.",
                 style = MaterialTheme.typography.bodyMedium.copy(fontFamily = GoogleSansFlexBody),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
+
+            Button(
+                onClick = {
+                    com.codetrio.spatialflow.data.muzo.MuzoAccountManager.launchConnectFlow(context)
+                },
+                enabled = !isConnecting,
+                shapes = ExpressiveButtonTokens.shapes(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Get & Connect Key Automatically",
+                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = GoogleSansFlexLabel),
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedButton(
+                onClick = onOpenConsole,
+                enabled = !isConnecting,
+                shapes = ExpressiveButtonTokens.shapes(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Icon(Icons.Rounded.VpnKey, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Open data.kouzu.in/console",
+                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = GoogleSansFlexLabel),
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
 
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -760,7 +813,7 @@ private fun MuzoConnectHeroCard(
                 Row(
                     modifier = Modifier.padding(14.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.Top
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Info,
@@ -769,19 +822,21 @@ private fun MuzoConnectHeroCard(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "100 free data requests daily. Audio & video streaming bytes are unlimited.",
+                        text = "How to get a free key (100 req/day, unlimited audio bytes):\n" +
+                            "1. Tap \"Get & Connect Key Automatically\" to sign in at data.kouzu.in — your key links back automatically.\n" +
+                            "2. Or open data.kouzu.in/console, copy your muzo_live_... key, and paste it below.",
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = GoogleSansFlexBody),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             OutlinedTextField(
                 value = keyInput,
                 onValueChange = { keyInput = it },
-                label = { Text("Muzo API Key", fontFamily = GoogleSansFlexLabel) },
+                label = { Text("Or paste Muzo API Key manually", fontFamily = GoogleSansFlexLabel) },
                 placeholder = { Text("muzo_live_...") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
@@ -800,9 +855,9 @@ private fun MuzoConnectHeroCard(
                 }
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            Button(
+            FilledTonalButton(
                 onClick = {
                     if (keyInput.isNotBlank()) {
                         onConnectKey(keyInput.trim())
@@ -816,7 +871,7 @@ private fun MuzoConnectHeroCard(
             ) {
                 if (isConnecting) {
                     LoadingIndicator(
-                        color = MaterialTheme.colorScheme.onPrimary,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.size(20.dp)
                     )
                 } else {
@@ -825,7 +880,7 @@ private fun MuzoConnectHeroCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text("Verify & Connect Key", style = MaterialTheme.typography.labelLarge.copy(fontFamily = GoogleSansFlexLabel), fontWeight = FontWeight.Bold)
+                        Text("Verify & Connect Pasted Key", style = MaterialTheme.typography.labelLarge.copy(fontFamily = GoogleSansFlexLabel), fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1129,7 +1184,7 @@ private fun MuzoStreamingQuotaConnectedList(
                     modifier = Modifier.fillMaxWidth()
                 ) { item, _ ->
                     val title = when (item) {
-                        MuzoStreamPref.LOSSLESS_FLAC -> "24-bit FLAC"
+                        MuzoStreamPref.LOSSLESS_FLAC -> "Lossless FLAC"
                         MuzoStreamPref.M4A_320K -> "320k M4A"
                         MuzoStreamPref.AUTO -> "Auto Fallback"
                     }
@@ -1728,6 +1783,7 @@ private fun MuzoVoucherDialog(
 ) {
     var promoCode by remember { mutableStateOf("") }
     var checkResult by remember { mutableStateOf<MuzoPromoCheckResult?>(null) }
+    var redeemError by remember { mutableStateOf<String?>(null) }
     var isChecking by remember { mutableStateOf(false) }
     var isRedeeming by remember { mutableStateOf(false) }
 
@@ -1750,6 +1806,7 @@ private fun MuzoVoucherDialog(
                     onValueChange = {
                         promoCode = it.uppercase()
                         checkResult = null
+                        redeemError = null
                     },
                     label = { Text("Voucher / Promo Code", fontFamily = GoogleSansFlexLabel) },
                     placeholder = { Text("e.g. PRO1MONTH") },
@@ -1758,19 +1815,23 @@ private fun MuzoVoucherDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                checkResult?.let { res ->
+                val statusText = redeemError ?: checkResult?.let { res ->
+                    when {
+                        res.alreadyRedeemed -> "Already redeemed on this account"
+                        res.valid -> "Valid! Limit: ${res.dailyLimit} req/day (${res.remainingUses} left)"
+                        else -> res.message ?: "Invalid or expired promo code"
+                    }
+                }
+                val isPositiveStatus = redeemError == null && checkResult?.let { it.valid && !it.alreadyRedeemed } == true
+                statusText?.let { text ->
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = if (res.valid) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer
+                        color = if (isPositiveStatus) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer
                     ) {
                         Text(
-                            text = if (res.valid) {
-                                "Valid! Limit: ${res.dailyLimit} req/day (${res.remainingUses} left)"
-                            } else {
-                                res.message ?: "Invalid or expired promo code"
-                            },
+                            text = text,
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = GoogleSansFlexBody),
-                            color = if (res.valid) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
+                            color = if (isPositiveStatus) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.padding(8.dp)
                         )
                     }
@@ -1781,28 +1842,34 @@ private fun MuzoVoucherDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(
                     onClick = {
+                        redeemError = null
                         isChecking = true
-                        onCheck(promoCode) { res ->
+                        onCheck(promoCode.trim()) { res ->
                             isChecking = false
                             checkResult = res
                         }
                     },
-                    enabled = promoCode.isNotBlank() && !isChecking,
+                    enabled = promoCode.isNotBlank() && !isChecking && !isRedeeming,
                     shapes = ExpressiveButtonTokens.shapes()
                 ) {
-                    Text("Check", style = MaterialTheme.typography.labelMedium.copy(fontFamily = GoogleSansFlexLabel))
+                    Text(if (isChecking) "Checking..." else "Check", style = MaterialTheme.typography.labelMedium.copy(fontFamily = GoogleSansFlexLabel))
                 }
                 Button(
                     onClick = {
+                        redeemError = null
                         isRedeeming = true
-                        onRedeem(promoCode) { success, _ ->
+                        onRedeem(promoCode.trim()) { success, msg ->
                             isRedeeming = false
-                            if (success) onDismiss()
+                            if (success) {
+                                onDismiss()
+                            } else {
+                                redeemError = msg.ifBlank { "Voucher redemption failed" }
+                            }
                         }
                     },
-                    enabled = promoCode.isNotBlank() && !isRedeeming,
+                    enabled = promoCode.isNotBlank() && !isChecking && !isRedeeming,
                     shapes = ExpressiveButtonTokens.shapes()) {
-                    Text("Redeem", style = MaterialTheme.typography.labelMedium.copy(fontFamily = GoogleSansFlexLabel))
+                    Text(if (isRedeeming) "Redeeming..." else "Redeem", style = MaterialTheme.typography.labelMedium.copy(fontFamily = GoogleSansFlexLabel))
                 }
             }
         },

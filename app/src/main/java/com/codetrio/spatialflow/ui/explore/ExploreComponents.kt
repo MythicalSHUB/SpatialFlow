@@ -3,6 +3,7 @@
 package com.codetrio.spatialflow.ui.explore
  
 import androidx.compose.animation.animateContentSize
+import com.codetrio.spatialflow.data.innertube.toSongItem
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -17,6 +18,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -97,6 +99,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -114,6 +117,7 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -311,17 +315,69 @@ val ExpressiveMaterialShapes = listOf(
     MaterialShapes.VerySunny
 )
 /**
- * Composition-local shimmer offset that drives a single unified sweep across
- * every skeleton element in the subtree. Parent skeleton containers provide
- * this value via [UnifiedShimmerProvider].
+ * Composition-local shimmer offset (legacy compatibility) and state-backed shimmer progress
+ * driving a single unified sweep across skeleton elements in the subtree.
  */
 val LocalShimmerOffset = androidx.compose.runtime.compositionLocalOf { 0f }
+internal val LocalShimmerProgressState = androidx.compose.runtime.compositionLocalOf<State<Float>?> { null }
 
-/**
- * Wraps skeleton content and provides a single InfiniteTransition-driven
- * shimmer offset that all child [ShimmerModifier] elements read, producing
- * one cohesive diagonal sweep across the entire skeleton layout.
- */
+@Composable
+internal fun rememberUnifiedShimmerProgress(durationMillis: Int = 1100): State<Float> {
+    val transition = rememberInfiniteTransition(label = "unified_shimmer")
+    return transition.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = durationMillis, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "unified_shimmer_progress"
+    )
+}
+
+internal fun Modifier.drawSharedShimmer(
+    progressState: State<Float>,
+    baseColor: Color,
+    highlightColor: Color,
+    isActive: () -> Boolean = { true }
+): Modifier = drawWithCache {
+    val bandWidth = (size.width * 0.65f).coerceAtLeast(160f)
+    val bandColors = listOf(Color.Transparent, highlightColor, Color.Transparent)
+    val bandBrush = Brush.linearGradient(
+        colors = bandColors,
+        start = Offset.Zero,
+        end = Offset(bandWidth, size.height.coerceAtLeast(bandWidth * 0.35f))
+    )
+    onDrawBehind {
+        drawRect(color = baseColor)
+        if (!isActive()) return@onDrawBehind
+        val progress = progressState.value
+        val currentX = progress * (size.width + bandWidth * 2f) - bandWidth
+        translate(left = currentX, top = 0f) {
+            drawRect(
+                brush = bandBrush,
+                topLeft = Offset(-currentX, 0f),
+                size = size
+            )
+        }
+    }
+}
+
+@Composable
+internal fun rememberDefaultShimmerColors(
+    baseColor: Color = MaterialTheme.colorScheme.surfaceContainerLow
+): Pair<Color, Color> {
+    val isDark = isSystemInDarkTheme()
+    val containerHighest = MaterialTheme.colorScheme.surfaceContainerHighest
+    return remember(baseColor, containerHighest, isDark) {
+        val highlight = lerp(
+            containerHighest,
+            Color.White,
+            if (isDark) 0.14f else 0.60f
+        )
+        baseColor to highlight
+    }
+}
 private val BentoCardShape = RoundedCornerShape(24.dp)
 private val SpeedDialCardShape = RoundedCornerShape(12.dp)
 private val DiscoverCardShape = RoundedCornerShape(16.dp)
@@ -340,17 +396,11 @@ private val ExpressivePressSpring = spring<Float>(
 
 @Composable
 fun UnifiedShimmerProvider(content: @Composable () -> Unit) {
-    val transition = rememberInfiniteTransition(label = "unified_shimmer")
-    val shimmerOffset by transition.animateFloat(
-        initialValue = -1200f,
-        targetValue = 2400f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "unified_shimmer_offset"
-    )
-    androidx.compose.runtime.CompositionLocalProvider(LocalShimmerOffset provides shimmerOffset) {
+    val shimmerProgress = rememberUnifiedShimmerProgress()
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalShimmerProgressState provides shimmerProgress,
+        LocalSharedShimmer provides shimmerProgress
+    ) {
         Box(modifier = Modifier.damageBoundary()) {
             content()
         }
@@ -359,7 +409,7 @@ fun UnifiedShimmerProvider(content: @Composable () -> Unit) {
 
 /**
  * Standard UI Shimmer Modifier to render placeholder skeleton states efficiently.
- * Caches gradient brush in [drawWithCache] without continuous `onGloballyPositioned`.
+ * Reads [LocalShimmerProgressState] strictly in the draw phase so children never recompose per frame.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -385,33 +435,33 @@ fun ShimmerModifier(
         shape
     }
 
-    val globalShimmerOffset = LocalShimmerOffset.current
-    val colorLow = MaterialTheme.colorScheme.surfaceContainerLow
-    val colorHigh = MaterialTheme.colorScheme.surfaceContainerHigh
+    val shimmerProgress = LocalShimmerProgressState.current ?: rememberUnifiedShimmerProgress()
+    val (colorLow, colorHighlight) = rememberDefaultShimmerColors(MaterialTheme.colorScheme.surfaceContainerLow)
 
     Box(
         modifier = Modifier
             .size(width = width, height = height)
             .clip(finalShape)
-            .background(colorLow)
-            .drawWithCache {
-                val bandBrush = Brush.linearGradient(
-                    colors = listOf(Color.Transparent, colorHigh, Color.Transparent),
-                    start = Offset.Zero,
-                    end = Offset(600f, 600f)
-                )
-                onDrawBehind {
-                    val shift = (globalShimmerOffset % 1800f) - 600f
-                    translate(left = shift, top = shift * 0.35f) {
-                        drawRect(brush = bandBrush)
-                    }
-                }
-            }
+            .drawSharedShimmer(
+                progressState = shimmerProgress,
+                baseColor = colorLow,
+                highlightColor = colorHighlight
+            )
     )
 }
 
-fun Modifier.shimmerEffect(shape: Shape = RoundedCornerShape(8.dp)): Modifier =
-    clip(shape).background(Color.Transparent)
+@Composable
+fun Modifier.shimmerEffect(shape: Shape = RoundedCornerShape(8.dp)): Modifier {
+    val shimmerProgress = LocalShimmerProgressState.current
+        ?: LocalSharedShimmer.current
+        ?: rememberUnifiedShimmerProgress()
+    val (baseColor, highlightColor) = rememberDefaultShimmerColors(MaterialTheme.colorScheme.surfaceContainerHigh)
+    return clip(shape).drawSharedShimmer(
+        progressState = shimmerProgress,
+        baseColor = baseColor,
+        highlightColor = highlightColor
+    )
+}
 
 /**
  * Material 3 Expressive spring press scale modifier implemented via [Modifier.Node]
@@ -585,23 +635,43 @@ fun HomeFeedSkeleton() {
                 }
             }
             items(count = 4, key = { "skel-sec-$it" }, contentType = { "skel_section" }) {
-                Column(modifier = Modifier.padding(vertical = 10.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        ShimmerModifier(width = 140.dp, height = 26.dp, shape = RoundedCornerShape(8.dp))
-                        ShimmerModifier(width = 64.dp, height = 28.dp, shape = CircleShape)
-                    }
-                    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(count = 4, key = { "skel-card-$it" }, contentType = { "skel_card" }) {
-                            Column(horizontalAlignment = Alignment.Start) {
-                                ShimmerModifier(width = 170.dp, height = 170.dp, useMorphingLoadingShape = true)
-                                Spacer(modifier = Modifier.height(8.dp))
-                                ShimmerModifier(width = 120.dp, height = 16.dp, shape = RoundedCornerShape(6.dp))
-                                Spacer(modifier = Modifier.height(4.dp))
-                                ShimmerModifier(width = 80.dp, height = 12.dp, shape = RoundedCornerShape(6.dp))
-                            }
-                        }
-                    }
+                HomeSectionSkeletonRow()
+            }
+        }
+    }
+}
+
+/** Non-scrollable section skeleton safe to embed inside an outer [LazyColumn]. */
+@Composable
+fun HomeFeedInlineSkeleton(sectionCount: Int = 2) {
+    UnifiedShimmerProvider {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            repeat(sectionCount) {
+                HomeSectionSkeletonRow()
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeSectionSkeletonRow() {
+    Column(modifier = Modifier.padding(vertical = 10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ShimmerModifier(width = 140.dp, height = 26.dp, shape = RoundedCornerShape(8.dp))
+            ShimmerModifier(width = 64.dp, height = 28.dp, shape = CircleShape)
+        }
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(count = 4, key = { "skel-card-$it" }, contentType = { "skel_card" }) {
+                Column(horizontalAlignment = Alignment.Start) {
+                    ShimmerModifier(width = 170.dp, height = 170.dp, useMorphingLoadingShape = true)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ShimmerModifier(width = 120.dp, height = 16.dp, shape = RoundedCornerShape(6.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
+                    ShimmerModifier(width = 80.dp, height = 12.dp, shape = RoundedCornerShape(6.dp))
                 }
             }
         }
@@ -1090,16 +1160,10 @@ fun SearchResultItem(
 
         SwipeToEnqueueContainer(
             onPlayNext = {
-                val songItem = SongItem.createOnlineSong(
-                    item.song.videoId, item.song.title, item.song.artist, "", item.song.durationMs, item.song.thumbnailUrl, item.song.artistId
-                )
-                playerSharedViewModel?.addToQueueNext(songItem)
+                playerSharedViewModel?.addToQueueNext(item.song.toSongItem())
             },
             onAddToQueue = {
-                val songItem = SongItem.createOnlineSong(
-                    item.song.videoId, item.song.title, item.song.artist, "", item.song.durationMs, item.song.thumbnailUrl, item.song.artistId
-                )
-                playerSharedViewModel?.addToQueue(songItem)
+                playerSharedViewModel?.addToQueue(item.song.toSongItem())
             }
         ) {
             SearchResultItemContent(
@@ -2416,15 +2480,9 @@ fun OnlineSongBottomSheet(
     var isFavorite by remember(song.videoId) { mutableStateOf(favoritesManager.isFavorite(song.videoId.hashCode().toLong())) }
 
     val onlineSongItem = remember(song.videoId) {
-        SongItem.createOnlineSong(
-            song.videoId,
-            song.title,
-            song.artist,
-            "https://music.youtube.com/watch?v=${song.videoId}",
-            song.durationMs,
-            song.thumbnailUrl,
-            song.artistId
-        )
+        song.toSongItem().apply {
+            contentUri = android.net.Uri.parse("https://music.youtube.com/watch?v=${song.videoId}")
+        }
     }
 
     val configuration = LocalConfiguration.current

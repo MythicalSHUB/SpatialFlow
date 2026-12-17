@@ -125,12 +125,22 @@ object NativeOboeEngine {
             "offset ($offset) + length ($length) exceeds byteArray size (${byteArray.size})"
         }
         if (!isLibraryLoaded) return 0
-        return try {
-            nativeWriteByteArray(byteArray, offset, length)
-        } catch (e: Exception) {
-            Log.e(TAG, "Exception writing byte array: ${e.message}")
-            0
+        var writtenTotal = 0
+        var remaining = length
+        var attempts = 0
+        while (remaining > 0 && attempts < MAX_WRITE_RETRIES) {
+            attempts++
+            try {
+                val written = nativeWriteByteArray(byteArray, offset + writtenTotal, remaining)
+                if (written <= 0) break
+                writtenTotal += written
+                remaining -= written
+            } catch (e: Exception) {
+                Log.e(TAG, "Exception writing byte array: ${e.message}")
+                break
+            }
         }
+        return writtenTotal
     }
 
     fun start(): Boolean = if (isLibraryLoaded) nativeStart() else false

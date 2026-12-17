@@ -242,6 +242,12 @@ fun AllConnectorsGroup(
                 )
             }
             add {
+                AccountMuzoDataRow(onNavigateRoute = onNavigateRoute)
+            }
+            add {
+                AccountMuzoCloudRow(onClick = onMuzoCloudClick)
+            }
+            add {
                 AccountLastFmRow(
                     onNavigateRoute = onNavigateRoute,
                     lastFmViewModel = lastFmViewModel
@@ -252,12 +258,6 @@ fun AllConnectorsGroup(
             }
             add {
                 AccountTelegramRow(onNavigateRoute = onNavigateRoute)
-            }
-            add {
-                AccountMuzoDataRow(onNavigateRoute = onNavigateRoute)
-            }
-            add {
-                AccountMuzoCloudRow(onClick = onMuzoCloudClick)
             }
             add {
                 TidalAccountRow(onClick = { onNavigateRoute("tidal_settings") })

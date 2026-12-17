@@ -7,6 +7,7 @@
 
 package com.codetrio.spatialflow.ui.explore
 
+import com.codetrio.spatialflow.data.innertube.toSongItem
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -361,121 +362,94 @@ fun AppleMusicAlbumActionRow(
     val playInteraction = remember { MutableInteractionSource() }
     val radioInteraction = remember { MutableInteractionSource() }
 
-    ButtonGroup(
+    Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-        expandedRatio = 0.22f,
-        overflowIndicator = {}
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        val groupScope = this
-        // 1. Shuffle (Circular Tonal Button -> Squircle on press + animateWidth)
-        customItem(
-            buttonGroupContent = {
-                FilledTonalIconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onShuffleClick()
-                    },
-                    interactionSource = shuffleInteraction,
-                    modifier = with(groupScope) {
-                        Modifier
-                            .animateWidth(shuffleInteraction)
-                            .size(48.dp)
-                    },
-                    shapes = ExpressiveButtonTokens.iconShapes(),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
-                        contentColor = MaterialTheme.colorScheme.onSurface
-                    )
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Shuffle,
-                        contentDescription = "Shuffle",
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
+        // 1. Shuffle (Circular Tonal Button -> Squircle on press)
+        FilledTonalIconButton(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onShuffleClick()
             },
-            menuContent = {}
-        )
+            interactionSource = shuffleInteraction,
+            modifier = Modifier.size(48.dp),
+            shapes = ExpressiveButtonTokens.iconShapes(),
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+                contentColor = MaterialTheme.colorScheme.onSurface
+            )
+        ) {
+            Icon(
+                imageVector = Icons.Default.Shuffle,
+                contentDescription = "Shuffle",
+                modifier = Modifier.size(22.dp)
+            )
+        }
 
-        // 2. Play (Prominent Stadium Pill -> Squircle on press + animateWidth)
-        customItem(
-            buttonGroupContent = {
-                val playContainer = if (isDark) Color(0xFFF2F2F2) else MaterialTheme.colorScheme.primary
-                val playContent = if (isDark) Color(0xFF101010) else MaterialTheme.colorScheme.onPrimary
-                Button(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onPlayClick()
-                    },
-                    interactionSource = playInteraction,
-                    modifier = with(groupScope) {
-                        Modifier
-                            .animateWidth(playInteraction)
-                            .height(48.dp)
-                            .widthIn(min = 156.dp)
-                    },
-                    shapes = ExpressiveButtonTokens.shapes(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = playContainer,
-                        contentColor = playContent
-                    ),
-                    contentPadding = PaddingValues(horizontal = 24.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            painter = painterResource(id = com.codetrio.spatialflow.R.drawable.ic_play),
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Play",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp
-                            )
-                        )
-                    }
-                }
+        // 2. Play (Prominent Stadium Pill -> Squircle on press)
+        val playContainer = if (isDark) Color(0xFFF2F2F2) else MaterialTheme.colorScheme.primary
+        val playContent = if (isDark) Color(0xFF101010) else MaterialTheme.colorScheme.onPrimary
+        Button(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onPlayClick()
             },
-            menuContent = {}
-        )
+            interactionSource = playInteraction,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .height(48.dp)
+                .widthIn(min = 156.dp),
+            shapes = ExpressiveButtonTokens.shapes(),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = playContainer,
+                contentColor = playContent
+            ),
+            contentPadding = PaddingValues(horizontal = 24.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    painter = painterResource(id = com.codetrio.spatialflow.R.drawable.ic_play),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Play",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
+                )
+            }
+        }
 
-        // 3. Radio (Circular Tonal Button -> Squircle on press + animateWidth)
-        customItem(
-            buttonGroupContent = {
-                FilledTonalIconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onRadioClick()
-                    },
-                    interactionSource = radioInteraction,
-                    modifier = with(groupScope) {
-                        Modifier
-                            .animateWidth(radioInteraction)
-                            .size(48.dp)
-                    },
-                    shapes = ExpressiveButtonTokens.iconShapes(),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
-                        contentColor = MaterialTheme.colorScheme.onSurface
-                    )
-                ) {
-                    Icon(
-                        painter = painterResource(id = com.codetrio.spatialflow.R.drawable.ic_radio),
-                        contentDescription = "Start Radio",
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
+        // 3. Radio (Circular Tonal Button -> Squircle on press)
+        FilledTonalIconButton(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onRadioClick()
             },
-            menuContent = {}
-        )
+            interactionSource = radioInteraction,
+            modifier = Modifier.size(48.dp),
+            shapes = ExpressiveButtonTokens.iconShapes(),
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+                contentColor = MaterialTheme.colorScheme.onSurface
+            )
+        ) {
+            Icon(
+                painter = painterResource(id = com.codetrio.spatialflow.R.drawable.ic_radio),
+                contentDescription = "Start Radio",
+                modifier = Modifier.size(22.dp)
+            )
+        }
     }
 }
 
@@ -503,16 +477,10 @@ fun AppleMusicAlbumTrackItem(
 
     SwipeToEnqueueContainer(
         onPlayNext = {
-            val songItem = SongItem.createOnlineSong(
-                song.videoId, song.title, song.artist, "", song.durationMs, song.thumbnailUrl, song.artistId
-            )
-            playerSharedViewModel?.addToQueueNext(songItem)
+            playerSharedViewModel?.addToQueueNext(song.toSongItem())
         },
         onAddToQueue = {
-            val songItem = SongItem.createOnlineSong(
-                song.videoId, song.title, song.artist, "", song.durationMs, song.thumbnailUrl, song.artistId
-            )
-            playerSharedViewModel?.addToQueue(songItem)
+            playerSharedViewModel?.addToQueue(song.toSongItem())
         },
         modifier = modifier
     ) {

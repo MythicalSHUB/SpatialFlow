@@ -536,122 +536,81 @@ fun CrashReportBottomSheet(
                     )
                 }
 
-                // Secondary Connected CTA: M3 Expressive ButtonGroup (Telegram & Copy Log with Pushing Neighbor Physics)
-                ButtonGroup(
+                // Secondary Connected CTA: Crash-safe connected Row (Telegram & Copy Log)
+                androidx.compose.foundation.layout.Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                    expandedRatio = 0.25f,
-                    overflowIndicator = {}
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val scope = this
-
-                    // Telegram Reporting Button
-                    customItem(
-                        buttonGroupContent = {
-                            val telegramInteraction = remember { MutableInteractionSource() }
-                            val isTelegramPressed by telegramInteraction.collectIsPressedAsState()
-                            val telegramCorner by animateDpAsState(
-                                targetValue = if (isTelegramPressed) 6.dp else 16.dp,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium
-                                ),
-                                label = "TelegramCornerMorph"
-                            )
-
-                            FilledTonalButton(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    val formattedLog = if (crashLog.length > 3500) {
-                                        crashLog.take(3500).trimEnd() + "\n... [truncated]"
-                                    } else {
-                                        crashLog.trim()
-                                    }
-                                    val telegramMsg = "⚠️ **SPATIALFLOW CRASH REPORT**\n\n```\n$formattedLog\n```"
-                                    try {
-                                        TelegramHelper.openTelegram(context = context, message = telegramMsg)
-                                    } catch (e: Exception) {
-                                        copyCrashLog()
-                                        TelegramHelper.openTelegram(context = context, domain = "SpatialFlow")
-                                    }
-                                    onReport()
-                                },
-                                modifier = with(scope) {
-                                    Modifier
-                                        .animateWidth(telegramInteraction)
-                                        .weight(1f)
-                                        .height(48.dp)
-                                },
-                                shapes = ExpressiveButtonTokens.shapes(),
-                                interactionSource = telegramInteraction,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Icon(
-                                    painter = painterResource(id = R.drawable.ic_telegram),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Telegram",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                    val telegramInteraction = remember { MutableInteractionSource() }
+                    FilledTonalButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val formattedLog = if (crashLog.length > 3500) {
+                                crashLog.take(3500).trimEnd() + "\n... [truncated]"
+                            } else {
+                                crashLog.trim()
                             }
-                        },
-                        menuContent = {}
-                    )
-
-                    // Copy Log Button
-                    customItem(
-                        buttonGroupContent = {
-                            val copyInteraction = remember { MutableInteractionSource() }
-                            val isCopyPressed by copyInteraction.collectIsPressedAsState()
-                            val copyCorner by animateDpAsState(
-                                targetValue = if (isCopyPressed) 6.dp else 16.dp,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium
-                                ),
-                                label = "CopyCornerMorph"
-                            )
-
-                            FilledTonalButton(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    copyCrashLog()
-                                },
-                                modifier = with(scope) {
-                                    Modifier
-                                        .animateWidth(copyInteraction)
-                                        .weight(1f)
-                                        .height(48.dp)
-                                },
-                                shapes = ExpressiveButtonTokens.shapes(),
-                                interactionSource = copyInteraction,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ContentCopy,
-                                    contentDescription = "Copy crash log",
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Copy Log",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            val telegramMsg = "⚠️ **SPATIALFLOW CRASH REPORT**\n\n```\n$formattedLog\n```"
+                            try {
+                                TelegramHelper.openTelegram(context = context, message = telegramMsg)
+                            } catch (e: Exception) {
+                                copyCrashLog()
+                                TelegramHelper.openTelegram(context = context, domain = "SpatialFlow")
                             }
+                            onReport()
                         },
-                        menuContent = {}
-                    )
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        shapes = ExpressiveButtonTokens.shapes(),
+                        interactionSource = telegramInteraction,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_telegram),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Telegram",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    val copyInteraction = remember { MutableInteractionSource() }
+                    FilledTonalButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            copyCrashLog()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        shapes = ExpressiveButtonTokens.shapes(),
+                        interactionSource = copyInteraction,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = "Copy crash log",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Copy Log",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 // Tertiary Action: Dismiss (TextButton + Spring Corner Morphing)

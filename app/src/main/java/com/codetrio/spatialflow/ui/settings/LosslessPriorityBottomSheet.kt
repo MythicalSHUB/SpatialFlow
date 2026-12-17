@@ -318,7 +318,7 @@ fun LosslessPriorityBottomSheet(
 
                             // Compact Title & Quality Tag (No long descriptions)
                             val tag = when (provider) {
-                                LosslessProvider.MUZO -> "24-bit FLAC"
+                                LosslessProvider.MUZO -> "True Lossless"
                                 LosslessProvider.KOUZU -> "Studio FLAC"
                                 LosslessProvider.MONOCHROME -> "24-bit FLAC"
                                 LosslessProvider.DEEZER -> "CD FLAC"

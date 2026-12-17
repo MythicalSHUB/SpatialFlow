@@ -259,6 +259,9 @@ object LosslessStreamResolver {
 
     private fun verifyStreamUrlLive(url: String): Boolean = probeStreamUrlLive(url) == ProbeResult.LIVE
 
+    /** Non-TIMEOUT liveness check for quality upgrades (rejects definitive HTTP errors/HTML while allowing slow CDNs). */
+    fun isUpgradeUrlPlayable(url: String): Boolean = probeStreamUrlLive(url) != ProbeResult.DEAD
+
     /**
      * Resolves a direct audio stream for the specified track across configured providers in priority order.
      * Evaluates Kouzu (MLS), Deezer, Tidal, and Qobuz sequentially until a live stream is verified.

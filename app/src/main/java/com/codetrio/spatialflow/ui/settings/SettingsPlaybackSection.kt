@@ -1320,9 +1320,9 @@ fun MuzoAccountRow(onClick: () -> Unit) {
         supportingContent = {
             val username = userAccount?.username
             val supportingText = when {
-                isConfigured && !username.isNullOrBlank() -> "Connected as $username • $quotaUsed/$quotaLimit req used • 24-bit FLAC"
-                isConfigured -> "Active Key • $quotaUsed/$quotaLimit req used • 24-bit FLAC & Canvas"
-                else -> "Create free key (200 req/day) or sign in at data.kouzu.in"
+                isConfigured && !username.isNullOrBlank() -> "Connected as $username • $quotaUsed/$quotaLimit req used • Lossless FLAC"
+                isConfigured -> "Active Key • $quotaUsed/$quotaLimit req used • Lossless FLAC & Canvas"
+                else -> "Get free key (100 req/day) or connect at data.kouzu.in"
             }
             Text(
                 text = supportingText,

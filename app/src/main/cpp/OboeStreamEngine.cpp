@@ -52,7 +52,8 @@ bool OboeStreamEngine::openStream(int32_t deviceId, int32_t sampleRate, int32_t 
             break;
     }
 
-    mBytesPerFrame = mChannelCount * bytesPerSample;
+    mBytesPerFrame = static_cast<size_t>(mChannelCount) * bytesPerSample;
+    mBytesPerFrameAtomic.store(mBytesPerFrame, std::memory_order_release);
 
     auto tryOpen = [&](oboe::PerformanceMode perfMode,
                        oboe::SharingMode sharingMode,
@@ -64,6 +65,7 @@ bool OboeStreamEngine::openStream(int32_t deviceId, int32_t sampleRate, int32_t 
         builder.setAudioApi(oboe::AudioApi::AAudio);
         builder.setUsage(oboe::Usage::Media);
         builder.setContentType(oboe::ContentType::Music);
+        builder.setSpatializationBehavior(oboe::SpatializationBehavior::Never);
 
         if (deviceId > 0) {
             builder.setDeviceId(deviceId); // Lock to USB DAC hardware endpoint
@@ -105,6 +107,12 @@ bool OboeStreamEngine::openStream(int32_t deviceId, int32_t sampleRate, int32_t 
                                 candidate->getSampleRate(), candidate->getChannelCount());
             candidate->close();
             return oboe::Result::ErrorInvalidFormat;
+        }
+
+        // Maximize AAudio hardware FIFO depth so scheduling/CPU frequency dips don't underrun 2-burst MMAP defaults
+        const int32_t capacityFrames = candidate->getBufferCapacityInFrames();
+        if (capacityFrames > 0) {
+            candidate->setBufferSizeInFrames(capacityFrames);
         }
 
         mStream = std::move(candidate);
@@ -153,7 +161,18 @@ bool OboeStreamEngine::openStream(int32_t deviceId, int32_t sampleRate, int32_t 
     mSampleRate = mStream->getSampleRate();
     mLastOpenResult = result;
 
-    mRingBuffer->reset();
+    // Size ring proportionally (~500ms of opened stream format) so 44.1 kHz doesn't over-buffer ~8.7s
+    const size_t targetRingBytes = std::clamp<size_t>(
+        (static_cast<size_t>(mSampleRate) * mBytesPerFrame) / 2,
+        65536ULL,
+        DEFAULT_RING_BUFFER_CAPACITY
+    );
+    if (!mRingBuffer || mRingBuffer->capacity() != targetRingBytes) {
+        mRingBuffer = std::make_unique<LockFreeRingBuffer>(targetRingBytes);
+    } else {
+        mRingBuffer->reset();
+    }
+    mFlushRequested.store(false, std::memory_order_release);
     mTotalFramesWritten.store(0, std::memory_order_relaxed);
     mTotalFramesRendered.store(0, std::memory_order_relaxed);
     mUnderflowCount.store(0, std::memory_order_relaxed);
@@ -173,16 +192,18 @@ bool OboeStreamEngine::openStream(int32_t deviceId, int32_t sampleRate, int32_t 
 
 size_t OboeStreamEngine::writePcm(const uint8_t* data, size_t bytes) {
     if (!data || bytes == 0 || !mRingBuffer ||
-        mStreamDisconnected.load(std::memory_order_acquire)) {
+        mStreamDisconnected.load(std::memory_order_acquire) ||
+        mFlushRequested.load(std::memory_order_acquire)) {
         return 0;
     }
 
+    const size_t bpf = mBytesPerFrameAtomic.load(std::memory_order_acquire);
     const size_t avail = mRingBuffer->getAvailableWrite();
-    const size_t alignedAvail = (mBytesPerFrame > 0)
-        ? (avail / mBytesPerFrame) * mBytesPerFrame
+    const size_t alignedAvail = (bpf > 0)
+        ? (avail / bpf) * bpf
         : avail;
-    const size_t alignedBytes = (mBytesPerFrame > 0)
-        ? (bytes / mBytesPerFrame) * mBytesPerFrame
+    const size_t alignedBytes = (bpf > 0)
+        ? (bytes / bpf) * bpf
         : bytes;
     const size_t bytesToCopy = std::min(alignedBytes, alignedAvail);
     if (bytesToCopy == 0) return 0;
@@ -197,7 +218,8 @@ size_t OboeStreamEngine::writePcm(const uint8_t* data, size_t bytes) {
         while (samplesLeft > 0) {
             const size_t chunk = std::min(samplesLeft, kChunkSamples);
             for (size_t i = 0; i < chunk; ++i) {
-                const float sample = std::max(-1.0f, std::min(1.0f, src[offset + i]));
+                const float raw = src[offset + i];
+                const float sample = std::isfinite(raw) ? std::max(-1.0f, std::min(1.0f, raw)) : 0.0f;
                 const int64_t scaled = static_cast<int64_t>(
                     std::llround(static_cast<double>(sample) * 2147483648.0)
                 );
@@ -218,8 +240,8 @@ size_t OboeStreamEngine::writePcm(const uint8_t* data, size_t bytes) {
         written = mRingBuffer->write(data, bytesToCopy);
     }
 
-    if (written > 0 && mBytesPerFrame > 0) {
-        mTotalFramesWritten.fetch_add(written / mBytesPerFrame, std::memory_order_relaxed);
+    if (written > 0 && bpf > 0) {
+        mTotalFramesWritten.fetch_add(written / bpf, std::memory_order_relaxed);
     }
     return written;
 }
@@ -242,30 +264,30 @@ bool OboeStreamEngine::flush() {
     std::lock_guard<std::mutex> lock(mStreamMutex);
     if (!mStream) {
         if (mRingBuffer) mRingBuffer->reset();
+        mFlushRequested.store(false, std::memory_order_release);
         return false;
     }
 
-    // Pause active playback before resetting SPSC ring indices to avoid racing onAudioReady().
+    // Blocking pause so no RT callback is concurrently reading while clearing the SPSC ring.
     oboe::StreamState state = mStream->getState();
-    if (state == oboe::StreamState::Starting || state == oboe::StreamState::Started) {
-        mStream->requestPause();
+    if (state == oboe::StreamState::Starting || state == oboe::StreamState::Started ||
+        state == oboe::StreamState::Pausing) {
+        mStream->pause(100 * oboe::kNanosPerMillisecond);
         state = mStream->getState();
-    }
-    if (state == oboe::StreamState::Pausing) {
-        oboe::StreamState nextState = state;
-        mStream->waitForStateChange(oboe::StreamState::Pausing, &nextState, 50 * oboe::kNanosPerMillisecond);
-        state = mStream->getState();
-    }
-
-    if (mRingBuffer) {
-        mRingBuffer->reset();
     }
 
     if (state == oboe::StreamState::Paused || state == oboe::StreamState::Stopped || state == oboe::StreamState::Open) {
+        if (mRingBuffer) {
+            mRingBuffer->reset();
+        }
+        mFlushRequested.store(false, std::memory_order_release);
         oboe::Result result = mStream->requestFlush();
         return result == oboe::Result::OK;
     }
-    return true; // Ring buffer flushed; stream active or transitioning
+
+    // Stream still active/transitioning: defer ring clear to onAudioReady() to preserve SPSC thread safety.
+    mFlushRequested.store(true, std::memory_order_release);
+    return true;
 }
 
 bool OboeStreamEngine::stop() {
@@ -287,6 +309,7 @@ void OboeStreamEngine::closeStreamInternal() {
         mStream.reset();
     }
     mConvertFloatToInt32 = false;
+    mFlushRequested.store(false, std::memory_order_release);
     if (mRingBuffer) {
         mRingBuffer->reset();
     }
@@ -324,10 +347,16 @@ oboe::DataCallbackResult OboeStreamEngine::onAudioReady(
         return oboe::DataCallbackResult::Continue;
     }
 
-    const size_t requestedBytes = static_cast<size_t>(numFrames) * mBytesPerFrame;
+    const size_t bpf = mBytesPerFrameAtomic.load(std::memory_order_acquire);
+    const size_t requestedBytes = static_cast<size_t>(numFrames) * bpf;
     uint8_t* out = static_cast<uint8_t*>(audioData);
 
-    const size_t bytesRead = mRingBuffer->read(out, requestedBytes);
+    if (__builtin_expect(mFlushRequested.load(std::memory_order_acquire), 0)) {
+        if (mRingBuffer) mRingBuffer->reset();
+        mFlushRequested.store(false, std::memory_order_release);
+    }
+
+    const size_t bytesRead = mRingBuffer ? mRingBuffer->read(out, requestedBytes) : 0;
 
     if (__builtin_expect(bytesRead < requestedBytes, 0)) {
         // Underflow: zero-pad remainder to prevent loud clicks or audio bursts
@@ -335,7 +364,10 @@ oboe::DataCallbackResult OboeStreamEngine::onAudioReady(
         mUnderflowCount.fetch_add(1, std::memory_order_relaxed);
     }
 
-    mTotalFramesRendered.fetch_add(numFrames, std::memory_order_relaxed);
+    // Advance clock strictly by real audio frames rendered, excluding underrun silence padding.
+    if (bpf > 0 && bytesRead > 0) {
+        mTotalFramesRendered.fetch_add(static_cast<int64_t>(bytesRead / bpf), std::memory_order_relaxed);
+    }
     return oboe::DataCallbackResult::Continue;
 }
 

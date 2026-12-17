@@ -23,6 +23,18 @@ class UpdateManager(private val context: Context) {
         private const val TAG = "UpdateManager"
         private const val GITHUB_OWNER = "MythicalSHUB"
         private const val GITHUB_REPO = "SpatialFlow"
+        private const val RELEASES_LATEST_URL = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
+        const val PREFS_NAME = "update_prefs"
+        const val KEY_DOWNLOAD_ID = "download_id"
+        const val KEY_HANDLED_DOWNLOAD_ID = "handled_download_id"
+
+        fun markDownloadHandled(context: Context, downloadId: Long) {
+            if (downloadId <= 0L) return
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_HANDLED_DOWNLOAD_ID, downloadId)
+                .apply()
+        }
     }
 
     private val client: GitHubReleaseClient = GitHubReleaseClient(GITHUB_OWNER, GITHUB_REPO)
@@ -62,6 +74,8 @@ class UpdateManager(private val context: Context) {
     private fun promptUpdate(rootView: View, release: GitHubReleaseClient.ReleaseInfo) {
         val activity = getFragmentActivity(rootView.context)
         if (activity != null) {
+            val fm = activity.supportFragmentManager
+            if (fm.isStateSaved || fm.findFragmentByTag("UpdateBottomSheet") != null) return
             val sheet = UpdateBottomSheet.newInstance(
                 tagName = release.tagName,
                 changelog = release.changelog ?: "",
@@ -74,7 +88,7 @@ class UpdateManager(private val context: Context) {
 
                 override fun onLaterClick() {}
             })
-            sheet.show(activity.supportFragmentManager, "UpdateBottomSheet")
+            sheet.show(fm, "UpdateBottomSheet")
         } else {
             Log.e(TAG, "Cannot show bottom sheet - context is not a FragmentActivity")
         }
@@ -84,6 +98,19 @@ class UpdateManager(private val context: Context) {
     // START APK DOWNLOAD
     // -----------------------------------------------------
     fun startDownload(rootView: View, apkUrl: String): Long {
+        if (apkUrl.isBlank()) {
+            try {
+                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_LATEST_URL)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(browserIntent)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to open releases page", e)
+                showSnackbarAnchored(rootView, "No APK URL available for this release", Snackbar.LENGTH_LONG)
+            }
+            return -1L
+        }
+
         try {
             val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager?
             if (dm == null) {
@@ -91,6 +118,14 @@ class UpdateManager(private val context: Context) {
                     showSnackbarAnchored(rootView, "Download Manager not available", Snackbar.LENGTH_LONG)
                 }
                 return -1L
+            }
+
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val previousId = prefs.getLong(KEY_DOWNLOAD_ID, -1L)
+            if (previousId > 0L) {
+                try {
+                    dm.remove(previousId)
+                } catch (_: Exception) {}
             }
 
             val filename = "SpatialFlow-update.apk"
@@ -116,9 +151,9 @@ class UpdateManager(private val context: Context) {
 
             val downloadId = dm.enqueue(request)
 
-            val prefs = context.getSharedPreferences("update_prefs", Context.MODE_PRIVATE)
             prefs.edit()
-                .putLong("download_id", downloadId)
+                .putLong(KEY_DOWNLOAD_ID, downloadId)
+                .putLong(KEY_HANDLED_DOWNLOAD_ID, -1L)
                 .putString("download_filename", "SpatialFlow-update.apk")
                 .apply()
 
@@ -160,7 +195,7 @@ class UpdateManager(private val context: Context) {
         createUpdateNotificationChannel()
         
         val intent = Intent(context, com.codetrio.spatialflow.MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("show_update_sheet", true)
             putExtra("update_tag_name", tagName)
             putExtra("update_changelog", changelog)
@@ -192,8 +227,12 @@ class UpdateManager(private val context: Context) {
                 pendingIntent
             )
 
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(999, builder.build())
+        try {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.notify(999, builder.build())
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Notification permission missing for update notification", e)
+        }
     }
 
     // -----------------------------------------------------

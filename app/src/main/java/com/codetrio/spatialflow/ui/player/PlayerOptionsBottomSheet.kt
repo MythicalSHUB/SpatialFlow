@@ -431,7 +431,7 @@ fun PlayerOptionsBottomSheet(
                         }
                         playbackProvider.contains("Muzo Data", ignoreCase = true) ||
                         com.codetrio.spatialflow.data.muzo.MuzoAccountManager.isMuzoDataCdnUrl(activeUri) -> {
-                            sourceProvider = "Muzo Data (24-bit Studio Master FLAC • Edge CDN)"
+                            sourceProvider = "Muzo Data (Lossless FLAC • Edge CDN)"
                             streamProtocol = "HTTPS Progressive Stream (Muzo Cloudflare Edge)"
                         }
                         activeUri.contains("muzo", ignoreCase = true) ||

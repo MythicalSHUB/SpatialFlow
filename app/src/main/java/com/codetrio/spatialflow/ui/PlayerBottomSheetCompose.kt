@@ -1625,119 +1625,103 @@ internal fun MiniPlayerContentInternal(
         val outerTrailShape = remember { RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 25.dp, bottomEnd = 25.dp) }
         val outerTrailPressed = remember { RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 25.dp, bottomEnd = 25.dp) }
 
-        ButtonGroup(
+        Row(
             horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-            expandedRatio = 0.10f,
-            overflowIndicator = {}
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            customItem(
-                buttonGroupContent = {
-                    val prevInteraction = remember { MutableInteractionSource() }
-                    ToggleButton(
-                        checked = false,
-                        onCheckedChange = { viewModel.playPreviousSong() },
-                        interactionSource = prevInteraction,
-                        shapes = ToggleButtonShapes(
-                            shape = outerLeadShape,
-                            pressedShape = outerLeadPressed,
-                            checkedShape = outerLeadShape
-                        ),
-                        colors = ToggleButtonDefaults.toggleButtonColors(
-                            containerColor = contentColor.copy(alpha = 0.14f),
-                            contentColor = contentColor
-                        ),
-                        contentPadding = PaddingValues(0.dp),
-                        modifier = Modifier
-                            .width(42.dp)
-                            .height(50.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_skip_previous),
-                            contentDescription = "Previous",
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                },
-                menuContent = {}
-            )
+            val prevInteraction = remember { MutableInteractionSource() }
+            ToggleButton(
+                checked = false,
+                onCheckedChange = { viewModel.playPreviousSong() },
+                interactionSource = prevInteraction,
+                shapes = ToggleButtonShapes(
+                    shape = outerLeadShape,
+                    pressedShape = outerLeadPressed,
+                    checkedShape = outerLeadShape
+                ),
+                colors = ToggleButtonDefaults.toggleButtonColors(
+                    containerColor = contentColor.copy(alpha = 0.14f),
+                    contentColor = contentColor
+                ),
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier
+                    .width(42.dp)
+                    .height(50.dp)
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_skip_previous),
+                    contentDescription = "Previous",
+                    modifier = Modifier.size(20.dp)
+                )
+            }
 
-            customItem(
-                buttonGroupContent = {
-                    val playInteraction = remember { MutableInteractionSource() }
-                    ToggleButton(
-                        checked = isPlaying,
-                        onCheckedChange = {
-                            when {
-                                hasPlaybackError -> viewModel.retryPlayback()
-                                isPlaying -> viewModel.pauseAudio()
-                                else -> viewModel.playAudio()
-                            }
-                        },
-                        interactionSource = playInteraction,
-                        shapes = ToggleButtonShapes(
-                            shape = midShape,
-                            pressedShape = midActiveShape,
-                            checkedShape = midActiveShape
-                        ),
-                        colors = ToggleButtonDefaults.toggleButtonColors(
-                            containerColor = playBgColor,
-                            contentColor = contentColor,
-                            checkedContainerColor = playBgColor,
-                            checkedContentColor = contentColor
-                        ),
-                        contentPadding = PaddingValues(0.dp),
-                        modifier = Modifier
-                            .width(46.dp)
-                            .height(50.dp)
-                    ) {
-                        if (hasPlaybackError) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Retry playback",
-                                modifier = Modifier.size(22.dp)
-                            )
-                        } else {
-                            Icon(
-                                painter = painterResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
-                                contentDescription = "Play/Pause",
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+            val playInteraction = remember { MutableInteractionSource() }
+            ToggleButton(
+                checked = isPlaying,
+                onCheckedChange = {
+                    when {
+                        hasPlaybackError -> viewModel.retryPlayback()
+                        isPlaying -> viewModel.pauseAudio()
+                        else -> viewModel.playAudio()
                     }
                 },
-                menuContent = {}
-            )
+                interactionSource = playInteraction,
+                shapes = ToggleButtonShapes(
+                    shape = midShape,
+                    pressedShape = midActiveShape,
+                    checkedShape = midActiveShape
+                ),
+                colors = ToggleButtonDefaults.toggleButtonColors(
+                    containerColor = playBgColor,
+                    contentColor = contentColor,
+                    checkedContainerColor = playBgColor,
+                    checkedContentColor = contentColor
+                ),
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier
+                    .width(46.dp)
+                    .height(50.dp)
+            ) {
+                if (hasPlaybackError) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Retry playback",
+                        modifier = Modifier.size(22.dp)
+                    )
+                } else {
+                    Icon(
+                        painter = painterResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
+                        contentDescription = "Play/Pause",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
 
-            customItem(
-                buttonGroupContent = {
-                    val nextInteraction = remember { MutableInteractionSource() }
-                    ToggleButton(
-                        checked = false,
-                        onCheckedChange = { viewModel.playNextSong(force = true, fromUser = true) },
-                        interactionSource = nextInteraction,
-                        shapes = ToggleButtonShapes(
-                            shape = outerTrailShape,
-                            pressedShape = outerTrailPressed,
-                            checkedShape = outerTrailShape
-                        ),
-                        colors = ToggleButtonDefaults.toggleButtonColors(
-                            containerColor = contentColor.copy(alpha = 0.14f),
-                            contentColor = contentColor
-                        ),
-                        contentPadding = PaddingValues(0.dp),
-                        modifier = Modifier
-                            .width(42.dp)
-                            .height(50.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_skip_next),
-                            contentDescription = "Next",
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                },
-                menuContent = {}
-            )
+            val nextInteraction = remember { MutableInteractionSource() }
+            ToggleButton(
+                checked = false,
+                onCheckedChange = { viewModel.playNextSong(force = true, fromUser = true) },
+                interactionSource = nextInteraction,
+                shapes = ToggleButtonShapes(
+                    shape = outerTrailShape,
+                    pressedShape = outerTrailPressed,
+                    checkedShape = outerTrailShape
+                ),
+                colors = ToggleButtonDefaults.toggleButtonColors(
+                    containerColor = contentColor.copy(alpha = 0.14f),
+                    contentColor = contentColor
+                ),
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier
+                    .width(42.dp)
+                    .height(50.dp)
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_skip_next),
+                    contentDescription = "Next",
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
     }
 }

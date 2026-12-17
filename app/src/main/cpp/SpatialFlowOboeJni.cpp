@@ -27,6 +27,7 @@ jint JNI_OnLoad(JavaVM* vm, void* /* reserved */) {
 
 void JNI_OnUnload(JavaVM* vm, void* /* reserved */) {
     if (gEngine) {
+        gEngine->setDisconnectCallback(nullptr);
         delete gEngine;
         gEngine = nullptr;
     }

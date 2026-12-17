@@ -1565,7 +1565,9 @@ class PlayerSharedViewModel @Inject constructor(
                         _playbackFormat.value = ""
                         _playbackProvider.value = ""
                         val hasVideo = song?.hasRealVideo == true
-                        if (!hasVideo) {
+                        if (song?.isRealMusicVideo == true) {
+                            _isVideoModeEnabled.value = true
+                        } else if (!hasVideo) {
                             _isVideoModeEnabled.value = false
                         }
                         lyricsController.clearForSongChange(song)
@@ -3093,6 +3095,7 @@ class PlayerSharedViewModel @Inject constructor(
                 }
             }
         } else if (listSize - currentIdx <= 3 && (queue == null || !queue.hasNextPage()) && _isAutoplayEnabled.value) {
+            if ((queue as? com.codetrio.spatialflow.player.queue.StaticQueue)?.allowRadioHandoff == false) return
             // Bootstrapping Infinite Autoplay (YouTube Radio)
             if (isFetchingRadio) return
             val songForRadio = _currentSong.value ?: _songList.value.lastOrNull()

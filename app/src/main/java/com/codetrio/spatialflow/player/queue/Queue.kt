@@ -164,7 +164,8 @@ class StaticQueue(
     private val initialItems: List<SongItem>,
     override val preloadItem: SongItem? = null,
     private val startIndex: Int = 0,
-    private val position: Long = 0L
+    private val position: Long = 0L,
+    val allowRadioHandoff: Boolean = true
 ) : Queue {
 
     override suspend fun getInitialStatus(): Queue.Status {
@@ -1440,144 +1441,115 @@ fun SlidingQueueDrawer(
                                 .navigationBarsPadding(),
                             contentAlignment = Alignment.Center
                         ) {
-                            androidx.compose.material3.ButtonGroup(
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                expandedRatio = 0.3f,
-                                overflowIndicator = {}
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                val scope = this
-
-                                customItem(
-                                    buttonGroupContent = {
-                                        val interactionSource =
-                                            remember { MutableInteractionSource() }
-                                        val isPressed by interactionSource.collectIsPressedAsState()
-                                        val cornerRadius by animateDpAsState(
-                                            targetValue = if (isPressed) 12.dp else 28.dp,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                stiffness = Spring.StiffnessMedium
-                                            ),
-                                            label = "ShuffleCorner"
-                                        )
-                                        androidx.compose.material3.Button(
-                                            onClick = {
-                                                onToggleShuffle()
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            },
-                                            modifier = with(scope) {
-                                                Modifier
-                                                    .animateWidth(interactionSource)
-                                                    .weight(1f)
-                                                    .height(56.dp)
-                                            },
-                                            interactionSource = interactionSource,
-                                            shape = RoundedCornerShape(cornerRadius),
-                                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                                containerColor = if (isShuffleEnabled) queueTrayActiveButtonColor else queueTrayInactiveButtonColor,
-                                                contentColor = if (isShuffleEnabled) queueTrayActiveContentColor else queueTrayInactiveContentColor
-                                            ),
-                                            contentPadding = PaddingValues(0.dp)
-                                        ) {
-                                            Icon(
-                                                painter = painterResource(id = R.drawable.ic_shuffle),
-                                                contentDescription = "Shuffle",
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        }
-                                    },
-                                    menuContent = {}
+                                val shuffleInteraction = remember { MutableInteractionSource() }
+                                val isShufflePressed by shuffleInteraction.collectIsPressedAsState()
+                                val shuffleCorner by animateDpAsState(
+                                    targetValue = if (isShufflePressed) 12.dp else 28.dp,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMedium
+                                    ),
+                                    label = "ShuffleCorner"
                                 )
-
-                                customItem(
-                                    buttonGroupContent = {
-                                        val interactionSource =
-                                            remember { MutableInteractionSource() }
-                                        val isPressed by interactionSource.collectIsPressedAsState()
-                                        val cornerRadius by animateDpAsState(
-                                            targetValue = if (isPressed) 12.dp else 28.dp,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                stiffness = Spring.StiffnessMedium
-                                            ),
-                                            label = "LoopCorner"
-                                        )
-                                        val loopIcon =
-                                            if (repeatMode == PlayerSharedViewModel.REPEAT_ONE) R.drawable.ic_repeat_one else R.drawable.ic_repeat
-                                        val loopActive =
-                                            repeatMode != PlayerSharedViewModel.REPEAT_OFF
-                                        androidx.compose.material3.Button(
-                                            onClick = {
-                                                onToggleLoopMode()
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            },
-                                            modifier = with(scope) {
-                                                Modifier
-                                                    .animateWidth(interactionSource)
-                                                    .weight(1f)
-                                                    .height(56.dp)
-                                            },
-                                            interactionSource = interactionSource,
-                                            shape = RoundedCornerShape(cornerRadius),
-                                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                                containerColor = if (loopActive) queueTrayActiveButtonColor else queueTrayInactiveButtonColor,
-                                                contentColor = if (loopActive) queueTrayActiveContentColor else queueTrayInactiveContentColor
-                                            ),
-                                            contentPadding = PaddingValues(0.dp)
-                                        ) {
-                                            Icon(
-                                                painter = painterResource(id = loopIcon),
-                                                contentDescription = "Repeat Mode",
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        }
+                                androidx.compose.material3.Button(
+                                    onClick = {
+                                        onToggleShuffle()
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     },
-                                    menuContent = {}
-                                )
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(56.dp),
+                                    interactionSource = shuffleInteraction,
+                                    shape = RoundedCornerShape(shuffleCorner),
+                                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                        containerColor = if (isShuffleEnabled) queueTrayActiveButtonColor else queueTrayInactiveButtonColor,
+                                        contentColor = if (isShuffleEnabled) queueTrayActiveContentColor else queueTrayInactiveContentColor
+                                    ),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Icon(
+                                        painter = painterResource(id = R.drawable.ic_shuffle),
+                                        contentDescription = "Shuffle",
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
 
-                                customItem(
-                                    buttonGroupContent = {
-                                        val interactionSource =
-                                            remember { MutableInteractionSource() }
-                                        val isPressed by interactionSource.collectIsPressedAsState()
-                                        val cornerRadius by animateDpAsState(
-                                            targetValue = if (isPressed) 12.dp else 28.dp,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                stiffness = Spring.StiffnessMedium
-                                            ),
-                                            label = "TimerCorner"
-                                        )
-                                        val timerActive =
-                                            sleepTimerMode != PlayerSharedViewModel.SleepTimerMode.OFF
-                                        androidx.compose.material3.Button(
-                                            onClick = {
-                                                onShowSleepTimerDialog()
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            },
-                                            modifier = with(scope) {
-                                                Modifier
-                                                    .animateWidth(interactionSource)
-                                                    .weight(1f)
-                                                    .height(56.dp)
-                                            },
-                                            interactionSource = interactionSource,
-                                            shape = RoundedCornerShape(cornerRadius),
-                                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                                                containerColor = if (timerActive) queueTrayActiveButtonColor else queueTrayInactiveButtonColor,
-                                                contentColor = if (timerActive) queueTrayActiveContentColor else queueTrayInactiveContentColor
-                                            ),
-                                            contentPadding = PaddingValues(0.dp)
-                                        ) {
-                                            Icon(
-                                                painter = painterResource(id = R.drawable.ic_timer),
-                                                contentDescription = "Sleep Timer",
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        }
-                                    },
-                                    menuContent = {}
+                                val loopInteraction = remember { MutableInteractionSource() }
+                                val isLoopPressed by loopInteraction.collectIsPressedAsState()
+                                val loopCorner by animateDpAsState(
+                                    targetValue = if (isLoopPressed) 12.dp else 28.dp,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMedium
+                                    ),
+                                    label = "LoopCorner"
                                 )
+                                val loopIcon =
+                                    if (repeatMode == PlayerSharedViewModel.REPEAT_ONE) R.drawable.ic_repeat_one else R.drawable.ic_repeat
+                                val loopActive =
+                                    repeatMode != PlayerSharedViewModel.REPEAT_OFF
+                                androidx.compose.material3.Button(
+                                    onClick = {
+                                        onToggleLoopMode()
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(56.dp),
+                                    interactionSource = loopInteraction,
+                                    shape = RoundedCornerShape(loopCorner),
+                                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                        containerColor = if (loopActive) queueTrayActiveButtonColor else queueTrayInactiveButtonColor,
+                                        contentColor = if (loopActive) queueTrayActiveContentColor else queueTrayInactiveContentColor
+                                    ),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Icon(
+                                        painter = painterResource(id = loopIcon),
+                                        contentDescription = "Repeat Mode",
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+
+                                val timerInteraction = remember { MutableInteractionSource() }
+                                val isTimerPressed by timerInteraction.collectIsPressedAsState()
+                                val timerCorner by animateDpAsState(
+                                    targetValue = if (isTimerPressed) 12.dp else 28.dp,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMedium
+                                    ),
+                                    label = "TimerCorner"
+                                )
+                                val timerActive =
+                                    sleepTimerMode != PlayerSharedViewModel.SleepTimerMode.OFF
+                                androidx.compose.material3.Button(
+                                    onClick = {
+                                        onShowSleepTimerDialog()
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(56.dp),
+                                    interactionSource = timerInteraction,
+                                    shape = RoundedCornerShape(timerCorner),
+                                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                        containerColor = if (timerActive) queueTrayActiveButtonColor else queueTrayInactiveButtonColor,
+                                        contentColor = if (timerActive) queueTrayActiveContentColor else queueTrayInactiveContentColor
+                                    ),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Icon(
+                                        painter = painterResource(id = R.drawable.ic_timer),
+                                        contentDescription = "Sleep Timer",
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
                             }
                         }
                     }

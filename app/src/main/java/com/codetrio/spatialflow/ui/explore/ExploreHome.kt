@@ -46,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -120,6 +121,7 @@ fun ExploreHome(
     val homeSections = homeState.homeSections
     val isLoadingHome = homeState.isLoadingHome
     val isRefreshing = homeState.isRefreshing
+    val homeError = homeState.error
 
     val isLoadingMoreHome by viewModel.isLoadingMoreHome.collectAsStateWithLifecycle()
 
@@ -144,6 +146,7 @@ fun ExploreHome(
         homeSections = homeSections,
         isLoadingHome = isLoadingHome,
         isRefreshing = isRefreshing,
+        homeError = homeError,
         accountVM = accountVM,
         spotifyViewModel = spotifyViewModel,
         effectiveExplorePriority = effectiveExplorePriority,
@@ -188,6 +191,7 @@ fun ExploreHomeContent(
     homeSections: List<HomeSection>,
     isLoadingHome: Boolean,
     isRefreshing: Boolean,
+    homeError: String? = null,
     accountVM: AccountViewModel,
     spotifyViewModel: SpotifyViewModel?,
     effectiveExplorePriority: String,
@@ -340,6 +344,43 @@ fun ExploreHomeContent(
                         )
                     }
 
+                    item(key = "home-yt-fallback", contentType = "yt_fallback") {
+                        if (keyedYtSections.isEmpty()) {
+                            if (isLoadingHome) {
+                                HomeFeedInlineSkeleton()
+                            } else {
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    shape = MaterialTheme.shapes.large,
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = homeError ?: "YouTube Music feed unavailable",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f).padding(end = 12.dp)
+                                        )
+                                        Button(
+                                            onClick = onRefreshHomeFeed,
+                                            shapes = ExpressiveButtonTokens.shapes()
+                                        ) {
+                                            Text("Retry")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     item(key = "home-load-more", contentType = "load_more") {
                         if (isLoadingMoreHome) {
                             Box(
@@ -389,7 +430,7 @@ fun ExploreHomeContent(
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         Text(
-                            text = "No content available",
+                            text = homeError ?: "No content available",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

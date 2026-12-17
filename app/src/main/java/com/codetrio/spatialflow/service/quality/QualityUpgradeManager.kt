@@ -184,7 +184,9 @@ object QualityUpgradeManager {
             }
         } catch (e: Exception) {
             Log.w(TAG, "Error resolving upgrade stream for $videoId: ${e.message}")
-            QualityUpgradeUiState.notifyUpgradeFailed("Upgrade error: ${e.message ?: "network timeout"}")
+            val detail = e.message?.takeIf { it.isNotBlank() && !it.contains("Exception") && it.length <= 64 }
+                ?: "Could not reach lossless sources right now"
+            QualityUpgradeUiState.notifyUpgradeFailed(detail)
         } finally {
             pending.remove(videoId)
             handAsked -= videoId

@@ -92,12 +92,14 @@ private:
     int32_t mChannelCount{2};
     int32_t mBitDepth{16};
     size_t mBytesPerFrame{4};
+    std::atomic<size_t> mBytesPerFrameAtomic{4};
     bool mConvertFloatToInt32{false};
 
     std::atomic<int64_t> mTotalFramesWritten{0};
     std::atomic<int64_t> mTotalFramesRendered{0};
     std::atomic<uint32_t> mUnderflowCount{0};
     std::atomic<bool> mStreamDisconnected{false};
+    std::atomic<bool> mFlushRequested{false};
 
     DisconnectCallback mDisconnectCallback{nullptr};
     oboe::Result mLastOpenResult{oboe::Result::OK};

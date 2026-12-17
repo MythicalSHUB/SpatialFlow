@@ -37,14 +37,14 @@ public:
     size_t write(const uint8_t* __restrict data, size_t bytesToWrite) noexcept {
         if (__builtin_expect(!data || bytesToWrite == 0, 0)) return 0;
 
-        const size_t currentRead = mReadIndex.load(std::memory_order_acquire);
-        const size_t currentWrite = mWriteIndex.load(std::memory_order_relaxed);
-        const size_t availableSpace = mCapacity - (currentWrite - currentRead);
+        const uint64_t currentRead = mReadIndex.load(std::memory_order_acquire);
+        const uint64_t currentWrite = mWriteIndex.load(std::memory_order_relaxed);
+        const size_t availableSpace = mCapacity - static_cast<size_t>(currentWrite - currentRead);
         const size_t toWrite = std::min(bytesToWrite, availableSpace);
 
         if (__builtin_expect(toWrite == 0, 0)) return 0;
 
-        const size_t writePos = currentWrite % mCapacity;
+        const size_t writePos = static_cast<size_t>(currentWrite % mCapacity);
         const size_t firstChunk = std::min(toWrite, mCapacity - writePos);
         std::memcpy(&mBuffer[writePos], data, firstChunk);
 
@@ -64,14 +64,14 @@ public:
     size_t read(uint8_t* __restrict destination, size_t bytesToRead) noexcept {
         if (__builtin_expect(!destination || bytesToRead == 0, 0)) return 0;
 
-        const size_t currentWrite = mWriteIndex.load(std::memory_order_acquire);
-        const size_t currentRead = mReadIndex.load(std::memory_order_relaxed);
-        const size_t availableData = currentWrite - currentRead;
+        const uint64_t currentWrite = mWriteIndex.load(std::memory_order_acquire);
+        const uint64_t currentRead = mReadIndex.load(std::memory_order_relaxed);
+        const size_t availableData = static_cast<size_t>(currentWrite - currentRead);
         const size_t toRead = std::min(bytesToRead, availableData);
 
         if (__builtin_expect(toRead == 0, 0)) return 0;
 
-        const size_t readPos = currentRead % mCapacity;
+        const size_t readPos = static_cast<size_t>(currentRead % mCapacity);
         const size_t firstChunk = std::min(toRead, mCapacity - readPos);
         std::memcpy(destination, &mBuffer[readPos], firstChunk);
 
@@ -85,21 +85,21 @@ public:
     }
 
     /**
-     * Resets the buffer to empty state.
-     * Should only be called when audio stream is stopped/paused or format changes.
+     * Drops buffered bytes safely by advancing read index to write index
+     * rather than zeroing both indices (keeps SPSC invariants intact).
      */
     void reset() noexcept {
-        mReadIndex.store(0, std::memory_order_relaxed);
-        mWriteIndex.store(0, std::memory_order_relaxed);
+        const uint64_t currentWrite = mWriteIndex.load(std::memory_order_acquire);
+        mReadIndex.store(currentWrite, std::memory_order_release);
     }
 
     /**
      * Returns the number of unread bytes currently buffered.
      */
     size_t getAvailableRead() const noexcept {
-        const size_t currentWrite = mWriteIndex.load(std::memory_order_acquire);
-        const size_t currentRead = mReadIndex.load(std::memory_order_relaxed);
-        return (currentWrite >= currentRead) ? (currentWrite - currentRead) : 0;
+        const uint64_t currentWrite = mWriteIndex.load(std::memory_order_acquire);
+        const uint64_t currentRead = mReadIndex.load(std::memory_order_relaxed);
+        return (currentWrite >= currentRead) ? static_cast<size_t>(currentWrite - currentRead) : 0;
     }
 
     /**
@@ -112,9 +112,9 @@ public:
     }
 
     size_t getAvailableWrite() const noexcept {
-        const size_t currentRead = mReadIndex.load(std::memory_order_acquire);
-        const size_t currentWrite = mWriteIndex.load(std::memory_order_relaxed);
-        const size_t used = currentWrite - currentRead;
+        const uint64_t currentRead = mReadIndex.load(std::memory_order_acquire);
+        const uint64_t currentWrite = mWriteIndex.load(std::memory_order_relaxed);
+        const size_t used = static_cast<size_t>(currentWrite - currentRead);
         return (mCapacity > used) ? (mCapacity - used) : 0;
     }
 
@@ -126,7 +126,8 @@ private:
     const size_t mCapacity;
     std::vector<uint8_t> mBuffer;
 
-    // Cache-line isolation (64 bytes) prevents multi-core cache invalidation thrashing
-    alignas(64) std::atomic<size_t> mReadIndex{0};
-    alignas(64) std::atomic<size_t> mWriteIndex{0};
+    // Cache-line isolation (64 bytes) prevents multi-core cache invalidation thrashing;
+    // 64-bit monotonic indices avoid 32-bit modulo wraparound on long sessions.
+    alignas(64) std::atomic<uint64_t> mReadIndex{0};
+    alignas(64) std::atomic<uint64_t> mWriteIndex{0};
 };

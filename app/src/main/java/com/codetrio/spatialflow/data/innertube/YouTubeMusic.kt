@@ -152,8 +152,10 @@ object YouTubeMusic {
 
     suspend fun search(query: String, filter: SearchFilter? = null): Result<SearchResult> = withContext(Dispatchers.IO) {
         runCatching {
-            withTimeout(7000L.milliseconds) {
-                val page = innerTube.searchPage(query, InnerTubePageMapper.toItxSearchFilter(filter))
+            withTimeout(12000L.milliseconds) {
+                val page = InnerTubeBase.withAnonymousFallbackOnAuthError {
+                    innerTube.searchPage(query, InnerTubePageMapper.toItxSearchFilter(filter))
+                }
                 withContext(Dispatchers.Default) {
                     InnerTubePageMapper.toSearchResult(page)
                 }
@@ -163,8 +165,10 @@ object YouTubeMusic {
 
     suspend fun searchContinuation(continuation: String): Result<SearchResult> = withContext(Dispatchers.IO) {
         runCatching {
-            withTimeout(7000L.milliseconds) {
-                val page = innerTube.moreSearchResults(InnerTubePageMapper.resolveContinuation(continuation))
+            withTimeout(12000L.milliseconds) {
+                val page = InnerTubeBase.withAnonymousFallbackOnAuthError {
+                    innerTube.moreSearchResults(InnerTubePageMapper.resolveContinuation(continuation))
+                }
                 withContext(Dispatchers.Default) {
                     SearchResult(
                         items = page.items.map(InnerTubePageMapper::toSearchItem),
@@ -476,7 +480,9 @@ object YouTubeMusic {
     suspend fun home(): Result<HomePage> = withContext(Dispatchers.IO) {
         runCatching {
             withTimeout(15000L.milliseconds) {
-                val page = innerTube.browsePage("FEmusic_home")
+                val page = InnerTubeBase.withAnonymousFallbackOnAuthError {
+                    innerTube.browsePage("FEmusic_home")
+                }
                 withContext(Dispatchers.Default) { InnerTubePageMapper.toHomePage(page) }
             }
         }
@@ -485,7 +491,9 @@ object YouTubeMusic {
     suspend fun homeContinuation(continuation: String): Result<HomePage> = withContext(Dispatchers.IO) {
         runCatching {
             withTimeout(15000L.milliseconds) {
-                val page = innerTube.moreSections(InnerTubePageMapper.resolveContinuation(continuation))
+                val page = InnerTubeBase.withAnonymousFallbackOnAuthError {
+                    innerTube.moreSections(InnerTubePageMapper.resolveContinuation(continuation))
+                }
                 withContext(Dispatchers.Default) { InnerTubePageMapper.toHomePage(page) }
             }
         }
@@ -494,8 +502,10 @@ object YouTubeMusic {
     suspend fun explore(): Result<HomePage> = withContext(Dispatchers.IO) {
         runCatching {
             withTimeout(15000L.milliseconds) {
-                val page = runCatching { innerTube.browsePage("FEmusic_explore") }
-                    .getOrElse { innerTube.charts() }
+                val page = InnerTubeBase.withAnonymousFallbackOnAuthError {
+                    runCatching { innerTube.browsePage("FEmusic_explore") }
+                        .getOrElse { innerTube.charts() }
+                }
                 withContext(Dispatchers.Default) { InnerTubePageMapper.toHomePage(page) }
             }
         }

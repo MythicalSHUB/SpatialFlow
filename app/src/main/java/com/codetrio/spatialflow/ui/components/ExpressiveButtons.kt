@@ -53,32 +53,12 @@ object ExpressiveButtonTokens {
 fun ExpressiveActionButtonGroup(
     modifier: Modifier = Modifier,
     spacing: Dp = 8.dp,
-    expandedRatio: Float = 0.20f,
-    content: ButtonGroupScope.() -> Unit
-) {
-    ButtonGroup(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(spacing),
-        expandedRatio = expandedRatio,
-        overflowIndicator = {},
-        content = content
-    )
-}
-
-fun ButtonGroupScope.expressiveItem(
-    interactionSource: MutableInteractionSource,
-    weight: Float = 1f,
     content: @Composable RowScope.() -> Unit
 ) {
-    customItem(
-        buttonGroupContent = {
-            androidx.compose.foundation.layout.Row(
-                modifier = Modifier
-                    .animateWidth(interactionSource)
-                    .weight(weight),
-                content = content
-            )
-        },
-        menuContent = {}
+    androidx.compose.foundation.layout.Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(spacing),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        content = content
     )
 }

@@ -6,7 +6,10 @@ import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.StreamResolveException
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import java.util.concurrent.ConcurrentHashMap
 
@@ -119,7 +122,7 @@ object InnerTubeXResolver {
                 allowHls = false,
                 allowSabr = false,
                 allowBoundedRange = true,
-                allowProgressive = false,
+                allowProgressive = true,
                 allowWebmVideo = true,
             ),
             quality = AudioQuality.LOW,
@@ -130,6 +133,19 @@ object InnerTubeXResolver {
         val width = stream.videoWidth ?: 0
         val height = stream.videoHeight ?: 0
         val mime = stream.videoMimeType.orEmpty()
+        minted.put(
+            url,
+            Extracted(
+                videoId = videoId,
+                url = url,
+                kbps = (stream.bitrate ?: 0) / 1000,
+                mimeType = mime,
+                loudnessDb = stream.loudnessDb,
+                clientName = stream.clientName.orEmpty(),
+                profileId = stream.profileId,
+                headers = stream.headers,
+            )
+        )
         AppTrackLog.d(
             TAG,
             "video: ${width}x$height $mime ${stream.videoCodecs.orEmpty()} via ${stream.profileId}" +
@@ -189,14 +205,40 @@ object InnerTubeXResolver {
     val sessionGeneration: StateFlow<Int>
         get() = InnerTubeBase.sessionGeneration
 
-    fun headersFor(url: String): Map<String, String>? = minted.get(url)?.headers
+    fun headersFor(url: String): Map<String, String>? =
+        minted.get(url)?.headers ?: findMintedByNormalizedUrl(url)?.headers
 
     fun onRefused(url: String): String? {
-        val refused = minted.remove(url) ?: return null
+        val refused = minted.remove(url) ?: findMintedByNormalizedUrl(url)?.also { entry ->
+            minted.snapshot().forEach { (k, v) -> if (v === entry) minted.remove(k) }
+        } ?: return null
         exclude(refused.videoId, refused.profileId)
         InnerTubeBase.launchIo { runCatching { cipherService.refreshAfterStreamRejection() } }
         return refused.videoId
     }
+
+    fun refreshExpiredStreamSync(failedUrl: String): Pair<android.net.Uri, Map<String, String>>? {
+        val videoId = onRefused(failedUrl) ?: return null
+        val refreshed = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(4500L) {
+                extractAudio(videoId = videoId)
+            }
+        } ?: return null
+        return android.net.Uri.parse(refreshed.url) to refreshed.headers
+    }
+
+    private fun findMintedByNormalizedUrl(url: String): Extracted? {
+        val normalized = stripVolatileRangeParams(url)
+        return minted.snapshot().entries.firstOrNull { (key, _) ->
+            key == url || stripVolatileRangeParams(key) == normalized
+        }?.value
+    }
+
+    private fun stripVolatileRangeParams(url: String): String =
+        url.replace(Regex("([?&])(range|rn)=[^&]*"), "$1")
+            .replace("?&", "?")
+            .replace("&&", "&")
+            .trimEnd('?', '&')
 
     fun exclude(videoId: String, profileId: String) {
         AppTrackLog.w(TAG, "InnerTubeX: $profileId refused $videoId; skipping it for this track", about = videoId)

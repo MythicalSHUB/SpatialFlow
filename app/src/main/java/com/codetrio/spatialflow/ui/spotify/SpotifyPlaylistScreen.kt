@@ -238,7 +238,8 @@ fun SpotifyPlaylistScreen(
                                                 com.codetrio.spatialflow.player.queue.StaticQueue(
                                                     currentTitle = title,
                                                     initialItems = listOf(firstSong),
-                                                    startIndex = 0
+                                                    startIndex = 0,
+                                                    allowRadioHandoff = false
                                                 )
                                             )
                                             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
@@ -267,7 +268,8 @@ fun SpotifyPlaylistScreen(
                                                 com.codetrio.spatialflow.player.queue.StaticQueue(
                                                     currentTitle = "$title (Shuffled)",
                                                     initialItems = listOf(firstSong),
-                                                    startIndex = 0
+                                                    startIndex = 0,
+                                                    allowRadioHandoff = false
                                                 )
                                             )
                                             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
@@ -468,7 +470,8 @@ fun SpotifyPlaylistScreen(
                                             com.codetrio.spatialflow.player.queue.StaticQueue(
                                                 currentTitle = title,
                                                 initialItems = listOf(song),
-                                                startIndex = 0
+                                                startIndex = 0,
+                                                allowRadioHandoff = false
                                             )
                                         )
                                         scope.launch(kotlinx.coroutines.Dispatchers.IO) {

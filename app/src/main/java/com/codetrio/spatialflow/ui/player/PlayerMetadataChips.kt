@@ -348,7 +348,6 @@ fun PlayerPillGroup(
             val isDownloading = currentSongDownloadProgress != null
             val downloadLabel = when {
                 isCurrentSongDownloaded -> "Downloaded"
-                isDownloading -> "Downloading ${currentSongDownloadProgress}%"
                 else -> "Download"
             }
             val downloadIcon: Any = if (isCurrentSongDownloaded) {
@@ -359,7 +358,7 @@ fun PlayerPillGroup(
             PillChip(
                 icon = downloadIcon,
                 label = downloadLabel,
-                isSelected = isCurrentSongDownloaded || isDownloading,
+                isSelected = isCurrentSongDownloaded,
                 progress = if (isDownloading) currentSongDownloadProgress / 100f else null,
                 onClick = {
                     if (currentSong != null && !isCurrentSongDownloaded && !isDownloading) {

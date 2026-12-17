@@ -260,50 +260,6 @@ class MuzoViewModel(application: Application) : AndroidViewModel(application) {
         _sandboxResult.value = null
     }
 
-    fun registerKey(
-        name: String,
-        username: String,
-        email: String,
-        password: String,
-        onResult: (Boolean, String) -> Unit
-    ) {
-        viewModelScope.launch {
-            _isActionLoading.value = true
-            val result = MuzoApiClient.registerAccount(name, username, email, password)
-            _isActionLoading.value = false
-
-            result.onSuccess { account ->
-                MuzoAccountManager.setAccount(getApplication(), account)
-                _actionMessage.value = "Free API Key provisioned and activated!"
-                onResult(true, "Key provisioned successfully! 100 req/day active.")
-                refresh()
-            }.onFailure { error ->
-                val msg = error.message ?: "Failed to provision key"
-                _actionMessage.value = msg
-                onResult(false, msg)
-            }
-        }
-    }
-
-    fun login(username: String, password: String, onResult: (Boolean, String) -> Unit) {
-        viewModelScope.launch {
-            _isActionLoading.value = true
-            val result = MuzoApiClient.loginAccount(username, password)
-            _isActionLoading.value = false
-
-            result.onSuccess { account ->
-                MuzoAccountManager.setAccount(getApplication(), account)
-                _actionMessage.value = "Logged in as ${account.username ?: username}"
-                onResult(true, "Welcome back, ${account.username ?: username}!")
-                refresh()
-            }.onFailure { error ->
-                val msg = error.message ?: "Login failed"
-                _actionMessage.value = msg
-                onResult(false, msg)
-            }
-        }
-    }
-
     fun submitSocialPost(postUrl: String, onResult: (Boolean, String) -> Unit) {
         viewModelScope.launch {
             _isActionLoading.value = true

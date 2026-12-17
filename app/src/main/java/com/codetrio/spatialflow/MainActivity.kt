@@ -1250,6 +1250,8 @@ class MainActivity : AppCompatActivity() {
             try {
                 val client = GitHubReleaseClient("MythicalSHUB", "SpatialFlow")
                 val release = client.latestRelease ?: return@launch
+                getSharedPreferences(UpdateManager.PREFS_NAME, MODE_PRIVATE)
+                    .edit { putLong("last_update_check", System.currentTimeMillis()) }
 
                 val currentVersion = BuildConfig.VERSION_NAME
                 if (VersionUtils.isNewer(release.tagName, currentVersion)) {
@@ -1267,6 +1269,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showUpdateDialog(release: GitHubReleaseClient.ReleaseInfo) {
+        if (supportFragmentManager.isStateSaved || supportFragmentManager.findFragmentByTag("UpdateBottomSheet") != null) {
+            return
+        }
         val sheet = UpdateBottomSheet.newInstance(
             tagName = release.tagName,
             changelog = release.changelog ?: "",
@@ -1284,17 +1289,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun shouldCheckForUpdate(): Boolean {
-        val prefs = getSharedPreferences("update_prefs", MODE_PRIVATE)
+        val prefs = getSharedPreferences(UpdateManager.PREFS_NAME, MODE_PRIVATE)
         if (prefs.getBoolean("update_check_disabled", false)) return false
 
         val lastCheck = prefs.getLong("last_update_check", 0)
         val currentTime = System.currentTimeMillis()
         val oneDayMillis = 24 * 60 * 60 * 1000L
 
-        return if (currentTime - lastCheck > oneDayMillis) {
-            prefs.edit { putLong("last_update_check", currentTime) }
-            true
-        } else false
+        return currentTime - lastCheck > oneDayMillis
     }
 
     private fun startAudioService() {
