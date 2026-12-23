@@ -928,9 +928,11 @@ private class ShareVideoOesEglRenderer(
     private var l1Fbo = 0; private var l1Tex = 0
     private var l2Fbo = 0; private var l2Tex = 0
     private var l3Fbo = 0; private var l3Tex = 0
+    private var l4Fbo = 0; private var l4Tex = 0
     private var l1W = 0; private var l1H = 0
     private var l2W = 0; private var l2H = 0
     private var l3W = 0; private var l3H = 0
+    private var l4W = 0; private var l4H = 0
     private var videoSurfaceTexture: SurfaceTexture? = null
     private var videoSurface: Surface? = null
     private val texMatrix = FloatArray(16)
@@ -1246,13 +1248,25 @@ private class ShareVideoOesEglRenderer(
             GLES20.glVertexAttribPointer(bPos, 2, GLES20.GL_FLOAT, false, 0, quadBuffer)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-            // 2. Dual-Kawase pyramid (matches export DualKawaseBlurEffect identically)
+            // 2. 4-level Dual-Kawase pyramid (matches export DualKawaseBlurEffect identically)
             runKawasePass(down = true, srcTex = l1Tex, dstFbo = l2Fbo, dstW = l2W, dstH = l2H, offset = params.offset1)
             if (params.useLevel3) {
                 runKawasePass(down = true, srcTex = l2Tex, dstFbo = l3Fbo, dstW = l3W, dstH = l3H, offset = params.offset2)
-                if (params.useExtraLevel3Pass) {
-                    runKawasePass(down = false, srcTex = l3Tex, dstFbo = l2Fbo, dstW = l2W, dstH = l2H, offset = params.offset3)
-                    runKawasePass(down = true, srcTex = l2Tex, dstFbo = l3Fbo, dstW = l3W, dstH = l3H, offset = params.offset3)
+                if (params.useLevel4) {
+                    runKawasePass(down = true, srcTex = l3Tex, dstFbo = l4Fbo, dstW = l4W, dstH = l4H, offset = params.offset3)
+                    if (params.extraBounce1Offset > 0f) {
+                        runKawasePass(down = false, srcTex = l4Tex, dstFbo = l3Fbo, dstW = l3W, dstH = l3H, offset = params.extraBounce1Offset)
+                        runKawasePass(down = true, srcTex = l3Tex, dstFbo = l4Fbo, dstW = l4W, dstH = l4H, offset = params.extraBounce1Offset)
+                    }
+                    if (params.extraBounce2Offset > 0f) {
+                        runKawasePass(down = false, srcTex = l4Tex, dstFbo = l3Fbo, dstW = l3W, dstH = l3H, offset = params.extraBounce2Offset)
+                        runKawasePass(down = true, srcTex = l3Tex, dstFbo = l4Fbo, dstW = l4W, dstH = l4H, offset = params.extraBounce2Offset)
+                    }
+                    if (params.extraBounce3Offset > 0f) {
+                        runKawasePass(down = false, srcTex = l4Tex, dstFbo = l3Fbo, dstW = l3W, dstH = l3H, offset = params.extraBounce3Offset)
+                        runKawasePass(down = true, srcTex = l3Tex, dstFbo = l4Fbo, dstW = l4W, dstH = l4H, offset = params.extraBounce3Offset)
+                    }
+                    runKawasePass(down = false, srcTex = l4Tex, dstFbo = l3Fbo, dstW = l3W, dstH = l3H, offset = params.offset3)
                 }
                 runKawasePass(down = false, srcTex = l3Tex, dstFbo = l2Fbo, dstW = l2W, dstH = l2H, offset = params.offset2)
             }
@@ -1388,11 +1402,13 @@ private class ShareVideoOesEglRenderer(
             l1W = newL1W; l1H = newL1H
             l2W = (l1W / 2).coerceAtLeast(32); l2H = (l1H / 2).coerceAtLeast(32)
             l3W = (l2W / 2).coerceAtLeast(24); l3H = (l2H / 2).coerceAtLeast(24)
+            l4W = (l3W / 2).coerceAtLeast(16); l4H = (l3H / 2).coerceAtLeast(16)
             val pair1 = createFboTarget(l1W, l1H); l1Fbo = pair1.first; l1Tex = pair1.second
             val pair2 = createFboTarget(l2W, l2H); l2Fbo = pair2.first; l2Tex = pair2.second
             val pair3 = createFboTarget(l3W, l3H); l3Fbo = pair3.first; l3Tex = pair3.second
+            val pair4 = createFboTarget(l4W, l4H); l4Fbo = pair4.first; l4Tex = pair4.second
         }
-        return l1Fbo != 0 && l2Fbo != 0 && l3Fbo != 0
+        return l1Fbo != 0 && l2Fbo != 0 && l3Fbo != 0 && l4Fbo != 0
     }
 
     private fun createFboTarget(w: Int, h: Int): Pair<Int, Int> {
@@ -1421,7 +1437,9 @@ private class ShareVideoOesEglRenderer(
         if (l2Tex != 0) { GLES20.glDeleteTextures(1, intArrayOf(l2Tex), 0); l2Tex = 0 }
         if (l3Fbo != 0) { GLES20.glDeleteFramebuffers(1, intArrayOf(l3Fbo), 0); l3Fbo = 0 }
         if (l3Tex != 0) { GLES20.glDeleteTextures(1, intArrayOf(l3Tex), 0); l3Tex = 0 }
-        l1W = 0; l1H = 0; l2W = 0; l2H = 0; l3W = 0; l3H = 0
+        if (l4Fbo != 0) { GLES20.glDeleteFramebuffers(1, intArrayOf(l4Fbo), 0); l4Fbo = 0 }
+        if (l4Tex != 0) { GLES20.glDeleteTextures(1, intArrayOf(l4Tex), 0); l4Tex = 0 }
+        l1W = 0; l1H = 0; l2W = 0; l2H = 0; l3W = 0; l3H = 0; l4W = 0; l4H = 0
     }
 
     private fun compileShader(type: Int, src: String): Int? {

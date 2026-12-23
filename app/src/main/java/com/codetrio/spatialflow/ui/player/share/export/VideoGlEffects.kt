@@ -84,9 +84,11 @@ private class DualKawaseBlurProgram(
     private var l1W = 1; private var l1H = 1
     private var l2W = 1; private var l2H = 1
     private var l3W = 1; private var l3H = 1
+    private var l4W = 1; private var l4H = 1
     private var l1Fbo = 0; private var l1Tex = 0
     private var l2Fbo = 0; private var l2Tex = 0
     private var l3Fbo = 0; private var l3Tex = 0
+    private var l4Fbo = 0; private var l4Tex = 0
     private val prevFbo = IntArray(1)
 
     override fun configure(inputWidth: Int, inputHeight: Int): Size {
@@ -98,15 +100,19 @@ private class DualKawaseBlurProgram(
         val newL2H = (newL1H / 2).coerceAtLeast(32)
         val newL3W = (newL2W / 2).coerceAtLeast(24)
         val newL3H = (newL2H / 2).coerceAtLeast(24)
+        val newL4W = (newL3W / 2).coerceAtLeast(16)
+        val newL4H = (newL3H / 2).coerceAtLeast(16)
         if (l1Fbo == 0 || l1W != newL1W || l1H != newL1H) {
             releaseFbos()
             l1W = newL1W; l1H = newL1H
             l2W = newL2W; l2H = newL2H
             l3W = newL3W; l3H = newL3H
+            l4W = newL4W; l4H = newL4H
             GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
             val a = createLinearFbo(l1W, l1H); l1Fbo = a.first; l1Tex = a.second
             val b = createLinearFbo(l2W, l2H); l2Fbo = b.first; l2Tex = b.second
             val c = createLinearFbo(l3W, l3H); l3Fbo = c.first; l3Tex = c.second
+            val d = createLinearFbo(l4W, l4H); l4Fbo = d.first; l4Tex = d.second
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
         }
         return Size(outW, outH)
@@ -121,12 +127,24 @@ private class DualKawaseBlurProgram(
             runPass(downProgram, inputTexId, l1Fbo, l1W, l1H, params.offset1 * 0.5f)
             runPass(downProgram, l1Tex, l2Fbo, l2W, l2H, params.offset1)
 
-            // 2. Optional deeper pyramid levels for creamy frosted glass at higher blur strengths
+            // 2. Deeper 4-level pyramid + extra energy-preserving L3<->L4 bounces (matches preview identically)
             if (params.useLevel3) {
                 runPass(downProgram, l2Tex, l3Fbo, l3W, l3H, params.offset2)
-                if (params.useExtraLevel3Pass) {
-                    runPass(upProgram, l3Tex, l2Fbo, l2W, l2H, params.offset3)
-                    runPass(downProgram, l2Tex, l3Fbo, l3W, l3H, params.offset3)
+                if (params.useLevel4) {
+                    runPass(downProgram, l3Tex, l4Fbo, l4W, l4H, params.offset3)
+                    if (params.extraBounce1Offset > 0f) {
+                        runPass(upProgram, l4Tex, l3Fbo, l3W, l3H, params.extraBounce1Offset)
+                        runPass(downProgram, l3Tex, l4Fbo, l4W, l4H, params.extraBounce1Offset)
+                    }
+                    if (params.extraBounce2Offset > 0f) {
+                        runPass(upProgram, l4Tex, l3Fbo, l3W, l3H, params.extraBounce2Offset)
+                        runPass(downProgram, l3Tex, l4Fbo, l4W, l4H, params.extraBounce2Offset)
+                    }
+                    if (params.extraBounce3Offset > 0f) {
+                        runPass(upProgram, l4Tex, l3Fbo, l3W, l3H, params.extraBounce3Offset)
+                        runPass(downProgram, l3Tex, l4Fbo, l4W, l4H, params.extraBounce3Offset)
+                    }
+                    runPass(upProgram, l4Tex, l3Fbo, l3W, l3H, params.offset3)
                 }
                 runPass(upProgram, l3Tex, l2Fbo, l2W, l2H, params.offset2)
             }
@@ -175,6 +193,8 @@ private class DualKawaseBlurProgram(
         if (l2Tex != 0) { GLES20.glDeleteTextures(1, intArrayOf(l2Tex), 0); l2Tex = 0 }
         if (l3Fbo != 0) { GLES20.glDeleteFramebuffers(1, intArrayOf(l3Fbo), 0); l3Fbo = 0 }
         if (l3Tex != 0) { GLES20.glDeleteTextures(1, intArrayOf(l3Tex), 0); l3Tex = 0 }
+        if (l4Fbo != 0) { GLES20.glDeleteFramebuffers(1, intArrayOf(l4Fbo), 0); l4Fbo = 0 }
+        if (l4Tex != 0) { GLES20.glDeleteTextures(1, intArrayOf(l4Tex), 0); l4Tex = 0 }
     }
 
     override fun release() {

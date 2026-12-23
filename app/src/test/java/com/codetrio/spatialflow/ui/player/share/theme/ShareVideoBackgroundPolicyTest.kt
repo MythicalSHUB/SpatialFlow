@@ -13,25 +13,28 @@ class ShareVideoBackgroundPolicyTest {
         assertFalse(off.enabled)
         assertEquals(0f, off.offset1, 0.0001f)
 
-        val low = ShareVideoBackgroundPolicy.kawaseBlurParamsForStrength(0.15f)
+        val low = ShareVideoBackgroundPolicy.kawaseBlurParamsForStrength(0.20f)
         assertTrue(low.enabled)
-        assertFalse(low.useLevel3)
-        assertTrue(low.offset1 in 0.15f..1.65f)
+        assertTrue(low.useLevel3)
+        assertFalse(low.useLevel4)
+        assertTrue(low.offset1 in 0.25f..2.0f)
 
-        val mid = ShareVideoBackgroundPolicy.kawaseBlurParamsForStrength(0.50f)
-        assertTrue(mid.useLevel3)
-        assertFalse(mid.useExtraLevel3Pass)
+        val mid = ShareVideoBackgroundPolicy.kawaseBlurParamsForStrength(0.60f)
+        assertTrue(mid.useLevel4)
+        assertTrue(mid.extraBounce1Offset > 0f)
+        assertEquals(0f, mid.extraBounce2Offset, 0.0001f)
         assertTrue(mid.offset1 > low.offset1)
-        assertTrue(mid.offset2 in 0f..1.65f)
 
         val full = ShareVideoBackgroundPolicy.kawaseBlurParamsForStrength(1.0f)
-        assertTrue(full.useLevel3)
-        assertTrue(full.useExtraLevel3Pass)
+        assertTrue(full.useLevel4)
+        assertTrue(full.extraBounce1Offset > 0f)
+        assertTrue(full.extraBounce2Offset > 0f)
+        assertTrue(full.extraBounce3Offset > 0f)
         // Strict bilinear-overlap cap guarantees zero box/comb artifacts at max blur
-        assertTrue(full.offset1 <= 1.65f)
-        assertTrue(full.offset2 <= 1.65f)
-        assertTrue(full.offset3 <= 1.65f)
-        assertTrue(full.offset2 >= mid.offset2)
+        assertTrue(full.offset1 <= 2.0f)
+        assertTrue(full.offset2 <= 2.0f)
+        assertTrue(full.offset3 <= 2.0f)
+        assertTrue(full.extraBounce3Offset <= 2.0f)
     }
 
     @Test

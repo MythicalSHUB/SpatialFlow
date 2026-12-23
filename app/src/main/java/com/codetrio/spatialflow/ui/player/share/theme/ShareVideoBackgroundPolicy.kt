@@ -11,10 +11,13 @@ enum class ShareBackdropSource {
 data class KawaseBlurParams(
     val enabled: Boolean,
     val useLevel3: Boolean,
-    val useExtraLevel3Pass: Boolean,
+    val useLevel4: Boolean,
     val offset1: Float,
     val offset2: Float,
     val offset3: Float,
+    val extraBounce1Offset: Float,
+    val extraBounce2Offset: Float,
+    val extraBounce3Offset: Float,
 )
 
 /**
@@ -68,8 +71,10 @@ object ShareVideoBackgroundPolicy {
     }
 
     /**
-     * Maps normalized blur strength (`0f..1f`) to Dual-Kawase pyramid offsets capped cleanly at
-     * `<= 1.65f` so adjacent bilinear taps always overlap (zero box/comb artifacts at any strength).
+     * Maps normalized blur strength (`0f..1f`) to a 4-level Dual-Kawase pyramid (`1/2..1/16`) with
+     * up to 3 extra `L3 <-> L4` energy-preserving bounces for ultra-deep creamy frosted glass at
+     * high strengths. Every offset stays capped at `<= 2.0f` so adjacent bilinear taps overlap cleanly
+     * (zero box/comb artifacts at any slider value).
      */
     fun kawaseBlurParamsForStrength(blurStrength: Float): KawaseBlurParams {
         val s = blurStrength.coerceIn(0f, 1f)
@@ -77,24 +82,33 @@ object ShareVideoBackgroundPolicy {
             return KawaseBlurParams(
                 enabled = false,
                 useLevel3 = false,
-                useExtraLevel3Pass = false,
+                useLevel4 = false,
                 offset1 = 0f,
                 offset2 = 0f,
                 offset3 = 0f,
+                extraBounce1Offset = 0f,
+                extraBounce2Offset = 0f,
+                extraBounce3Offset = 0f,
             )
         }
-        val offset1 = 0.15f + s * 1.45f
-        val useLevel3 = s > 0.20f
-        val offset2 = if (useLevel3) (((s - 0.20f) / 0.80f).coerceIn(0f, 1f) * 1.65f) else 0f
-        val useExtraLevel3Pass = s > 0.55f
-        val offset3 = if (useExtraLevel3Pass) (((s - 0.55f) / 0.45f).coerceIn(0f, 1f) * 1.45f) else 0f
+        val offset1 = 0.25f + s * 1.75f
+        val useLevel3 = s > 0.10f
+        val offset2 = if (useLevel3) (((s - 0.10f) / 0.90f).coerceIn(0f, 1f) * 2.0f) else 0f
+        val useLevel4 = s > 0.28f
+        val offset3 = if (useLevel4) (((s - 0.28f) / 0.72f).coerceIn(0f, 1f) * 2.0f) else 0f
+        val extraBounce1 = if (s > 0.52f) (((s - 0.52f) / 0.48f).coerceIn(0f, 1f) * 2.0f) else 0f
+        val extraBounce2 = if (s > 0.74f) (((s - 0.74f) / 0.26f).coerceIn(0f, 1f) * 2.0f) else 0f
+        val extraBounce3 = if (s > 0.88f) (((s - 0.88f) / 0.12f).coerceIn(0f, 1f) * 2.0f) else 0f
         return KawaseBlurParams(
             enabled = true,
             useLevel3 = useLevel3,
-            useExtraLevel3Pass = useExtraLevel3Pass,
+            useLevel4 = useLevel4,
             offset1 = offset1,
             offset2 = offset2,
             offset3 = offset3,
+            extraBounce1Offset = extraBounce1,
+            extraBounce2Offset = extraBounce2,
+            extraBounce3Offset = extraBounce3,
         )
     }
 }
