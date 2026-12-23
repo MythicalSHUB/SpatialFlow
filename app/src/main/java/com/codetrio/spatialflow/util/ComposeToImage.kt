@@ -31,8 +31,8 @@ import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.lyrics.LyricLine
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.ui.player.LyricsShareImageOptions
-import com.codetrio.spatialflow.ui.player.LyricsShareTextAlign
 import com.codetrio.spatialflow.ui.player.LyricsShareTheme
+import com.codetrio.spatialflow.ui.player.lyrics.resolveSingerAlignments
 import com.codetrio.spatialflow.ui.player.PlayerColorExtractor
 import com.codetrio.spatialflow.util.CanvasFontProvider
 import com.codetrio.spatialflow.util.CanvasFontProvider.applyBody
@@ -190,13 +190,23 @@ object ComposeToImage {
         val lyricsPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = exportLyricsColor
             textSize = lyricsTextSize
-            applyLyrics(weight = 750, width = 105f)
+            if (options.fontKey == "google_sans_flex") {
+                applyLyrics(weight = 750, width = 105f)
+            } else {
+                typeface = android.graphics.Typeface.create(
+                    CanvasFontProvider.getTypefaceForKey(context, options.fontKey),
+                    android.graphics.Typeface.BOLD
+                )
+            }
         }
 
-        val layoutAlignment = when (options.textAlign) {
-            LyricsShareTextAlign.LEFT -> Layout.Alignment.ALIGN_NORMAL
-            LyricsShareTextAlign.CENTER -> Layout.Alignment.ALIGN_CENTER
-            LyricsShareTextAlign.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+        val resolvedAligns = resolveSingerAlignments(lyrics)
+        val layoutAlignment = when {
+            resolvedAligns.isNotEmpty() && resolvedAligns.all { it == androidx.compose.ui.text.style.TextAlign.Center } ->
+                Layout.Alignment.ALIGN_CENTER
+            resolvedAligns.isNotEmpty() && resolvedAligns.all { it == androidx.compose.ui.text.style.TextAlign.End } ->
+                Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_NORMAL
         }
 
         val contentWidth = (cardWidth - (2 * cardPadding)).toInt().coerceAtLeast(100)

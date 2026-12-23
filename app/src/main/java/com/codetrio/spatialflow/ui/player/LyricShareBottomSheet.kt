@@ -15,6 +15,12 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.filled.Add
+import com.codetrio.spatialflow.ui.theme.FontManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -67,11 +73,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.FormatAlignLeft
-import androidx.compose.material.icons.automirrored.filled.FormatAlignRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.FormatAlignCenter
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Share
@@ -235,8 +238,41 @@ fun LyricShareBottomSheet(
         selectedLines.sumOf { it.content.length }
     }
 
-    // Studio Customization State
-    var shareOptions by remember { mutableStateOf(LyricsShareImageOptions()) }
+    // Studio Customization State (persist Share font selection; default to app active font)
+    val sharePrefs = remember(context) {
+        context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+    }
+    var shareOptions by remember {
+        mutableStateOf(
+            LyricsShareImageOptions(
+                fontKey = sharePrefs.getString("share_lyrics_font_key", null)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: FontManager.activeFontKey
+            )
+        )
+    }
+    var customFonts by remember { mutableStateOf<List<FontManager.CustomFontItem>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        customFonts = FontManager.getCustomFontsAsync(context)
+    }
+    val fontImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val res = FontManager.importCustomFontAsync(context, uri)
+                res.onSuccess { item ->
+                    customFonts = FontManager.getCustomFontsAsync(context)
+                    val newKey = "custom_${item.id}"
+                    sharePrefs.edit().putString("share_lyrics_font_key", newKey).apply()
+                    shareOptions = shareOptions.copy(fontKey = newKey)
+                    SnackbarController.showMessage("Imported font: ${item.displayName}")
+                }.onFailure { err ->
+                    SnackbarController.showMessage("Failed to load font: ${err.localizedMessage ?: "Unknown error"}")
+                }
+            }
+        }
+    }
     val isVideoMode = shareOptions.format == LyricsShareFormat.VIDEO
 
     val clipWindow = remember(selectedLines, selectableLyrics, currentSong?.duration, isVideoMode) {
@@ -957,41 +993,12 @@ fun LyricShareBottomSheet(
                                                 }
                                             }
 
-                                            // Alignment + Theme + Art + Mark
+                                            // Theme + Art (alignment is now automatic via singer logic)
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                horizontalArrangement = Arrangement.End,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                    LyricsShareTextAlign.entries.forEach { align ->
-                                                        val checked = shareOptions.textAlign == align
-                                                        val icon = when (align) {
-                                                            LyricsShareTextAlign.LEFT -> Icons.AutoMirrored.Filled.FormatAlignLeft
-                                                            LyricsShareTextAlign.CENTER -> Icons.Default.FormatAlignCenter
-                                                            LyricsShareTextAlign.RIGHT -> Icons.AutoMirrored.Filled.FormatAlignRight
-                                                        }
-                                                        Surface(
-                                                            onClick = {
-                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                shareOptions = shareOptions.copy(textAlign = align)
-                                                            },
-                                                            shape = RoundedCornerShape(if (checked) 12.dp else 8.dp),
-                                                            color = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                            modifier = Modifier.size(36.dp)
-                                                        ) {
-                                                            Box(contentAlignment = Alignment.Center) {
-                                                                Icon(
-                                                                    icon,
-                                                                    contentDescription = align.name,
-                                                                    modifier = Modifier.size(16.dp),
-                                                                    tint = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
-
                                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                     val isFluid = shareOptions.theme == LyricsShareTheme.FLUID
                                                     FilterChip(
@@ -1016,6 +1023,104 @@ fun LyricShareBottomSheet(
                                                         shape = RoundedCornerShape(12.dp),
                                                         modifier = Modifier.height(34.dp)
                                                     )
+                                                }
+                                            }
+
+                                            // App Font Picker (standard + all user-imported custom fonts from FontManager)
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Font",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                LazyRow(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    items(
+                                                        items = FontManager.STANDARD_FONT_OPTIONS,
+                                                        key = { it.key },
+                                                        contentType = { "std_font" }
+                                                    ) { opt ->
+                                                        val selected = shareOptions.fontKey == opt.key
+                                                        val previewFamily = remember(context, opt.key) {
+                                                            FontManager.getFontFamilyForKey(context, opt.key)
+                                                        }
+                                                        FilterChip(
+                                                            selected = selected,
+                                                            onClick = {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                sharePrefs.edit().putString("share_lyrics_font_key", opt.key).apply()
+                                                                shareOptions = shareOptions.copy(fontKey = opt.key)
+                                                            },
+                                                            label = {
+                                                                Text(
+                                                                    text = opt.title,
+                                                                    fontFamily = previewFamily,
+                                                                    maxLines = 1
+                                                                )
+                                                            },
+                                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                                        )
+                                                    }
+                                                    items(
+                                                        items = customFonts,
+                                                        key = { "custom_${it.id}" },
+                                                        contentType = { "custom_font" }
+                                                    ) { custom ->
+                                                        val key = "custom_${custom.id}"
+                                                        val selected = shareOptions.fontKey == key
+                                                        val previewFamily = remember(context, key) {
+                                                            FontManager.getFontFamilyForKey(context, key)
+                                                        }
+                                                        FilterChip(
+                                                            selected = selected,
+                                                            onClick = {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                sharePrefs.edit().putString("share_lyrics_font_key", key).apply()
+                                                                shareOptions = shareOptions.copy(fontKey = key)
+                                                            },
+                                                            label = {
+                                                                Text(
+                                                                    text = custom.displayName,
+                                                                    fontFamily = previewFamily,
+                                                                    maxLines = 1
+                                                                )
+                                                            },
+                                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                                        )
+                                                    }
+                                                    item(key = "import_font", contentType = "import_font") {
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                fontImportLauncher.launch(
+                                                                    arrayOf(
+                                                                        "font/*",
+                                                                        "font/ttf",
+                                                                        "font/otf",
+                                                                        "application/x-font-ttf",
+                                                                        "application/x-font-otf",
+                                                                        "application/octet-stream",
+                                                                        "*/*"
+                                                                    )
+                                                                )
+                                                            },
+                                                            shapes = ExpressiveButtonTokens.shapes(),
+                                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Add,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                            Spacer(Modifier.width(4.dp))
+                                                            Text("Import", maxLines = 1)
+                                                        }
+                                                    }
                                                 }
                                             }
 

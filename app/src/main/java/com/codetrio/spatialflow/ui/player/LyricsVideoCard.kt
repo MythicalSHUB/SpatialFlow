@@ -86,18 +86,31 @@ import com.codetrio.spatialflow.ui.explore.SpatialImage
 import com.codetrio.spatialflow.ui.explore.SpatialImageDefaults
 import com.codetrio.spatialflow.ui.explore.resizeCDN
 import com.codetrio.spatialflow.ui.player.canvas.CanvasArtwork
-import com.codetrio.spatialflow.ui.player.share.VideoLyricLineSpec
-import com.codetrio.spatialflow.ui.player.share.VideoLyricSweepText
-import com.codetrio.spatialflow.ui.player.share.dimmedLyricColorOf
-import com.codetrio.spatialflow.ui.player.share.rememberVideoLyricSweepState
+import com.codetrio.spatialflow.ui.player.lyrics.LyricsMotionSpec
+import com.codetrio.spatialflow.ui.player.lyrics.LyricsMotionTimeline
+import com.codetrio.spatialflow.ui.player.lyrics.SharedShareLyricsLineRow
+import com.codetrio.spatialflow.ui.player.lyrics.buildBracketVisualWords
+import com.codetrio.spatialflow.ui.player.lyrics.buildMainVisualWords
+import com.codetrio.spatialflow.ui.player.lyrics.getLineSweepEndTimeMs
+import com.codetrio.spatialflow.ui.player.lyrics.mergeBackgroundVocalLines
+import com.codetrio.spatialflow.ui.player.lyrics.parseLyricLineParts
+import com.codetrio.spatialflow.ui.player.lyrics.resolveSingerAlignments
 import com.codetrio.spatialflow.ui.player.share.theme.SeasonalShadersGlsl
 import com.codetrio.spatialflow.ui.player.share.theme.ShareFluidEglView
 import com.codetrio.spatialflow.ui.player.share.theme.ShareForegroundEglView
 import com.codetrio.spatialflow.ui.player.share.theme.ShareSeasonalTheme
 import com.codetrio.spatialflow.ui.player.share.theme.seasonalActiveLineFx
+import com.codetrio.spatialflow.ui.theme.FontManager
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexLyricsActive
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexLyricsBackground
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexLyricsSub
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.mutableIntStateOf
 import com.codetrio.spatialflow.util.computeLyricsVideoClipWindow
 import android.graphics.Bitmap
 import androidx.compose.material.icons.Icons
@@ -114,19 +127,11 @@ import kotlin.math.sqrt
 
 // 360 x 640 reference story grid constants
 private const val REF_WIDTH_DP = 360f
-private const val REF_HEIGHT_DP = 640f
-private const val REF_SIDE_DP = 34f
-private const val REF_TOP_DP = 70f
-private const val REF_MARK_BOTTOM_DP = 44f
-private const val REF_MARK_GAP_DP = 28f
-private const val REF_HEADER_GAP_DP = 22f
-private const val REF_LINE_GAP_DP = 2f
-private const val BASE_LYRIC_SP = 23f
-private const val MIN_LYRIC_SP = 12f
-private const val SUBTITLE_SCALE = 0.5f
-private const val SUBTITLE_ALPHA = 0.72f
-private const val REF_WORDS_ROOM_DP =
-    REF_HEIGHT_DP - REF_TOP_DP - REF_MARK_BOTTOM_DP - 16f - REF_MARK_GAP_DP - 38f - REF_HEADER_GAP_DP
+private const val REF_SIDE_DP = 20f
+private const val REF_TOP_DP = 64f
+private const val REF_MARK_BOTTOM_DP = 36f
+private const val REF_MARK_GAP_DP = 14f
+private const val REF_HEADER_GAP_DP = 16f
 
 /**
  * SpatialFlow animated lyrics video card used for both live preview and offscreen MP4 rendering.
@@ -150,7 +155,33 @@ fun LyricsVideoCard(
 ) {
     val context = LocalContext.current
     val sortedLines = remember(selectedLines) {
-        selectedLines.filter { !it.isInterlude && it.content.isNotBlank() }.sortedBy { it.startTimeMs }
+        mergeBackgroundVocalLines(
+            selectedLines.filter { !it.isInterlude && it.content.isNotBlank() }.sortedBy { it.startTimeMs }
+        )
+    }
+    val lineAlignments = remember(sortedLines) {
+        resolveSingerAlignments(sortedLines)
+    }
+    val mainFontFamily = remember(context, options.fontKey) {
+        if (options.fontKey == "google_sans_flex") {
+            GoogleSansFlexLyricsActive
+        } else {
+            FontManager.getFontFamilyForKey(context, options.fontKey)
+        }
+    }
+    val bgFontFamily = remember(context, options.fontKey) {
+        if (options.fontKey == "google_sans_flex") {
+            GoogleSansFlexLyricsBackground
+        } else {
+            FontManager.getFontFamilyForKey(context, options.fontKey)
+        }
+    }
+    val greetingAlign = remember(lineAlignments) {
+        when {
+            lineAlignments.isNotEmpty() && lineAlignments.all { it == TextAlign.Center } -> TextAlign.Center
+            lineAlignments.isNotEmpty() && lineAlignments.all { it == TextAlign.End } -> TextAlign.End
+            else -> TextAlign.Start
+        }
     }
     val clipWindow = remember(sortedLines, allLyrics, currentSong?.duration) {
         computeLyricsVideoClipWindow(
@@ -219,17 +250,6 @@ fun LyricsVideoCard(
         { SeasonalShadersGlsl.clipRelativeTimeSec(posMsProvider(), clipWindow.startMs) }
     }
 
-    val composeTextAlign = when (options.textAlign) {
-        LyricsShareTextAlign.LEFT -> TextAlign.Left
-        LyricsShareTextAlign.CENTER -> TextAlign.Center
-        LyricsShareTextAlign.RIGHT -> TextAlign.Right
-    }
-    val horizontalAlignment = when (options.textAlign) {
-        LyricsShareTextAlign.LEFT -> Alignment.Start
-        LyricsShareTextAlign.CENTER -> Alignment.CenterHorizontally
-        LyricsShareTextAlign.RIGHT -> Alignment.End
-    }
-
     // Lock fontScale = 1f inside the share card so device font settings never alter preview or export
     val baseDensity = LocalDensity.current
     val lockedDensity = remember(baseDensity.density) {
@@ -258,7 +278,6 @@ fun LyricsVideoCard(
         val markBottomDp = (REF_MARK_BOTTOM_DP * unit).dp
         val markGapDp = (REF_MARK_GAP_DP * unit).dp
         val headerGapDp = (REF_HEADER_GAP_DP * unit).dp
-        val lineGapDp = (REF_LINE_GAP_DP * unit).dp
 
         val artSize = (38f * unit).dp
         val artCorner = (38f * 0.22f * unit).dp
@@ -321,78 +340,94 @@ fun LyricsVideoCard(
             )
         }
 
-        // Auto-fit text size across all picked lines (BASE_LYRIC_SP -> MIN_LYRIC_SP)
-        val baseSp = rememberFittedLyricSize(
-            lines = sortedLines,
-            unit = unit,
-            textAlign = composeTextAlign
-        )
-        val mainStyle = remember(baseSp, unit, composeTextAlign) {
-            TextStyle(
-                fontFamily = GoogleSansFlexLyricsActive,
-                fontWeight = FontWeight.Bold,
-                fontSize = (baseSp * unit).sp,
-                lineHeight = ((baseSp * 1.24f) * unit).sp,
-                letterSpacing = (-1f * unit).sp,
-                color = Color.White,
-                textAlign = composeTextAlign
-            )
-        }
-        val readingStyle = remember(baseSp, unit, composeTextAlign) {
-            TextStyle(
-                fontFamily = GoogleSansFlexLyricsSub,
-                fontWeight = FontWeight.Medium,
-                fontSize = (baseSp * SUBTITLE_SCALE * unit).sp,
-                lineHeight = ((baseSp * SUBTITLE_SCALE * 1.32f) * unit).sp,
-                letterSpacing = (-0.3f * unit).sp,
-                color = Color.White.copy(alpha = SUBTITLE_ALPHA),
-                textAlign = composeTextAlign
-            )
-        }
-        val bgStyle = remember(baseSp, unit, composeTextAlign) {
-            TextStyle(
-                fontFamily = GoogleSansFlexLyricsBackground,
-                fontWeight = FontWeight.Medium,
-                fontStyle = FontStyle.Italic,
-                fontSize = (baseSp * 0.65f * unit).sp,
-                lineHeight = ((baseSp * 0.65f * 1.28f) * unit).sp,
-                letterSpacing = (-0.2f * unit).sp,
-                color = Color.White.copy(alpha = 0.72f),
-                textAlign = composeTextAlign
-            )
-        }
-
-        val specs = remember(sortedLines, allLyrics, clipWindow) {
+        // Shared native motion timeline (1:1 curves + interrupted-transition chaining for fast rap)
+        val timeline = remember(sortedLines) { LyricsMotionTimeline(sortedLines) }
+        val lineEndTimes = remember(sortedLines, allLyrics, clipWindow) {
             sortedLines.mapIndexed { idx, line ->
-                val nextMs = sortedLines.getOrNull(idx + 1)?.startTimeMs
+                sortedLines.getOrNull(idx + 1)?.startTimeMs
                     ?: allLyrics.firstOrNull { !it.isInterlude && it.startTimeMs > line.startTimeMs }?.startTimeMs
                     ?: clipWindow.endMs
-                VideoLyricLineSpec(line.content.trim(), line, nextMs, isBackground = line.isBackground)
             }
         }
-        val bgSpecIndexMap = remember(sortedLines) {
-            var cursor = 0
-            sortedLines.map { line ->
-                if (!line.backgroundContent.isNullOrBlank()) cursor++ else -1
+        val parsedParts = remember(sortedLines, lineEndTimes) {
+            sortedLines.mapIndexed { idx, line ->
+                parseLyricLineParts(line, line.startTimeMs, lineEndTimes[idx])
             }
         }
-        val bgSpecs = remember(sortedLines, allLyrics, clipWindow) {
-            sortedLines.mapIndexedNotNull { idx, line ->
-                val bgText = line.backgroundContent?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapIndexedNotNull null
-                val nextMs = sortedLines.getOrNull(idx + 1)?.startTimeMs
-                    ?: allLyrics.firstOrNull { !it.isInterlude && it.startTimeMs > line.startTimeMs }?.startTimeMs
-                    ?: clipWindow.endMs
-                VideoLyricLineSpec(bgText, line, nextMs, isBackground = true)
+        val mainWordLists = remember(parsedParts, sortedLines, lineEndTimes) {
+            sortedLines.mapIndexed { idx, line ->
+                buildMainVisualWords(parsedParts[idx].mainTimingWords, parsedParts[idx].mainContent, line.startTimeMs, lineEndTimes[idx])
             }
         }
-        val sweepState = rememberVideoLyricSweepState(specs = specs, positionMs = posMsProvider)
-        val bgSweepState = rememberVideoLyricSweepState(specs = bgSpecs, positionMs = posMsProvider)
-        val ink = Color.White
-        val unlitInk = dimmedLyricColorOf(ink)
-        val bgInk = Color.White.copy(alpha = 0.78f)
-        val bgUnlitInk = dimmedLyricColorOf(bgInk)
+        val bgWordLists = remember(parsedParts) {
+            parsedParts.map { p ->
+                buildBracketVisualWords(p.bracketTimingWords, p.bracketContent, p.bgStartMs, p.bgEndMs)
+            }
+        }
+        val lineSweepEnds = remember(sortedLines, lineEndTimes) {
+            LongArray(sortedLines.size) { idx ->
+                getLineSweepEndTimeMs(sortedLines[idx], lineEndTimes[idx])
+            }
+        }
 
-        // Centered SongHeader + Lyrics block inside the safe area, SpatialFlow watermark pinned at bottom
+        // Pre-measure line tops deterministically with TextMeasurer so export frame 0 starts anchored
+        val measurer = rememberTextMeasurer()
+        val viewportDensity = LocalDensity.current
+        val lyricsAreaWidthPx = with(viewportDensity) { ((w - 2f * REF_SIDE_DP * unit).coerceAtLeast(1f)).dp.roundToPx() }
+        val lineTopsPx = remember(sortedLines, parsedParts, lineAlignments, mainFontFamily, bgFontFamily, unit, lyricsAreaWidthPx, viewportDensity) {
+            val tops = FloatArray(sortedLines.size)
+            var cursorY = 0f
+            val spacerPx = with(viewportDensity) { (LyricsMotionSpec.SPACER_OTHER_DP * unit).dp.toPx() }
+            val padVertPx = with(viewportDensity) { (LyricsMotionSpec.LINE_PAD_VERT_DP * unit).dp.toPx() } * 2f
+            val bgGapPx = with(viewportDensity) { (4f * unit).dp.toPx() }
+            for (idx in sortedLines.indices) {
+                tops[idx] = cursorY
+                val align = lineAlignments.getOrElse(idx) { TextAlign.Start }
+                val isCenter = align == TextAlign.Center
+                val sidePadDp = if (isCenter) 40f * unit else (LyricsMotionSpec.LINE_PAD_START_DP + LyricsMotionSpec.LINE_PAD_END_DP) * unit
+                val textWidthPx = (lyricsAreaWidthPx - with(viewportDensity) { sidePadDp.dp.roundToPx() }).coerceAtLeast(1)
+                val mainStyle = TextStyle(
+                    fontFamily = mainFontFamily,
+                    fontSize = (LyricsMotionSpec.MAIN_FONT_SP * unit).sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = (LyricsMotionSpec.MAIN_LINE_HEIGHT_SP * unit).sp,
+                    letterSpacing = (LyricsMotionSpec.MAIN_LETTER_SPACING_SP * unit).sp,
+                    textAlign = align,
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                )
+                val p = parsedParts[idx]
+                var h = padVertPx
+                if (p.mainContent.isNotEmpty()) {
+                    h += measurer.measure(p.mainContent, mainStyle, constraints = Constraints(maxWidth = textWidthPx)).size.height
+                }
+                if (p.bracketContent != null && p.isStandaloneBackground) {
+                    val bgStyle = TextStyle(
+                        fontFamily = bgFontFamily,
+                        fontSize = (LyricsMotionSpec.BG_FONT_SP * unit).sp,
+                        fontWeight = FontWeight.Medium,
+                        fontStyle = FontStyle.Italic,
+                        lineHeight = (LyricsMotionSpec.BG_LINE_HEIGHT_SP * unit).sp,
+                        letterSpacing = (LyricsMotionSpec.BG_LETTER_SPACING_SP * unit).sp,
+                        textAlign = align,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    )
+                    h += bgGapPx + measurer.measure(p.bracketContent, bgStyle, constraints = Constraints(maxWidth = textWidthPx)).size.height
+                }
+                cursorY += h + spacerPx
+            }
+            tops
+        }
+        val estimatedTotalContentPx = remember(lineTopsPx, unit, viewportDensity) {
+            (lineTopsPx.lastOrNull() ?: 0f) + with(viewportDensity) { (140f * unit).dp.toPx() }
+        }
+        var lyricsViewportHeightPx by remember { mutableIntStateOf(0) }
+        val anchorOffsetPx = maxOf(
+            lyricsViewportHeightPx * LyricsMotionSpec.ANCHOR_OFFSET_FRACTION,
+            with(viewportDensity) { (LyricsMotionSpec.ANCHOR_OFFSET_MIN_DP * unit).dp.toPx() }
+        )
+        val scratchStates = remember(sortedLines.size) { Array(sortedLines.size) { FloatArray(3) } }
+
+        // SongHeader + Clipped Edge-Faded Shared Lyrics Stage + Optional Greeting + Always-On Watermark
         Layout(
             contents = listOf(
                 {
@@ -416,7 +451,7 @@ fun LyricsVideoCard(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = currentSong?.title ?: "Unknown Track",
-                                fontFamily = GoogleSansFlexLyricsActive,
+                                fontFamily = mainFontFamily,
                                 color = Color.White,
                                 fontSize = titleSize,
                                 fontWeight = FontWeight.Bold,
@@ -426,7 +461,7 @@ fun LyricsVideoCard(
                             )
                             Text(
                                 text = currentSong?.artist ?: "Unknown Artist",
-                                fontFamily = GoogleSansFlexLyricsSub,
+                                fontFamily = bgFontFamily,
                                 color = Color.White.copy(alpha = 0.75f),
                                 fontSize = artistSize,
                                 fontWeight = FontWeight.SemiBold,
@@ -438,83 +473,106 @@ fun LyricsVideoCard(
                     }
                 },
                 {
-                    // 2. All picked lines together (no scrolling, auto-fit)
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(lineGapDp),
-                        horizontalAlignment = horizontalAlignment,
-                        modifier = Modifier.fillMaxWidth()
+                    // 2. Shared native lyrics stage (32.sp * unit, ~1.4x old size, wraps cleanly, zero romanization)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { lyricsViewportHeightPx = it.height }
+                            .clipToBounds()
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .drawWithCache {
+                                val h = size.height
+                                val fadeBrush = if (h > 0f) {
+                                    val topFadePx = (36f * unit).dp.toPx().coerceAtMost(h * 0.14f)
+                                    val botFadePx = (52f * unit).dp.toPx().coerceAtMost(h * 0.20f)
+                                    val topRatio = (topFadePx / h).coerceIn(0f, 0.35f)
+                                    val botRatio = (1f - (botFadePx / h)).coerceIn(topRatio, 1f)
+                                    Brush.verticalGradient(
+                                        0.0f to Color.Transparent,
+                                        topRatio to Color.Black,
+                                        botRatio to Color.Black,
+                                        1.0f to Color.Transparent,
+                                    )
+                                } else null
+                                onDrawWithContent {
+                                    drawContent()
+                                    if (fadeBrush != null) {
+                                        drawRect(brush = fadeBrush, blendMode = BlendMode.DstIn)
+                                    }
+                                }
+                            }
                     ) {
-                        sortedLines.forEachIndexed { idx, line ->
-                            androidx.compose.runtime.key(line.startTimeMs, idx) {
-                                val text = line.content.trim()
-                                val sweepLine = sweepState.lines.getOrNull(idx)
-                                val lineStyle = if (line.isBackground) bgStyle else mainStyle
-                                val lineLitInk = if (line.isBackground) bgInk else ink
-                                val lineUnlitInk = if (line.isBackground) bgUnlitInk else unlitInk
-                                val unlit = remember(text, lineUnlitInk) {
-                                    AnnotatedString(text, spanStyle = SpanStyle(color = lineUnlitInk))
-                                }
-                                val lit = remember(text, lineLitInk) {
-                                    AnnotatedString(text, spanStyle = SpanStyle(color = lineLitInk))
-                                }
-                                val fxModifier = if (seasonalTheme.activeLineGlowColor != null || seasonalTheme.sparkleEnabled) {
-                                    Modifier.seasonalActiveLineFx(
-                                        glowColor = seasonalTheme.activeLineGlowColor,
-                                        sparkleEnabled = seasonalTheme.sparkleEnabled,
-                                        lineStartMs = line.startTimeMs,
-                                        lineIndex = idx,
-                                        seed = seasonalTheme.seed,
-                                        activeStrengthProvider = { sweepLine?.activeZoom?.floatValue ?: 0f },
-                                        positionMsProvider = posMsProvider,
-                                    )
-                                } else {
-                                    Modifier
-                                }
-                                if (sweepLine != null) {
-                                    VideoLyricSweepText(
-                                        line = sweepLine,
-                                        unlitText = unlit,
-                                        litText = lit,
-                                        style = lineStyle,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .then(fxModifier)
-                                    )
-                                } else {
-                                    Text(
-                                        text = text,
-                                        style = lineStyle,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .then(fxModifier)
-                                    )
-                                }
-
-                                if (!line.backgroundContent.isNullOrBlank()) {
-                                    val bgText = line.backgroundContent.trim()
-                                    val bgIdx = bgSpecIndexMap.getOrElse(idx) { -1 }
-                                    val bgSweepLine = if (bgIdx >= 0) bgSweepState.lines.getOrNull(bgIdx) else null
-                                    val bgUnlit = remember(bgText, bgUnlitInk) {
-                                        AnnotatedString(bgText, spanStyle = SpanStyle(color = bgUnlitInk))
-                                    }
-                                    val bgLit = remember(bgText, bgInk) {
-                                        AnnotatedString(bgText, spanStyle = SpanStyle(color = bgInk))
-                                    }
-                                    if (bgSweepLine != null) {
-                                        VideoLyricSweepText(
-                                            line = bgSweepLine,
-                                            unlitText = bgUnlit,
-                                            litText = bgLit,
-                                            style = bgStyle,
-                                            modifier = Modifier.fillMaxWidth()
+                        val posSnapshot = posMsProvider()
+                        val activeIdx = timeline.activeIndexAt(posSnapshot)
+                        val maxScrollPx = (estimatedTotalContentPx - lyricsViewportHeightPx.toFloat()).coerceAtLeast(0f)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    val scrollPx = timeline.scrollOffsetPxAt(posMsProvider(), lineTopsPx, anchorOffsetPx, maxScrollPx)
+                                    translationY = -scrollPx
+                                },
+                            verticalArrangement = Arrangement.spacedBy((LyricsMotionSpec.SPACER_OTHER_DP * unit).dp)
+                        ) {
+                            sortedLines.forEachIndexed { idx, line ->
+                                androidx.compose.runtime.key(line.startTimeMs, idx) {
+                                    val p = parsedParts[idx]
+                                    val lineState = scratchStates[idx]
+                                    timeline.evaluateLineStateAt(idx, posSnapshot, lineState)
+                                    val isVisuallyActive = idx == activeIdx ||
+                                        (lineSweepEnds[idx] > line.startTimeMs && posSnapshot in line.startTimeMs until lineSweepEnds[idx])
+                                    val isBracketActive = posSnapshot in
+                                        (p.bgStartMs - LyricsMotionSpec.BG_ACTIVE_LEAD_MS)..(p.bgEndMs + LyricsMotionSpec.BG_ACTIVE_TAIL_MS)
+                                    val fxModifier = if (seasonalTheme.activeLineGlowColor != null || seasonalTheme.sparkleEnabled) {
+                                        Modifier.seasonalActiveLineFx(
+                                            glowColor = seasonalTheme.activeLineGlowColor,
+                                            sparkleEnabled = seasonalTheme.sparkleEnabled,
+                                            lineStartMs = line.startTimeMs,
+                                            lineIndex = idx,
+                                            seed = seasonalTheme.seed,
+                                            activeStrengthProvider = {
+                                                timeline.evaluateLineStateAt(idx, posMsProvider(), lineState)
+                                                ((lineState[0] - LyricsMotionSpec.ALPHA_FUTURE_OTHER) /
+                                                    (LyricsMotionSpec.ALPHA_ACTIVE - LyricsMotionSpec.ALPHA_FUTURE_OTHER)).coerceIn(0f, 1f)
+                                            },
+                                            positionMsProvider = posMsProvider,
                                         )
                                     } else {
-                                        Text(
-                                            text = bgText,
-                                            style = bgStyle,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
+                                        Modifier
                                     }
+
+                                    SharedShareLyricsLineRow(
+                                        line = line,
+                                        parts = p,
+                                        visualWords = mainWordLists[idx],
+                                        bracketVisualWords = bgWordLists[idx],
+                                        lineTextAlign = lineAlignments.getOrElse(idx) { TextAlign.Start },
+                                        isKaraoke = line.isWordByWord && line.words.isNotEmpty(),
+                                        isVisuallyActive = isVisuallyActive,
+                                        isBracketActive = isBracketActive,
+                                        bgVocalProgressProvider = {
+                                            timeline.bgVocalProgressAt(posMsProvider(), p.bgStartMs, p.bgEndMs, p.isStandaloneBackground)
+                                        },
+                                        alphaProvider = {
+                                            timeline.evaluateLineStateAt(idx, posMsProvider(), lineState)
+                                            lineState[0]
+                                        },
+                                        scaleProvider = {
+                                            timeline.evaluateLineStateAt(idx, posMsProvider(), lineState)
+                                            lineState[1]
+                                        },
+                                        translationYProvider = {
+                                            timeline.staggerLagPxAt(posMsProvider(), idx, lineTopsPx, anchorOffsetPx, maxScrollPx)
+                                        },
+                                        blurDp = lineState[2],
+                                        mainFontFamily = mainFontFamily,
+                                        bgFontFamily = bgFontFamily,
+                                        unit = unit,
+                                        contentColor = Color.White,
+                                        density = viewportDensity,
+                                        currentPositionMsProvider = posMsProvider,
+                                        activeLineFx = fxModifier,
+                                    )
                                 }
                             }
                         }
@@ -535,7 +593,7 @@ fun LyricsVideoCard(
                         Spacer(Modifier.width(badgeGap))
                         Text(
                             text = "SpatialFlow",
-                            fontFamily = GoogleSansFlexLyricsActive,
+                            fontFamily = mainFontFamily,
                             color = Color.White,
                             fontSize = badgeFontSize,
                             fontWeight = FontWeight.Bold,
@@ -548,12 +606,12 @@ fun LyricsVideoCard(
                     if (trimmedGreeting.isNotEmpty()) {
                         Text(
                             text = trimmedGreeting,
-                            fontFamily = GoogleSansFlexLyricsActive,
+                            fontFamily = mainFontFamily,
                             color = seasonalTheme.activeLineGlowColor ?: Color.White,
                             fontSize = greetingSize,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = (-0.2f * unit).sp,
-                            textAlign = composeTextAlign,
+                            textAlign = greetingAlign,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
@@ -579,7 +637,6 @@ fun LyricsVideoCard(
             val loose = Constraints(maxWidth = contentW)
 
             val header = headerPart.first().measure(loose)
-            val words = wordsPart.first().measure(loose)
             val mark = markPart.first().measure(loose)
             val greeting = greetingPart.first().measure(loose)
 
@@ -592,13 +649,16 @@ fun LyricsVideoCard(
             }
             val gap = headerGapDp.roundToPx()
             val areaTop = topDp.roundToPx()
-            val areaBottom = greetingTop - markGapDp.roundToPx()
-            val block = header.height + gap + words.height
-            val top = areaTop + ((areaBottom - areaTop - block) / 2).coerceAtLeast(0)
+            val areaBottom = (greetingTop - markGapDp.roundToPx()).coerceAtLeast(areaTop + header.height + gap + 1)
+            val wordsTop = areaTop + header.height + gap
+            val wordsMaxH = (areaBottom - wordsTop).coerceAtLeast(1)
+            val words = wordsPart.first().measure(
+                Constraints(minWidth = contentW, maxWidth = contentW, minHeight = wordsMaxH, maxHeight = wordsMaxH)
+            )
 
             layout(constraints.maxWidth, constraints.maxHeight) {
-                header.place(side, top)
-                words.place(side, top + header.height + gap)
+                header.place(side, areaTop)
+                words.place(side, wordsTop)
                 if (hasGreeting) {
                     greeting.place(side, greetingTop)
                 }
@@ -618,56 +678,6 @@ fun LyricsVideoCard(
             )
         }
     }
-    }
-}
-
-@Composable
-private fun rememberFittedLyricSize(
-    lines: List<LyricLine>,
-    unit: Float,
-    textAlign: TextAlign
-): Float {
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    return remember(lines, unit, textAlign, density) {
-        val widthPx = with(density) { ((REF_WIDTH_DP - REF_SIDE_DP * 2f) * unit).dp.roundToPx() }.coerceAtLeast(1)
-        val roomPx = with(density) { (REF_WORDS_ROOM_DP * unit).dp.toPx() }.coerceAtLeast(1f)
-        val lineGapPx = with(density) { (REF_LINE_GAP_DP * unit).dp.toPx() }
-
-        fun heightAt(spSize: Float): Float {
-            val main = TextStyle(
-                fontFamily = GoogleSansFlexLyricsActive,
-                fontWeight = FontWeight.Bold,
-                fontSize = (spSize * unit).sp,
-                lineHeight = ((spSize * 1.24f) * unit).sp,
-                letterSpacing = (-1f * unit).sp,
-                textAlign = textAlign
-            )
-            val sub = TextStyle(
-                fontFamily = GoogleSansFlexLyricsSub,
-                fontWeight = FontWeight.Medium,
-                fontSize = (spSize * SUBTITLE_SCALE * unit).sp,
-                lineHeight = ((spSize * SUBTITLE_SCALE * 1.32f) * unit).sp,
-                letterSpacing = (-0.3f * unit).sp,
-                textAlign = textAlign
-            )
-            var total = 0f
-            lines.forEach { line ->
-                total += measurer.measure(line.content.trim(), main, constraints = Constraints(maxWidth = widthPx)).size.height
-                if (!line.backgroundContent.isNullOrBlank()) {
-                    total += measurer.measure(line.backgroundContent.trim(), sub, constraints = Constraints(maxWidth = widthPx)).size.height
-                }
-            }
-            return total + lineGapPx * (lines.size - 1).coerceAtLeast(0)
-        }
-
-        val full = heightAt(BASE_LYRIC_SP)
-        if (full <= roomPx) return@remember BASE_LYRIC_SP
-        var size = (BASE_LYRIC_SP * sqrt(roomPx / full)).coerceAtLeast(MIN_LYRIC_SP)
-        while (size > MIN_LYRIC_SP && heightAt(size) > roomPx) {
-            size -= 1f
-        }
-        size
     }
 }
 

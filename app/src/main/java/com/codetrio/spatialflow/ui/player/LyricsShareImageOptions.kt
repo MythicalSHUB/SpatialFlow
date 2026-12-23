@@ -21,18 +21,12 @@ enum class LyricsShareTheme(val displayName: String) {
     STATIC("Static Theme")
 }
 
-enum class LyricsShareTextAlign(val displayName: String) {
-    LEFT("Left"),
-    CENTER("Center"),
-    RIGHT("Right")
-}
-
 data class LyricsShareImageOptions(
     val format: LyricsShareFormat = LyricsShareFormat.IMAGE,
     val videoQuality: LyricsVideoQuality = LyricsVideoQuality.FHD_1080P,
     val aspectRatio: LyricsShareAspectRatio = LyricsShareAspectRatio.SQUARE_1_1,
     val theme: LyricsShareTheme = LyricsShareTheme.FLUID,
-    val textAlign: LyricsShareTextAlign = LyricsShareTextAlign.LEFT,
+    val fontKey: String = "google_sans_flex",
     val blurRadius: Float = 24f,
     val backgroundDim: Float = 1.0f,
     val showArtwork: Boolean = true,

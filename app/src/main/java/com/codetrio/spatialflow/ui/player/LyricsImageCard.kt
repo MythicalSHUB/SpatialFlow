@@ -47,6 +47,8 @@ import com.codetrio.spatialflow.ui.explore.ImageSemanticSize
 import com.codetrio.spatialflow.ui.explore.SpatialImage
 import com.codetrio.spatialflow.ui.explore.SpatialImageDefaults
 import com.codetrio.spatialflow.ui.explore.resizeCDN
+import com.codetrio.spatialflow.ui.player.lyrics.resolveSingerAlignments
+import com.codetrio.spatialflow.ui.theme.FontManager
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexLyrics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -94,10 +96,18 @@ fun LyricsImageCard(
         }
     }
 
-    val composeTextAlign = when (options.textAlign) {
-        LyricsShareTextAlign.LEFT -> TextAlign.Left
-        LyricsShareTextAlign.CENTER -> TextAlign.Center
-        LyricsShareTextAlign.RIGHT -> TextAlign.Right
+    val selectedFontFamily = remember(context, options.fontKey) {
+        if (options.fontKey == "google_sans_flex") {
+            GoogleSansFlexLyrics
+        } else {
+            FontManager.getFontFamilyForKey(context, options.fontKey)
+        }
+    }
+    val lineAlignments = remember(selectedLines) { resolveSingerAlignments(selectedLines) }
+    val composeTextAlign = when {
+        lineAlignments.isNotEmpty() && lineAlignments.all { it == TextAlign.Center } -> TextAlign.Center
+        lineAlignments.isNotEmpty() && lineAlignments.all { it == TextAlign.End } -> TextAlign.End
+        else -> TextAlign.Start
     }
 
     BoxWithConstraints(
@@ -200,7 +210,7 @@ fun LyricsImageCard(
                         fontSize = responsiveFontSize,
                         lineHeight = responsiveLineHeight,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = GoogleSansFlexLyrics
+                        fontFamily = selectedFontFamily
                     ),
                     color = Color.White,
                     textAlign = composeTextAlign,

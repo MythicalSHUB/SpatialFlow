@@ -181,7 +181,7 @@ object TtmlParser {
                                 isWordByWord = words.isNotEmpty(),
                                 words = words,
                                 isBackground = isLineBg,
-                                agent = agentAttr,
+                                agent = agentAttr?.trim()?.takeIf { it.isNotEmpty() },
                                 isRightAligned = isRightAligned
                             )
                         )
@@ -339,7 +339,7 @@ object TtmlParser {
                                 isWordByWord = words.isNotEmpty(),
                                 words = words,
                                 isBackground = isLineBg,
-                                agent = agentAttr,
+                                agent = agentAttr?.trim()?.takeIf { it.isNotEmpty() },
                                 isRightAligned = isRightAligned
                             )
                         )
