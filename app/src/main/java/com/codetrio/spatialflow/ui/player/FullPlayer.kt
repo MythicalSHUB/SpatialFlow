@@ -1672,6 +1672,7 @@ fun FullPlayer(
                     initialLine = selectedLyricForShare!!,
                     canvasArtwork = canvasArtwork,
                     flightSource = flightSourceForShare,
+                    isVideoModeActive = isVideoModeEnabled,
                     onDismiss = {
                         selectedLyricForShare = null
                         flightSourceForShare = null

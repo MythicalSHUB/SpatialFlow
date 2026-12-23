@@ -7,13 +7,16 @@ import android.opengl.EGLConfig
 import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
+import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLUtils
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.view.Choreographer
+import android.view.Surface
 import android.view.TextureView
+import kotlin.math.abs
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -796,6 +799,420 @@ private class ShareForegroundEglRenderer(
     }
 
     private fun releaseGl() {
+        if (program != 0) {
+            GLES20.glDeleteProgram(program)
+            program = 0
+        }
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglDestroySurface(eglDisplay, eglSurface)
+                eglSurface = EGL14.EGL_NO_SURFACE
+            }
+            if (eglContext != EGL14.EGL_NO_CONTEXT) {
+                EGL14.eglDestroyContext(eglDisplay, eglContext)
+                eglContext = EGL14.EGL_NO_CONTEXT
+            }
+            EGL14.eglTerminate(eglDisplay)
+            eglDisplay = EGL14.EGL_NO_DISPLAY
+        }
+    }
+}
+
+/**
+ * Single-TextureView preview host for YouTube video backgrounds using `GL_TEXTURE_EXTERNAL_OES`
+ * (`samplerExternalOES`) inside the shared GLSL ES 2.0 video shader body.
+ *
+ * ExoPlayer renders video directly onto the [Surface] emitted by [onVideoSurfaceChanged] — zero
+ * hidden stacked `VideoSurface`, zero downscaling of video frames, calm readability dim + light
+ * warm seasonal tint + 2 procedural back snow layers in one pass.
+ */
+@Composable
+internal fun ShareVideoOesEglView(
+    videoAspect: Float,
+    dimFactor: Float,
+    tintColor: Color,
+    tintStrength: Float,
+    snowBackStrength: Float,
+    seed: Float,
+    timeSecondsProvider: () -> Float,
+    onVideoSurfaceChanged: (Surface?) -> Unit,
+    modifier: Modifier = Modifier,
+    isActive: Boolean = true,
+) {
+    val latestAspect = rememberUpdatedState(videoAspect)
+    val latestDim = rememberUpdatedState(dimFactor)
+    val latestTint = rememberUpdatedState(tintColor)
+    val latestTintStrength = rememberUpdatedState(tintStrength)
+    val latestSnow = rememberUpdatedState(snowBackStrength)
+    val latestSeed = rememberUpdatedState(seed)
+    val latestTime = rememberUpdatedState(timeSecondsProvider)
+    val latestSurfaceCb = rememberUpdatedState(onVideoSurfaceChanged)
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val renderer = remember {
+        ShareVideoOesEglRenderer(
+            aspectProvider = { latestAspect.value },
+            dimProvider = { latestDim.value },
+            tintProvider = { latestTint.value },
+            tintStrengthProvider = { latestTintStrength.value },
+            snowProvider = { latestSnow.value },
+            seedProvider = { latestSeed.value },
+            timeSecondsProvider = { latestTime.value() },
+            surfaceCallback = { latestSurfaceCb.value(it) },
+        )
+    }
+
+    LaunchedEffect(videoAspect, dimFactor, tintColor, tintStrength, snowBackStrength, seed) {
+        renderer.markDirty()
+    }
+
+    DisposableEffect(lifecycleOwner, isActive, renderer) {
+        fun syncRunning(resumed: Boolean) {
+            renderer.setRunning(isActive && resumed)
+        }
+        val observer = LifecycleEventObserver { _, _ ->
+            syncRunning(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        syncRunning(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            renderer.setRunning(false)
+        }
+    }
+
+    DisposableEffect(renderer) {
+        onDispose { renderer.shutdown() }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            TextureView(ctx).apply {
+                isOpaque = true
+                surfaceTextureListener = renderer
+            }
+        },
+        modifier = modifier,
+    )
+}
+
+private class ShareVideoOesEglRenderer(
+    private val aspectProvider: () -> Float,
+    private val dimProvider: () -> Float,
+    private val tintProvider: () -> Color,
+    private val tintStrengthProvider: () -> Float,
+    private val snowProvider: () -> Float,
+    private val seedProvider: () -> Float,
+    private val timeSecondsProvider: () -> Float,
+    private val surfaceCallback: (Surface?) -> Unit,
+) : TextureView.SurfaceTextureListener {
+
+    private var glThread: HandlerThread? = null
+    private var glHandler: Handler? = null
+    private val mainHandler = Handler(android.os.Looper.getMainLooper())
+
+    private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+    private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+    private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var program = 0
+    private var oesTexId = 0
+    private var videoSurfaceTexture: SurfaceTexture? = null
+    private var videoSurface: Surface? = null
+    private val texMatrix = FloatArray(16)
+    @Volatile private var hasNewVideoFrame = false
+
+    private var width = 1
+    private var height = 1
+
+    private var locPos = -1
+    private var locVideoTex = -1
+    private var locTexMatrix = -1
+    private var locRes = -1
+    private var locTime = -1
+    private var locCropScale = -1
+    private var locDim = -1
+    private var locTint = -1
+    private var locTintStrength = -1
+    private var locSnowBack = -1
+    private var locSeed = -1
+
+    private val running = AtomicBoolean(false)
+    private val dirty = AtomicBoolean(true)
+    private var surfaceReady = false
+    private var frameScheduled = false
+    private var destroyed = false
+
+    private val quadBuffer: FloatBuffer = ByteBuffer
+        .allocateDirect(8 * 4)
+        .order(ByteOrder.nativeOrder())
+        .asFloatBuffer()
+        .apply {
+            put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
+            position(0)
+        }
+
+    private val frameCallback = Choreographer.FrameCallback {
+        frameScheduled = false
+        if (!surfaceReady || destroyed) return@FrameCallback
+        if (running.get() || dirty.compareAndSet(true, false) || hasNewVideoFrame) {
+            drawSingleFrame()
+        }
+        if (running.get()) scheduleNextFrame()
+    }
+
+    private fun ensureThread(): Handler {
+        glHandler?.let { return it }
+        val thread = HandlerThread("ShareVideoOesEgl").apply { start() }
+        return Handler(thread.looper).also {
+            glThread = thread
+            glHandler = it
+        }
+    }
+
+    fun setRunning(shouldRun: Boolean) {
+        running.set(shouldRun)
+        val h = glHandler ?: return
+        h.post {
+            if (destroyed || !surfaceReady) return@post
+            if (shouldRun) {
+                scheduleNextFrame()
+            } else {
+                Choreographer.getInstance().removeFrameCallback(frameCallback)
+                frameScheduled = false
+                if (dirty.compareAndSet(true, false)) drawSingleFrame()
+            }
+        }
+    }
+
+    fun markDirty() {
+        dirty.set(true)
+        val h = glHandler ?: return
+        h.post {
+            if (destroyed || !surfaceReady) return@post
+            if (!frameScheduled) scheduleNextFrame()
+        }
+    }
+
+    fun shutdown() {
+        running.set(false)
+        mainHandler.post { surfaceCallback(null) }
+        val h = glHandler
+        val t = glThread
+        if (h != null) {
+            h.post {
+                destroyed = true
+                Choreographer.getInstance().removeFrameCallback(frameCallback)
+                frameScheduled = false
+                releaseGl()
+                t?.quitSafely()
+            }
+        } else {
+            destroyed = true
+        }
+        glHandler = null
+        glThread = null
+    }
+
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, w: Int, h: Int) {
+        destroyed = false
+        width = w.coerceAtLeast(1)
+        height = h.coerceAtLeast(1)
+        ensureThread().post {
+            if (destroyed) return@post
+            // Video stays at 100% full output resolution
+            surface.setDefaultBufferSize(width, height)
+            if (!initEgl(surface) || !initProgram()) {
+                releaseGl()
+                return@post
+            }
+            val ids = IntArray(1)
+            GLES20.glGenTextures(1, ids, 0)
+            oesTexId = ids[0]
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+            val st = SurfaceTexture(oesTexId).apply {
+                setOnFrameAvailableListener {
+                    hasNewVideoFrame = true
+                    markDirty()
+                }
+            }
+            val outSurface = Surface(st)
+            videoSurfaceTexture = st
+            videoSurface = outSurface
+            surfaceReady = true
+            android.opengl.Matrix.setIdentityM(texMatrix, 0)
+            mainHandler.post { if (!destroyed) surfaceCallback(outSurface) }
+            if (running.get()) scheduleNextFrame()
+        }
+    }
+
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, w: Int, h: Int) {
+        width = w.coerceAtLeast(1)
+        height = h.coerceAtLeast(1)
+        glHandler?.post {
+            if (destroyed || !surfaceReady) return@post
+            surface.setDefaultBufferSize(width, height)
+            drawSingleFrame()
+        }
+    }
+
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        running.set(false)
+        mainHandler.post { surfaceCallback(null) }
+        glHandler?.post {
+            surfaceReady = false
+            Choreographer.getInstance().removeFrameCallback(frameCallback)
+            frameScheduled = false
+            releaseGl()
+        }
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+
+    private fun scheduleNextFrame() {
+        if (frameScheduled || destroyed || !surfaceReady) return
+        frameScheduled = true
+        Choreographer.getInstance().postFrameCallback(frameCallback)
+    }
+
+    private fun initEgl(surface: SurfaceTexture): Boolean {
+        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        if (eglDisplay == EGL14.EGL_NO_DISPLAY) return false
+        val version = IntArray(2)
+        if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) return false
+        val configAttribs = intArrayOf(
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_RED_SIZE, 8,
+            EGL14.EGL_GREEN_SIZE, 8,
+            EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_NONE
+        )
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val numConfigs = IntArray(1)
+        if (!EGL14.eglChooseConfig(eglDisplay, configAttribs, 0, configs, 0, 1, numConfigs, 0) || numConfigs[0] == 0) {
+            return false
+        }
+        val config = configs[0] ?: return false
+        eglContext = EGL14.eglCreateContext(
+            eglDisplay, config, EGL14.EGL_NO_CONTEXT,
+            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
+        )
+        if (eglContext == EGL14.EGL_NO_CONTEXT) return false
+        eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, config, surface, intArrayOf(EGL14.EGL_NONE), 0)
+        if (eglSurface == EGL14.EGL_NO_SURFACE) return false
+        return EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+    }
+
+    private fun initProgram(): Boolean {
+        val vs = compileShader(GLES20.GL_VERTEX_SHADER, SeasonalShadersGlsl.SHARE_QUAD_VERTEX_SHADER) ?: return false
+        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, SeasonalShadersGlsl.SHARE_VIDEO_OES_FRAGMENT_SHADER) ?: run {
+            GLES20.glDeleteShader(vs)
+            return false
+        }
+        val prog = GLES20.glCreateProgram()
+        GLES20.glAttachShader(prog, vs)
+        GLES20.glAttachShader(prog, fs)
+        GLES20.glLinkProgram(prog)
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, status, 0)
+        if (status[0] == 0) {
+            Log.e(TAG, "Video OES GL link failed: ${GLES20.glGetProgramInfoLog(prog)}")
+            GLES20.glDeleteProgram(prog)
+            return false
+        }
+        program = prog
+        locPos = GLES20.glGetAttribLocation(prog, "aFramePosition")
+        locVideoTex = GLES20.glGetUniformLocation(prog, "u_videoTex")
+        locTexMatrix = GLES20.glGetUniformLocation(prog, "u_texMatrix")
+        locRes = GLES20.glGetUniformLocation(prog, "u_resolution")
+        locTime = GLES20.glGetUniformLocation(prog, "u_time")
+        locCropScale = GLES20.glGetUniformLocation(prog, "u_cropScale")
+        locDim = GLES20.glGetUniformLocation(prog, "u_dimFactor")
+        locTint = GLES20.glGetUniformLocation(prog, "u_tintColor")
+        locTintStrength = GLES20.glGetUniformLocation(prog, "u_tintStrength")
+        locSnowBack = GLES20.glGetUniformLocation(prog, "u_snowBackStrength")
+        locSeed = GLES20.glGetUniformLocation(prog, "u_seed")
+        return true
+    }
+
+    private fun drawSingleFrame() {
+        if (!surfaceReady || program == 0 || eglSurface == EGL14.EGL_NO_SURFACE) return
+        val st = videoSurfaceTexture
+        if (st != null && hasNewVideoFrame) {
+            hasNewVideoFrame = false
+            runCatching {
+                st.updateTexImage()
+                st.getTransformMatrix(texMatrix)
+            }
+        }
+
+        val viewAspect = width.toFloat() / height.toFloat().coerceAtLeast(1f)
+        val vAspect = aspectProvider().coerceAtLeast(0.1f)
+        val cropSx: Float
+        val cropSy: Float
+        if (abs(viewAspect - vAspect) < 0.002f) {
+            cropSx = 1f; cropSy = 1f
+        } else if (vAspect > viewAspect) {
+            cropSx = vAspect / viewAspect; cropSy = 1f
+        } else {
+            cropSx = 1f; cropSy = viewAspect / vAspect
+        }
+
+        val tint = tintProvider()
+        GLES20.glViewport(0, 0, width, height)
+        GLES20.glUseProgram(program)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
+        GLES20.glUniform1i(locVideoTex, 0)
+        GLES20.glUniformMatrix4fv(locTexMatrix, 1, false, texMatrix, 0)
+        GLES20.glUniform2f(locRes, width.toFloat(), height.toFloat())
+        GLES20.glUniform1f(locTime, timeSecondsProvider())
+        GLES20.glUniform2f(locCropScale, cropSx, cropSy)
+        GLES20.glUniform1f(locDim, dimProvider())
+        GLES20.glUniform4f(locTint, tint.red, tint.green, tint.blue, tint.alpha)
+        GLES20.glUniform1f(locTintStrength, tintStrengthProvider())
+        GLES20.glUniform1f(locSnowBack, snowProvider())
+        GLES20.glUniform1f(locSeed, seedProvider())
+
+        quadBuffer.position(0)
+        GLES20.glEnableVertexAttribArray(locPos)
+        GLES20.glVertexAttribPointer(locPos, 2, GLES20.GL_FLOAT, false, 0, quadBuffer)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+    }
+
+    private fun compileShader(type: Int, src: String): Int? {
+        val shader = GLES20.glCreateShader(type)
+        GLES20.glShaderSource(shader, src)
+        GLES20.glCompileShader(shader)
+        val status = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+        if (status[0] == 0) {
+            Log.e(TAG, "Video OES shader compile error: ${GLES20.glGetShaderInfoLog(shader)}")
+            GLES20.glDeleteShader(shader)
+            return null
+        }
+        return shader
+    }
+
+    private fun releaseGl() {
+        videoSurface?.release()
+        videoSurface = null
+        videoSurfaceTexture?.release()
+        videoSurfaceTexture = null
+        if (oesTexId != 0) {
+            GLES20.glDeleteTextures(1, intArrayOf(oesTexId), 0)
+            oesTexId = 0
+        }
         if (program != 0) {
             GLES20.glDeleteProgram(program)
             program = 0

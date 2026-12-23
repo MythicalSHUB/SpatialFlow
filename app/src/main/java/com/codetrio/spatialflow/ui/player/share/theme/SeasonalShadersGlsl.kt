@@ -338,6 +338,102 @@ void main() {
 """
 
     /**
+     * Shared YouTube video background fragment body (center-crop fill, readability dim scrim,
+     * optional light warm seasonal tint, 2 procedural back snow layers, and IGN dithering).
+     * Used verbatim by both preview (`samplerExternalOES`) and export (`sampler2D`).
+     */
+    private const val VIDEO_BG_BODY_GLSL = """
+uniform vec2 u_resolution;
+uniform float u_time;
+uniform vec2 u_cropScale;
+uniform float u_dimFactor;
+uniform vec4 u_tintColor;
+uniform float u_tintStrength;
+uniform float u_snowBackStrength;
+uniform float u_seed;
+
+varying vec2 vTexSamplingCoord;
+
+float ignDither(vec2 p) {
+  return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+$SNOW_HELPER_GLSL
+
+void main() {
+  vec2 uvTopDown = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+  float aspect = u_resolution.x / max(u_resolution.y, 1.0);
+
+  vec2 centered = (uvTopDown - vec2(0.5)) / max(u_cropScale, vec2(0.001)) + vec2(0.5);
+  vec2 sampleUv = clamp(centered, vec2(0.0), vec2(1.0));
+  vec3 vid = sampleVideoTex(sampleUv).rgb;
+
+  // Readability dim + subtle vertical vignette so white lyrics remain crystal clear
+  float vig = smoothstep(0.95, 0.25, length(uvTopDown - vec2(0.5, 0.5)));
+  vec3 color = vid * u_dimFactor * (0.78 + 0.22 * vig);
+
+  // Light warm seasonal tint only (never overpowers real video footage)
+  if (u_tintStrength > 0.001) {
+    color = mix(color, color * 0.55 + u_tintColor.rgb * 0.45, clamp(u_tintStrength, 0.0, 0.45));
+  }
+
+  // 2 procedural back snow layers (far dim/blurry + mid soft) behind lyrics
+  if (u_snowBackStrength > 0.01) {
+    float farFlake = snowLayer(uvTopDown, aspect, u_time, 18.0, 0.34, 0.055, 0.140, u_seed + 3.1);
+    float midFlake = snowLayer(uvTopDown, aspect, u_time, 11.5, 0.56, 0.068, 0.088, u_seed + 19.7);
+    vec3 snowTint = vec3(1.0, 0.97, 0.92);
+    float backSnow = clamp((farFlake * 0.26 + midFlake * 0.42) * u_snowBackStrength, 0.0, 0.62);
+    color = mix(color, snowTint, backSnow);
+  }
+
+  float d = (ignDither(gl_FragCoord.xy) - 0.5) / 255.0;
+  gl_FragColor = vec4(clamp(color + d, 0.0, 1.0), 1.0);
+}
+"""
+
+    /**
+     * Preview video shader sampling ExoPlayer's `SurfaceTexture` directly via `samplerExternalOES`.
+     */
+    const val SHARE_VIDEO_OES_FRAGMENT_SHADER = """
+#extension GL_OES_EGL_image_external : require
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+
+uniform samplerExternalOES u_videoTex;
+uniform mat4 u_texMatrix;
+
+vec4 sampleVideoTex(vec2 uvTopDown) {
+  vec4 transformed = u_texMatrix * vec4(uvTopDown.x, 1.0 - uvTopDown.y, 0.0, 1.0);
+  return texture2D(u_videoTex, transformed.xy);
+}
+
+$VIDEO_BG_BODY_GLSL
+"""
+
+    /**
+     * Export video shader sampling Media3 Transformer's decoded `GL_TEXTURE_2D` input frame
+     * directly at 100% full output resolution.
+     */
+    const val SHARE_VIDEO_2D_FRAGMENT_SHADER = """
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+
+uniform sampler2D uTexSampler;
+
+vec4 sampleVideoTex(vec2 uvTopDown) {
+  return texture2D(uTexSampler, vec2(uvTopDown.x, 1.0 - uvTopDown.y));
+}
+
+$VIDEO_BG_BODY_GLSL
+"""
+
+    /**
      * Simple bilinear blit shader used when soft Fluid + back-snow effects render into a 0.5x FBO
      * on low-RAM devices and are scaled back to full output resolution.
      */

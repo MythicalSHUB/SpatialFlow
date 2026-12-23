@@ -314,6 +314,80 @@ private class ShareFluidBackgroundProgram(
 }
 
 /**
+ * Applies the shared GLSL ES 2.0 video background shader ([SeasonalShadersGlsl.SHARE_VIDEO_2D_FRAGMENT_SHADER])
+ * over Media3 Transformer's full-resolution decoded YouTube video frame (readability dim, light warm
+ * seasonal tint, 2 procedural back snow layers, and IGN dithering).
+ *
+ * YouTube video frames are NEVER downscaled by low-res mode.
+ */
+@UnstableApi
+internal class ShareVideoBackgroundEffect(
+    private val dimFactor: Float,
+    private val tintColor: androidx.compose.ui.graphics.Color,
+    private val tintStrength: Float,
+    private val snowBackStrength: Float,
+    private val seed: Float,
+) : GlEffect {
+    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
+        ShareVideoBackgroundProgram(dimFactor, tintColor, tintStrength, snowBackStrength, seed)
+}
+
+@OptIn(UnstableApi::class)
+private class ShareVideoBackgroundProgram(
+    private val dimFactor: Float,
+    private val tintColor: androidx.compose.ui.graphics.Color,
+    private val tintStrength: Float,
+    private val snowBackStrength: Float,
+    private val seed: Float,
+) : BaseGlShaderProgram(false, 1) {
+    private val program = createQuadProgram(
+        SeasonalShadersGlsl.SHARE_VIDEO_2D_FRAGMENT_SHADER,
+        SeasonalShadersGlsl.SHARE_QUAD_VERTEX_SHADER
+    )
+    private var texWidth = 1
+    private var texHeight = 1
+
+    override fun configure(inputWidth: Int, inputHeight: Int): Size {
+        texWidth = inputWidth.coerceAtLeast(1)
+        texHeight = inputHeight.coerceAtLeast(1)
+        return Size(texWidth, texHeight)
+    }
+
+    override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+        try {
+            val timeSec = (presentationTimeUs.coerceAtLeast(0L) / 1_000_000.0).toFloat()
+            program.use()
+            program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+            program.setFloatsUniform("u_resolution", floatArrayOf(texWidth.toFloat(), texHeight.toFloat()))
+            program.setFloatUniform("u_time", timeSec)
+            // Media3 Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP already center-cropped to output size
+            program.setFloatsUniform("u_cropScale", floatArrayOf(1f, 1f))
+            program.setFloatUniform("u_dimFactor", dimFactor)
+            program.setFloatsUniform(
+                "u_tintColor",
+                floatArrayOf(tintColor.red, tintColor.green, tintColor.blue, tintColor.alpha)
+            )
+            program.setFloatUniform("u_tintStrength", tintStrength)
+            program.setFloatUniform("u_snowBackStrength", snowBackStrength)
+            program.setFloatUniform("u_seed", seed)
+            program.bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        } catch (e: GlUtil.GlException) {
+            throw VideoFrameProcessingException(e, presentationTimeUs)
+        }
+    }
+
+    override fun release() {
+        super.release()
+        try {
+            program.delete()
+        } catch (e: GlUtil.GlException) {
+            throw VideoFrameProcessingException(e)
+        }
+    }
+}
+
+/**
  * Composites the shared seasonal foreground GLSL ES 2.0 pass (top-edge twinkling string lights +
  * sparse faint front snow) over the composited video + lyrics frame using premultiplied alpha.
  */

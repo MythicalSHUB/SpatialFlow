@@ -99,7 +99,19 @@ import com.codetrio.spatialflow.ui.player.share.theme.SeasonalShadersGlsl
 import com.codetrio.spatialflow.ui.player.share.theme.ShareFluidEglView
 import com.codetrio.spatialflow.ui.player.share.theme.ShareForegroundEglView
 import com.codetrio.spatialflow.ui.player.share.theme.ShareSeasonalTheme
+import com.codetrio.spatialflow.ui.player.share.theme.ShareVideoOesEglView
 import com.codetrio.spatialflow.ui.player.share.theme.seasonalActiveLineFx
+import android.view.Surface
+import androidx.annotation.OptIn as AndroidXOptIn
+import androidx.compose.runtime.DisposableEffect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.codetrio.spatialflow.service.video.YouTubeVideoHttp
 import com.codetrio.spatialflow.ui.theme.FontManager
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexLyricsActive
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexLyricsBackground
@@ -152,6 +164,11 @@ fun LyricsVideoCard(
     initialFluidCover: Bitmap? = null,
     renderBackgroundInGl: Boolean = (positionMsProvider != null),
     isPreviewActive: Boolean = true,
+    videoStreamUrl: String? = null,
+    videoStreamHeaders: Map<String, String> = emptyMap(),
+    videoSyncOffsetMs: Long = 0L,
+    videoAspect: Float = 16f / 9f,
+    onVideoDecodeFailed: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val sortedLines = remember(selectedLines) {
@@ -315,14 +332,34 @@ fun LyricsVideoCard(
             }
         } else if (options.theme == LyricsShareTheme.FLUID) {
             if (!renderBackgroundInGl) {
-                ShareFluidEglView(
-                    uniforms = fluidUniforms,
-                    coverBitmap = fluidCoverBitmap,
-                    timeSecondsProvider = clipTimeSecProvider,
-                    isActive = isPreviewActive,
-                    useLowResEffects = useLowResEffects,
-                    modifier = Modifier.fillMaxSize()
-                )
+                val activeVideoUrl = videoStreamUrl?.takeIf { it.isNotBlank() }
+                if (activeVideoUrl != null) {
+                    SharePreviewVideoBackground(
+                        context = context,
+                        videoUrl = activeVideoUrl,
+                        headers = videoStreamHeaders,
+                        clipStartMs = (clipWindow.startMs + videoSyncOffsetMs).coerceAtLeast(0L),
+                        clipEndMs = (clipWindow.endMs + videoSyncOffsetMs).coerceAtLeast(1500L),
+                        videoAspect = videoAspect,
+                        tintColor = seasonalTheme.videoTintColor ?: Color.Transparent,
+                        tintStrength = seasonalTheme.videoTintStrength,
+                        snowBackStrength = seasonalTheme.snowBackStrength,
+                        seed = seasonalTheme.seed,
+                        timeSecondsProvider = clipTimeSecProvider,
+                        isActive = isPreviewActive,
+                        onDecodeFailed = onVideoDecodeFailed,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    ShareFluidEglView(
+                        uniforms = fluidUniforms,
+                        coverBitmap = fluidCoverBitmap,
+                        timeSecondsProvider = clipTimeSecProvider,
+                        isActive = isPreviewActive,
+                        useLowResEffects = useLowResEffects,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         } else {
             Box(
@@ -679,6 +716,92 @@ fun LyricsVideoCard(
         }
     }
     }
+}
+
+/**
+ * Muted preview ExoPlayer wired directly into [ShareVideoOesEglView]'s external OES `Surface`
+ * so YouTube video previews run through the single shared GLSL ES 2.0 video shader body.
+ */
+@AndroidXOptIn(UnstableApi::class)
+@Composable
+private fun SharePreviewVideoBackground(
+    context: android.content.Context,
+    videoUrl: String,
+    headers: Map<String, String>,
+    clipStartMs: Long,
+    clipEndMs: Long,
+    videoAspect: Float,
+    tintColor: Color,
+    tintStrength: Float,
+    snowBackStrength: Float,
+    seed: Float,
+    timeSecondsProvider: () -> Float,
+    isActive: Boolean,
+    onDecodeFailed: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val player = remember(videoUrl, clipStartMs, clipEndMs) {
+        ExoPlayer.Builder(context.applicationContext)
+            .build()
+            .apply {
+                volume = 0f
+                repeatMode = Player.REPEAT_MODE_ONE
+                val factory = DefaultMediaSourceFactory(
+                    OkHttpDataSource.Factory(YouTubeVideoHttp.client)
+                        .setDefaultRequestProperties(headers)
+                )
+                val item = MediaItem.Builder()
+                    .setUri(videoUrl)
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(clipStartMs)
+                            .setEndPositionMs(clipEndMs)
+                            .setRelativeToDefaultPosition(false)
+                            .build()
+                    )
+                    .build()
+                setMediaSource(factory.createMediaSource(item))
+                prepare()
+            }
+    }
+
+    LaunchedEffect(player, isActive) {
+        player.playWhenReady = isActive
+    }
+
+    DisposableEffect(player, onDecodeFailed) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                onDecodeFailed?.invoke()
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+
+    var targetSurface by remember { mutableStateOf<Surface?>(null) }
+    DisposableEffect(player, targetSurface) {
+        player.setVideoSurface(targetSurface)
+        onDispose {
+            if (targetSurface != null) player.clearVideoSurface(targetSurface)
+        }
+    }
+
+    ShareVideoOesEglView(
+        videoAspect = videoAspect,
+        dimFactor = 0.54f,
+        tintColor = tintColor,
+        tintStrength = tintStrength,
+        snowBackStrength = snowBackStrength,
+        seed = seed,
+        timeSecondsProvider = timeSecondsProvider,
+        onVideoSurfaceChanged = { targetSurface = it },
+        isActive = isActive,
+        modifier = modifier,
+    )
 }
 
 /**
