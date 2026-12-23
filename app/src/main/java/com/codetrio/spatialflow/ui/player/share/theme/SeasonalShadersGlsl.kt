@@ -434,6 +434,96 @@ $VIDEO_BG_BODY_GLSL
 """
 
     /**
+     * Downsamples + center-crops an `samplerExternalOES` video frame into an RGBA `GL_TEXTURE_2D`
+     * FBO prior to 2-pass separable Gaussian blur.
+     */
+    const val SHARE_VIDEO_OES_BLIT_SHADER = """
+#extension GL_OES_EGL_image_external : require
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+
+uniform samplerExternalOES u_videoTex;
+uniform mat4 u_texMatrix;
+uniform vec2 u_cropScale;
+
+varying vec2 vTexSamplingCoord;
+
+void main() {
+  vec2 uvTopDown = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+  vec2 centered = (uvTopDown - vec2(0.5)) / max(u_cropScale, vec2(0.001)) + vec2(0.5);
+  vec2 sampleUv = clamp(centered, vec2(0.0), vec2(1.0));
+  vec4 transformed = u_texMatrix * vec4(sampleUv.x, 1.0 - sampleUv.y, 0.0, 1.0);
+  gl_FragColor = vec4(texture2D(u_videoTex, transformed.xy).rgb, 1.0);
+}
+"""
+
+    /**
+     * Shared Dual-Kawase 5-tap downsample shader (Marius Bjørge / SIGGRAPH 2015) used identically
+     * by live preview (`ShareVideoOesEglRenderer`) and MP4 export (`DualKawaseBlurEffect`).
+     * Produces silky isotropic blur with zero box/comb artifacts on API 25+.
+     *
+     * `uHalfPixel` is `vec2(0.5 / dstW, 0.5 / dstH)` so every diagonal tap lands cleanly between
+     * adjacent source texels.
+     */
+    const val SHARE_KAWASE_DOWN_SHADER = """
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+
+uniform sampler2D uTexSampler;
+uniform vec2 uHalfPixel;
+uniform float uOffset;
+varying vec2 vTexSamplingCoord;
+
+void main() {
+  vec2 uv = vTexSamplingCoord;
+  vec2 hp = uHalfPixel * uOffset;
+  vec4 sum = texture2D(uTexSampler, uv) * 4.0;
+  sum += texture2D(uTexSampler, clamp(uv - hp, 0.0, 1.0));
+  sum += texture2D(uTexSampler, clamp(uv + hp, 0.0, 1.0));
+  sum += texture2D(uTexSampler, clamp(uv + vec2(hp.x, -hp.y), 0.0, 1.0));
+  sum += texture2D(uTexSampler, clamp(uv - vec2(hp.x, -hp.y), 0.0, 1.0));
+  gl_FragColor = sum * 0.125;
+}
+"""
+
+    /**
+     * Shared Dual-Kawase 8-tap tent upsample shader paired with [SHARE_KAWASE_DOWN_SHADER].
+     * `uHalfPixel` is `vec2(0.5 / dstW, 0.5 / dstH)`.
+     */
+    const val SHARE_KAWASE_UP_SHADER = """
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+
+uniform sampler2D uTexSampler;
+uniform vec2 uHalfPixel;
+uniform float uOffset;
+varying vec2 vTexSamplingCoord;
+
+void main() {
+  vec2 uv = vTexSamplingCoord;
+  vec2 hp = uHalfPixel * uOffset;
+  vec4 sum = texture2D(uTexSampler, clamp(uv + vec2(-hp.x * 2.0, 0.0), 0.0, 1.0));
+  sum += texture2D(uTexSampler, clamp(uv + vec2(-hp.x, hp.y), 0.0, 1.0)) * 2.0;
+  sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, hp.y * 2.0), 0.0, 1.0));
+  sum += texture2D(uTexSampler, clamp(uv + vec2(hp.x, hp.y), 0.0, 1.0)) * 2.0;
+  sum += texture2D(uTexSampler, clamp(uv + vec2(hp.x * 2.0, 0.0), 0.0, 1.0));
+  sum += texture2D(uTexSampler, clamp(uv + vec2(hp.x, -hp.y), 0.0, 1.0)) * 2.0;
+  sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, -hp.y * 2.0), 0.0, 1.0));
+  sum += texture2D(uTexSampler, clamp(uv + vec2(-hp.x, -hp.y), 0.0, 1.0)) * 2.0;
+  gl_FragColor = sum * (1.0 / 12.0);
+}
+"""
+
+    /**
      * Simple bilinear blit shader used when soft Fluid + back-snow effects render into a 0.5x FBO
      * on low-RAM devices and are scaled back to full output resolution.
      */

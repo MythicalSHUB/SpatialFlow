@@ -88,6 +88,7 @@ import com.codetrio.spatialflow.ui.explore.SpatialImageDefaults
 import com.codetrio.spatialflow.ui.explore.resizeCDN
 import com.codetrio.spatialflow.ui.player.canvas.CanvasArtwork
 import com.codetrio.spatialflow.ui.player.canvas.CanvasPlayerResources
+import com.codetrio.spatialflow.ui.player.share.theme.ShareBackdropSource
 import com.codetrio.spatialflow.ui.player.share.theme.ShareVideoBackgroundPolicy
 import androidx.media3.common.MimeTypes
 import java.util.Locale
@@ -113,7 +114,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.codetrio.spatialflow.service.video.YouTubeVideoHttp
@@ -205,12 +205,7 @@ fun LyricsVideoCard(
     initialFluidCover: Bitmap? = null,
     renderBackgroundInGl: Boolean = (positionMsProvider != null),
     isPreviewActive: Boolean = true,
-    videoStreamUrl: String? = null,
-    videoStreamHeaders: Map<String, String> = emptyMap(),
-    videoMimeType: String? = null,
-    videoSyncOffsetMs: Long = 0L,
-    videoAspect: Float = 16f / 9f,
-    onVideoDecodeFailed: (() -> Unit)? = null,
+    forcedBackdrop: ShareBackdropSource? = null,
 ) {
     val context = LocalContext.current
     val sortedLines = remember(selectedLines) {
@@ -380,35 +375,25 @@ fun LyricsVideoCard(
             }
         } else if (options.theme == LyricsShareTheme.FLUID) {
             if (!renderBackgroundInGl) {
-                val activeVideoUrl = videoStreamUrl?.takeIf { it.isNotBlank() }
                 val (canvasPrimaryUrl, canvasFallbackUrl) = remember(canvasArtwork) {
                     ShareVideoBackgroundPolicy.resolveCanvasUrls(canvasArtwork)
                 }
                 var canvasPreviewFailed by remember(canvasPrimaryUrl, canvasFallbackUrl) { mutableStateOf(false) }
+                val brightness = options.videoBrightness.coerceIn(
+                    ShareVideoBackgroundPolicy.MIN_VIDEO_BRIGHTNESS,
+                    ShareVideoBackgroundPolicy.MAX_VIDEO_BRIGHTNESS,
+                )
+                val blurStrength = options.videoBlur.coerceIn(0f, 1f)
+                val showCanvas = forcedBackdrop != ShareBackdropSource.FLUID &&
+                    canvasPrimaryUrl != null && !canvasPreviewFailed
 
-                if (activeVideoUrl != null) {
-                    SharePreviewVideoBackground(
-                        context = context,
-                        videoUrl = activeVideoUrl,
-                        headers = videoStreamHeaders,
-                        mimeType = videoMimeType,
-                        clipStartMs = (clipWindow.startMs + videoSyncOffsetMs).coerceAtLeast(0L),
-                        clipEndMs = (clipWindow.endMs + videoSyncOffsetMs).coerceAtLeast(1500L),
-                        videoAspect = videoAspect,
-                        tintColor = seasonalTheme.videoTintColor ?: Color.Transparent,
-                        tintStrength = seasonalTheme.videoTintStrength,
-                        snowBackStrength = seasonalTheme.snowBackStrength,
-                        seed = seasonalTheme.seed,
-                        timeSecondsProvider = clipTimeSecProvider,
-                        isActive = isPreviewActive,
-                        onDecodeFailed = onVideoDecodeFailed,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else if (canvasPrimaryUrl != null && !canvasPreviewFailed) {
+                if (showCanvas) {
                     SharePreviewCanvasBackground(
                         context = context,
-                        primaryUrl = canvasPrimaryUrl,
+                        primaryUrl = canvasPrimaryUrl!!,
                         fallbackUrl = canvasFallbackUrl,
+                        dimFactor = brightness,
+                        blurStrength = blurStrength,
                         tintColor = seasonalTheme.videoTintColor ?: Color.Transparent,
                         tintStrength = seasonalTheme.videoTintStrength,
                         snowBackStrength = seasonalTheme.snowBackStrength,
@@ -648,8 +633,8 @@ fun LyricsVideoCard(
                                             isKaraoke = line.isWordByWord && line.words.isNotEmpty(),
                                             isVisuallyActive = isVisuallyActive,
                                             isBracketActive = isBracketActive,
-                                            bgVocalProgressProvider = {
-                                                timeline.bgVocalProgressAt(posMsProvider(), p.bgStartMs, p.bgEndMs, p.isStandaloneBackground)
+                                            bgVocalStateProvider = { out ->
+                                                timeline.bgVocalStateAt(posMsProvider(), p.bgStartMs, p.bgEndMs, p.isStandaloneBackground, out)
                                             },
                                             alphaProvider = {
                                                 timeline.evaluateLineStateAt(idx, posMsProvider(), lineState)
@@ -889,101 +874,6 @@ fun LyricsVideoCard(
 }
 
 /**
- * Muted preview ExoPlayer wired directly into [ShareVideoOesEglView]'s external OES `Surface`
- * so YouTube video previews run through the single shared GLSL ES 2.0 video shader body.
- */
-@AndroidXOptIn(UnstableApi::class)
-@Composable
-private fun SharePreviewVideoBackground(
-    context: android.content.Context,
-    videoUrl: String,
-    headers: Map<String, String>,
-    mimeType: String?,
-    clipStartMs: Long,
-    clipEndMs: Long,
-    videoAspect: Float,
-    tintColor: Color,
-    tintStrength: Float,
-    snowBackStrength: Float,
-    seed: Float,
-    timeSecondsProvider: () -> Float,
-    isActive: Boolean,
-    onDecodeFailed: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    val player = remember(videoUrl, headers, clipStartMs, clipEndMs, mimeType) {
-        ExoPlayer.Builder(context.applicationContext)
-            .build()
-            .apply {
-                volume = 0f
-                repeatMode = Player.REPEAT_MODE_ONE
-                val factory = DefaultMediaSourceFactory(
-                    OkHttpDataSource.Factory(YouTubeVideoHttp.client)
-                        .setDefaultRequestProperties(headers)
-                )
-                val itemBuilder = MediaItem.Builder()
-                    .setUri(videoUrl)
-                    .setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(clipStartMs)
-                            .setEndPositionMs(clipEndMs)
-                            .setRelativeToDefaultPosition(false)
-                            .build()
-                    )
-                if (!mimeType.isNullOrBlank()) {
-                    itemBuilder.setMimeType(mimeType.substringBefore(';').trim())
-                }
-                val item = itemBuilder.build()
-                setMediaSource(factory.createMediaSource(item))
-                prepare()
-            }
-    }
-
-    LaunchedEffect(player, isActive) {
-        player.playWhenReady = isActive
-    }
-
-    DisposableEffect(player, onDecodeFailed) {
-        val listener = object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) {
-                onDecodeFailed?.invoke()
-            }
-        }
-        player.addListener(listener)
-        onDispose {
-            player.removeListener(listener)
-            player.release()
-        }
-    }
-
-    var playerReleased by remember(player) { mutableStateOf(false) }
-    DisposableEffect(player) {
-        onDispose {
-            playerReleased = true
-            player.clearVideoSurface()
-            player.release()
-        }
-    }
-
-    ShareVideoOesEglView(
-        videoAspect = videoAspect,
-        dimFactor = 0.54f,
-        tintColor = tintColor,
-        tintStrength = tintStrength,
-        snowBackStrength = snowBackStrength,
-        seed = seed,
-        timeSecondsProvider = timeSecondsProvider,
-        onVideoSurfaceChanged = { surface ->
-            if (!playerReleased) {
-                if (surface == null) player.clearVideoSurface() else player.setVideoSurface(surface)
-            }
-        },
-        isActive = isActive,
-        modifier = modifier,
-    )
-}
-
-/**
  * Muted looping Canvas preview player reusing [CanvasPlayerResources] (cache + headers + HLS/MP4
  * auto-detection + fallback URL) wired into [ShareVideoOesEglView] so Canvas previews match export.
  * Reuses a single [ExoPlayer] across primary -> fallback switches and detaches its video `Surface`
@@ -995,6 +885,8 @@ private fun SharePreviewCanvasBackground(
     context: android.content.Context,
     primaryUrl: String,
     fallbackUrl: String?,
+    dimFactor: Float,
+    blurStrength: Float,
     tintColor: Color,
     tintStrength: Float,
     snowBackStrength: Float,
@@ -1075,7 +967,8 @@ private fun SharePreviewCanvasBackground(
 
     ShareVideoOesEglView(
         videoAspect = aspect,
-        dimFactor = 0.64f,
+        dimFactor = dimFactor,
+        blurStrength = blurStrength,
         tintColor = tintColor,
         tintStrength = tintStrength,
         snowBackStrength = snowBackStrength,

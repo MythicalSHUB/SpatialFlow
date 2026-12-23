@@ -18,6 +18,7 @@ import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
 import com.codetrio.spatialflow.ui.player.share.theme.SeasonalShadersGlsl
 import com.codetrio.spatialflow.ui.player.share.theme.ShareFluidUniforms
+import com.codetrio.spatialflow.ui.player.share.theme.ShareVideoBackgroundPolicy
 
 private const val QUAD_VERTEX_SHADER = """
 attribute vec4 aFramePosition;
@@ -49,75 +50,139 @@ void main() {
 }
 """
 
-private const val SEPARABLE_BLUR_SHADER = """
-precision mediump float;
-uniform sampler2D uTexSampler;
-uniform float uStepX;
-uniform float uStepY;
-uniform float uDimFactor;
-varying vec2 vTexSamplingCoord;
-void main() {
-  vec2 step = vec2(uStepX, uStepY);
-  vec4 sum = texture2D(uTexSampler, vTexSamplingCoord) * 0.1633;
-  sum += (texture2D(uTexSampler, clamp(vTexSamplingCoord + step * 1.0, 0.0, 1.0)) +
-          texture2D(uTexSampler, clamp(vTexSamplingCoord - step * 1.0, 0.0, 1.0))) * 0.1531;
-  sum += (texture2D(uTexSampler, clamp(vTexSamplingCoord + step * 2.0, 0.0, 1.0)) +
-          texture2D(uTexSampler, clamp(vTexSamplingCoord - step * 2.0, 0.0, 1.0))) * 0.1224;
-  sum += (texture2D(uTexSampler, clamp(vTexSamplingCoord + step * 3.0, 0.0, 1.0)) +
-          texture2D(uTexSampler, clamp(vTexSamplingCoord - step * 3.0, 0.0, 1.0))) * 0.0816;
-  sum += (texture2D(uTexSampler, clamp(vTexSamplingCoord + step * 4.0, 0.0, 1.0)) +
-          texture2D(uTexSampler, clamp(vTexSamplingCoord - step * 4.0, 0.0, 1.0))) * 0.0459;
-  sum += (texture2D(uTexSampler, clamp(vTexSamplingCoord + step * 5.0, 0.0, 1.0)) +
-          texture2D(uTexSampler, clamp(vTexSamplingCoord - step * 5.0, 0.0, 1.0))) * 0.0153;
-  gl_FragColor = vec4(sum.rgb * uDimFactor, sum.a);
-}
-"""
-
+/**
+ * Self-contained progressive Dual-Kawase blur pyramid (`1/2 -> 1/4 -> 1/8 -> 1/4 -> 1/2 -> full`)
+ * using the exact same [SeasonalShadersGlsl.SHARE_KAWASE_DOWN_SHADER],
+ * [SeasonalShadersGlsl.SHARE_KAWASE_UP_SHADER], and
+ * [ShareVideoBackgroundPolicy.kawaseBlurParamsForStrength] schedule as live preview.
+ * Bypassed at `blurStrength <= 0.01f` so sharp Canvas video stays at 100% full resolution.
+ */
 @UnstableApi
-internal class BackdropBlurPassEffect(
-    private val horizontal: Boolean,
-    private val stepPx: Float,
-    private val dimFactor: Float = 1f,
+internal class DualKawaseBlurEffect(
+    private val blurStrength: Float,
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-        BackdropBlurPassProgram(horizontal, stepPx, dimFactor)
+        DualKawaseBlurProgram(blurStrength)
 }
 
 @OptIn(UnstableApi::class)
-private class BackdropBlurPassProgram(
-    private val horizontal: Boolean,
-    private val stepPx: Float,
-    private val dimFactor: Float,
+private class DualKawaseBlurProgram(
+    private val blurStrength: Float,
 ) : BaseGlShaderProgram(false, 1) {
-    private val program = createQuadProgram(SEPARABLE_BLUR_SHADER)
-    private var texWidth = 1
-    private var texHeight = 1
+    private val params = ShareVideoBackgroundPolicy.kawaseBlurParamsForStrength(blurStrength)
+    private val downProgram = createQuadProgram(
+        SeasonalShadersGlsl.SHARE_KAWASE_DOWN_SHADER,
+        SeasonalShadersGlsl.SHARE_QUAD_VERTEX_SHADER
+    )
+    private val upProgram = createQuadProgram(
+        SeasonalShadersGlsl.SHARE_KAWASE_UP_SHADER,
+        SeasonalShadersGlsl.SHARE_QUAD_VERTEX_SHADER
+    )
+
+    private var outW = 1
+    private var outH = 1
+    private var l1W = 1; private var l1H = 1
+    private var l2W = 1; private var l2H = 1
+    private var l3W = 1; private var l3H = 1
+    private var l1Fbo = 0; private var l1Tex = 0
+    private var l2Fbo = 0; private var l2Tex = 0
+    private var l3Fbo = 0; private var l3Tex = 0
+    private val prevFbo = IntArray(1)
 
     override fun configure(inputWidth: Int, inputHeight: Int): Size {
-        texWidth = inputWidth.coerceAtLeast(1)
-        texHeight = inputHeight.coerceAtLeast(1)
-        return Size(inputWidth, inputHeight)
+        outW = inputWidth.coerceAtLeast(1)
+        outH = inputHeight.coerceAtLeast(1)
+        val newL1W = (outW / 2).coerceAtLeast(64)
+        val newL1H = (outH / 2).coerceAtLeast(64)
+        val newL2W = (newL1W / 2).coerceAtLeast(32)
+        val newL2H = (newL1H / 2).coerceAtLeast(32)
+        val newL3W = (newL2W / 2).coerceAtLeast(24)
+        val newL3H = (newL2H / 2).coerceAtLeast(24)
+        if (l1Fbo == 0 || l1W != newL1W || l1H != newL1H) {
+            releaseFbos()
+            l1W = newL1W; l1H = newL1H
+            l2W = newL2W; l2H = newL2H
+            l3W = newL3W; l3H = newL3H
+            GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
+            val a = createLinearFbo(l1W, l1H); l1Fbo = a.first; l1Tex = a.second
+            val b = createLinearFbo(l2W, l2H); l2Fbo = b.first; l2Tex = b.second
+            val c = createLinearFbo(l3W, l3H); l3Fbo = c.first; l3Tex = c.second
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
+        }
+        return Size(outW, outH)
     }
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         try {
             GLES20.glDisable(GLES20.GL_BLEND)
-            program.use()
-            program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-            program.setFloatUniform("uStepX", if (horizontal) stepPx / texWidth.toFloat() else 0f)
-            program.setFloatUniform("uStepY", if (horizontal) 0f else stepPx / texHeight.toFloat())
-            program.setFloatUniform("uDimFactor", dimFactor)
-            program.bindAttributesAndUniforms()
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
+
+            // 1. Progressive downsample: full -> L1 -> L2
+            runPass(downProgram, inputTexId, l1Fbo, l1W, l1H, params.offset1 * 0.5f)
+            runPass(downProgram, l1Tex, l2Fbo, l2W, l2H, params.offset1)
+
+            // 2. Optional deeper pyramid levels for creamy frosted glass at higher blur strengths
+            if (params.useLevel3) {
+                runPass(downProgram, l2Tex, l3Fbo, l3W, l3H, params.offset2)
+                if (params.useExtraLevel3Pass) {
+                    runPass(upProgram, l3Tex, l2Fbo, l2W, l2H, params.offset3)
+                    runPass(downProgram, l2Tex, l3Fbo, l3W, l3H, params.offset3)
+                }
+                runPass(upProgram, l3Tex, l2Fbo, l2W, l2H, params.offset2)
+            }
+
+            // 3. Smooth tent upsample back: L2 -> L1 -> Media3 output framebuffer
+            runPass(upProgram, l2Tex, l1Fbo, l1W, l1H, params.offset1)
+            runPass(upProgram, l1Tex, prevFbo[0], outW, outH, params.offset1 * 0.5f)
         } catch (e: GlUtil.GlException) {
             throw VideoFrameProcessingException(e, presentationTimeUs)
         }
     }
 
+    private fun runPass(prog: GlProgram, srcTex: Int, dstFbo: Int, dstW: Int, dstH: Int, offset: Float) {
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, dstFbo)
+        GLES20.glViewport(0, 0, dstW, dstH)
+        prog.use()
+        prog.setSamplerTexIdUniform("uTexSampler", srcTex, 0)
+        prog.setFloatsUniform("uHalfPixel", floatArrayOf(0.5f / dstW.toFloat(), 0.5f / dstH.toFloat()))
+        prog.setFloatUniform("uOffset", offset)
+        prog.bindAttributesAndUniforms()
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    private fun createLinearFbo(w: Int, h: Int): Pair<Int, Int> {
+        val texIds = IntArray(1)
+        GLES20.glGenTextures(1, texIds, 0)
+        val tex = texIds[0]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        val fboIds = IntArray(1)
+        GLES20.glGenFramebuffers(1, fboIds, 0)
+        val fbo = fboIds[0]
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, tex, 0)
+        return fbo to tex
+    }
+
+    private fun releaseFbos() {
+        if (l1Fbo != 0) { GLES20.glDeleteFramebuffers(1, intArrayOf(l1Fbo), 0); l1Fbo = 0 }
+        if (l1Tex != 0) { GLES20.glDeleteTextures(1, intArrayOf(l1Tex), 0); l1Tex = 0 }
+        if (l2Fbo != 0) { GLES20.glDeleteFramebuffers(1, intArrayOf(l2Fbo), 0); l2Fbo = 0 }
+        if (l2Tex != 0) { GLES20.glDeleteTextures(1, intArrayOf(l2Tex), 0); l2Tex = 0 }
+        if (l3Fbo != 0) { GLES20.glDeleteFramebuffers(1, intArrayOf(l3Fbo), 0); l3Fbo = 0 }
+        if (l3Tex != 0) { GLES20.glDeleteTextures(1, intArrayOf(l3Tex), 0); l3Tex = 0 }
+    }
+
     override fun release() {
         super.release()
+        releaseFbos()
         try {
-            program.delete()
+            downProgram.delete()
+            upProgram.delete()
         } catch (e: GlUtil.GlException) {
             throw VideoFrameProcessingException(e)
         }

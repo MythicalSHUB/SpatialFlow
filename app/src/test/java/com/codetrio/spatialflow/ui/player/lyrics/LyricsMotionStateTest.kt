@@ -120,6 +120,25 @@ class LyricsMotionStateTest {
         val exiting = timeline.bgVocalProgressAt(4500L, 2000L, 4000L, isStandalone = false)
         assertTrue(exiting > 0f && exiting < 1f)
         assertEquals(0f, timeline.bgVocalProgressAt(4650L, 2000L, 4000L, isStandalone = false), 0.0001f)
+
+        // Analytical spring state expands smoothly from 0 -> ~1 (with slight LowBouncy overshoot)
+        // and chains cleanly into NoBouncy collapse if a short BG vocal exits mid-enter.
+        val state = FloatArray(2)
+        timeline.bgVocalStateAt(1599L, 2000L, 4000L, isStandalone = false, out = state)
+        assertEquals(0f, state[0], 0.0001f)
+        assertEquals(0f, state[1], 0.0001f)
+
+        timeline.bgVocalStateAt(1730L, 2000L, 4000L, isStandalone = false, out = state)
+        assertTrue("Expected smooth enter fade, got ${state[0]}", state[0] in 0.05f..0.95f)
+        assertTrue("Expected smooth enter expand, got ${state[1]}", state[1] in 0.05f..1.06f)
+
+        val beforeHide = FloatArray(2)
+        val atHide = FloatArray(2)
+        // Short BG vocal: hideStart (1700ms) happens mid-enter (100ms after showStart=1600ms)
+        timeline.bgVocalStateAt(1699L, 2000L, 1300L, isStandalone = false, out = beforeHide)
+        timeline.bgVocalStateAt(1700L, 2000L, 1300L, isStandalone = false, out = atHide)
+        assertTrue("Short BG fade jumped at hideStart", abs(atHide[0] - beforeHide[0]) < 0.05f)
+        assertTrue("Short BG height jumped at hideStart", abs(atHide[1] - beforeHide[1]) < 0.05f)
     }
 
     @Test

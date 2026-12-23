@@ -2,27 +2,30 @@ package com.codetrio.spatialflow.ui.player.share.theme
 
 import com.codetrio.spatialflow.ui.player.canvas.CanvasArtwork
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.roundToLong
 
 enum class ShareBackdropSource {
-    YOUTUBE_VIDEO,
     CANVAS,
     FLUID,
 }
 
+data class KawaseBlurParams(
+    val enabled: Boolean,
+    val useLevel3: Boolean,
+    val useExtraLevel3Pass: Boolean,
+    val offset1: Float,
+    val offset2: Float,
+    val offset3: Float,
+)
+
 /**
- * Policy validating whether a YouTube video background can stay aligned with the song's audio
- * and selected lyric clip window before showing/exporting it, plus shared Canvas/Video priority
- * helpers used identically by preview and export.
- *
- * Uses `clipStartMs + syncOffsetMs` and `clipEndMs + syncOffsetMs` so long music-video intros
- * can be shifted cleanly within [MIN_SYNC_OFFSET_MS]..[MAX_SYNC_OFFSET_MS] (±60s).
+ * Shared Canvas / Fluid backdrop resolution, brightness/blur constants, and Dual-Kawase blur
+ * pyramid schedule used identically by Share live preview and MP4 export.
  */
 object ShareVideoBackgroundPolicy {
-    const val MIN_SYNC_OFFSET_MS = -60_000L
-    const val MAX_SYNC_OFFSET_MS = 60_000L
-    const val DURATION_MATCH_TOLERANCE_MS = 3_000L
+    const val MIN_VIDEO_BRIGHTNESS = 0.20f
+    const val MAX_VIDEO_BRIGHTNESS = 1.0f
+    const val DEFAULT_VIDEO_BRIGHTNESS = 0.64f
+    const val DEFAULT_VIDEO_BLUR = 0f
 
     /**
      * Extracts preferred (primary, fallback) looping Canvas video URLs using the same priority
@@ -45,102 +48,53 @@ object ShareVideoBackgroundPolicy {
     }
 
     /**
-     * Single priority rule shared by Share preview and MP4 export:
-     * 1. Active YouTube video player mode (`isVideoModeActive`) -> try YouTube video first.
-     * 2. Playable Canvas artwork -> Canvas (matching pre-upgrade behavior).
-     * 3. Real YouTube music video (`OMV` / `UGC` / `isVideo`, NOT static `ATV`) -> YouTube video.
-     * 4. Otherwise -> Fluid + blurred cover.
+     * Single backdrop priority rule shared by Share preview and MP4 export (YT & Own Video removed):
+     * - Solid (`!isFluidTheme`) -> returns [ShareBackdropSource.FLUID] (card paints solid gradient).
+     * - Explicit user selection ([forcedSource]) when available.
+     * - Default: [ShareBackdropSource.CANVAS] when available, else [ShareBackdropSource.FLUID].
      */
     fun resolveShareBackdropSource(
         isFluidTheme: Boolean,
-        isVideoModeActive: Boolean,
         hasCanvas: Boolean,
-        isRealMusicVideo: Boolean,
-        hasVideoId: Boolean,
+        forcedSource: ShareBackdropSource? = null,
     ): ShareBackdropSource {
         if (!isFluidTheme) return ShareBackdropSource.FLUID
-        return when {
-            isVideoModeActive && hasVideoId -> ShareBackdropSource.YOUTUBE_VIDEO
-            hasCanvas -> ShareBackdropSource.CANVAS
-            isRealMusicVideo && hasVideoId -> ShareBackdropSource.YOUTUBE_VIDEO
-            else -> ShareBackdropSource.FLUID
+        when (forcedSource) {
+            ShareBackdropSource.FLUID -> return ShareBackdropSource.FLUID
+            ShareBackdropSource.CANVAS -> if (hasCanvas) return ShareBackdropSource.CANVAS
+            null -> Unit
         }
+        return if (hasCanvas) ShareBackdropSource.CANVAS else ShareBackdropSource.FLUID
     }
 
-    enum class VideoRejectReason {
-        UNAVAILABLE,
-        TOO_SHORT_FOR_CLIP,
-        START_BEFORE_ZERO,
-        LENGTH_MISMATCH,
-        DECODE_FAILED,
-    }
-
-    sealed interface Decision {
-        data class Accepted(val syncOffsetMs: Long) : Decision
-        data class Rejected(
-            val reason: VideoRejectReason,
-            val message: String,
-            val deltaMs: Long = 0L,
-            val canForceWithOffset: Boolean = false,
-        ) : Decision
-    }
-
-    fun clampOffset(offsetMs: Long): Long =
-        offsetMs.coerceIn(MIN_SYNC_OFFSET_MS, MAX_SYNC_OFFSET_MS)
-
-    fun evaluate(
-        clipStartMs: Long,
-        clipEndMs: Long,
-        songDurationMs: Long,
-        videoDurationMs: Long,
-        syncOffsetMs: Long = 0L,
-        userForcedOffset: Boolean = false,
-    ): Decision {
-        if (videoDurationMs <= 0L) {
-            return Decision.Rejected(
-                reason = VideoRejectReason.UNAVAILABLE,
-                message = "Video duration unavailable — using Fluid",
+    /**
+     * Maps normalized blur strength (`0f..1f`) to Dual-Kawase pyramid offsets capped cleanly at
+     * `<= 1.65f` so adjacent bilinear taps always overlap (zero box/comb artifacts at any strength).
+     */
+    fun kawaseBlurParamsForStrength(blurStrength: Float): KawaseBlurParams {
+        val s = blurStrength.coerceIn(0f, 1f)
+        if (s <= 0.01f) {
+            return KawaseBlurParams(
+                enabled = false,
+                useLevel3 = false,
+                useExtraLevel3Pass = false,
+                offset1 = 0f,
+                offset2 = 0f,
+                offset3 = 0f,
             )
         }
-
-        val clampedOffset = clampOffset(syncOffsetMs)
-        val shiftedStart = clipStartMs + clampedOffset
-        val shiftedEnd = clipEndMs + clampedOffset
-
-        if (shiftedStart < 0L) {
-            return Decision.Rejected(
-                reason = VideoRejectReason.START_BEFORE_ZERO,
-                message = "Offset moves clip before video start — adjust offset",
-                deltaMs = shiftedStart,
-                canForceWithOffset = true,
-            )
-        }
-
-        if (shiftedEnd > videoDurationMs) {
-            val shortByMs = shiftedEnd - videoDurationMs
-            val shortSec = (shortByMs / 100.0).roundToLong() / 10.0
-            return Decision.Rejected(
-                reason = VideoRejectReason.TOO_SHORT_FOR_CLIP,
-                message = "Video ends ${shortSec}s before this clip — using Fluid",
-                deltaMs = -shortByMs,
-                canForceWithOffset = true,
-            )
-        }
-
-        if (songDurationMs > 0L && !userForcedOffset) {
-            val diff = videoDurationMs - songDurationMs
-            if (abs(diff) > DURATION_MATCH_TOLERANCE_MS) {
-                val sec = (abs(diff) / 100.0).roundToLong() / 10.0
-                val relation = if (diff > 0L) "longer" else "shorter"
-                return Decision.Rejected(
-                    reason = VideoRejectReason.LENGTH_MISMATCH,
-                    message = "Video is ${sec}s $relation than audio — using Fluid",
-                    deltaMs = diff,
-                    canForceWithOffset = true,
-                )
-            }
-        }
-
-        return Decision.Accepted(syncOffsetMs = clampedOffset)
+        val offset1 = 0.15f + s * 1.45f
+        val useLevel3 = s > 0.20f
+        val offset2 = if (useLevel3) (((s - 0.20f) / 0.80f).coerceIn(0f, 1f) * 1.65f) else 0f
+        val useExtraLevel3Pass = s > 0.55f
+        val offset3 = if (useExtraLevel3Pass) (((s - 0.55f) / 0.45f).coerceIn(0f, 1f) * 1.45f) else 0f
+        return KawaseBlurParams(
+            enabled = true,
+            useLevel3 = useLevel3,
+            useExtraLevel3Pass = useExtraLevel3Pass,
+            offset1 = offset1,
+            offset2 = offset2,
+            offset3 = offset3,
+        )
     }
 }

@@ -838,10 +838,12 @@ internal fun ShareVideoOesEglView(
     timeSecondsProvider: () -> Float,
     onVideoSurfaceChanged: (Surface?) -> Unit,
     modifier: Modifier = Modifier,
+    blurStrength: Float = 0f,
     isActive: Boolean = true,
 ) {
     val latestAspect = rememberUpdatedState(videoAspect)
     val latestDim = rememberUpdatedState(dimFactor)
+    val latestBlur = rememberUpdatedState(blurStrength)
     val latestTint = rememberUpdatedState(tintColor)
     val latestTintStrength = rememberUpdatedState(tintStrength)
     val latestSnow = rememberUpdatedState(snowBackStrength)
@@ -854,6 +856,7 @@ internal fun ShareVideoOesEglView(
         ShareVideoOesEglRenderer(
             aspectProvider = { latestAspect.value },
             dimProvider = { latestDim.value },
+            blurProvider = { latestBlur.value },
             tintProvider = { latestTint.value },
             tintStrengthProvider = { latestTintStrength.value },
             snowProvider = { latestSnow.value },
@@ -863,7 +866,7 @@ internal fun ShareVideoOesEglView(
         )
     }
 
-    LaunchedEffect(videoAspect, dimFactor, tintColor, tintStrength, snowBackStrength, seed) {
+    LaunchedEffect(videoAspect, dimFactor, blurStrength, tintColor, tintStrength, snowBackStrength, seed) {
         renderer.markDirty()
     }
 
@@ -900,6 +903,7 @@ internal fun ShareVideoOesEglView(
 private class ShareVideoOesEglRenderer(
     private val aspectProvider: () -> Float,
     private val dimProvider: () -> Float,
+    private val blurProvider: () -> Float,
     private val tintProvider: () -> Color,
     private val tintStrengthProvider: () -> Float,
     private val snowProvider: () -> Float,
@@ -916,10 +920,21 @@ private class ShareVideoOesEglRenderer(
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var program = 0
+    private var oesBlitProgram = 0
+    private var kawaseDownProgram = 0
+    private var kawaseUpProgram = 0
+    private var final2dProgram = 0
     private var oesTexId = 0
+    private var l1Fbo = 0; private var l1Tex = 0
+    private var l2Fbo = 0; private var l2Tex = 0
+    private var l3Fbo = 0; private var l3Tex = 0
+    private var l1W = 0; private var l1H = 0
+    private var l2W = 0; private var l2H = 0
+    private var l3W = 0; private var l3H = 0
     private var videoSurfaceTexture: SurfaceTexture? = null
     private var videoSurface: Surface? = null
     private val texMatrix = FloatArray(16)
+    private val halfPixelScratch = FloatArray(2)
     @Volatile private var hasNewVideoFrame = false
 
     private var width = 1
@@ -936,6 +951,30 @@ private class ShareVideoOesEglRenderer(
     private var locTintStrength = -1
     private var locSnowBack = -1
     private var locSeed = -1
+
+    // Locations for lazy Dual-Kawase pyramid (OES -> L1 -> L2 -> L3 -> L2 -> L1 -> screen)
+    private var bPos = -1
+    private var bVideoTex = -1
+    private var bTexMatrix = -1
+    private var bCropScale = -1
+    private var kdPos = -1
+    private var kdTex = -1
+    private var kdHalfPixel = -1
+    private var kdOffset = -1
+    private var kuPos = -1
+    private var kuTex = -1
+    private var kuHalfPixel = -1
+    private var kuOffset = -1
+    private var fPos = -1
+    private var fTex = -1
+    private var fRes = -1
+    private var fTime = -1
+    private var fCropScale = -1
+    private var fDim = -1
+    private var fTint = -1
+    private var fTintStrength = -1
+    private var fSnowBack = -1
+    private var fSeed = -1
 
     private val running = AtomicBoolean(false)
     private val dirty = AtomicBoolean(true)
@@ -1181,27 +1220,208 @@ private class ShareVideoOesEglRenderer(
             cropSx = 1f; cropSy = viewAspect / vAspect
         }
 
+        val blurStrength = blurProvider().coerceIn(0f, 1f)
         val tint = tintProvider()
-        GLES20.glViewport(0, 0, width, height)
-        GLES20.glUseProgram(program)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
-        GLES20.glUniform1i(locVideoTex, 0)
-        GLES20.glUniformMatrix4fv(locTexMatrix, 1, false, texMatrix, 0)
-        GLES20.glUniform2f(locRes, width.toFloat(), height.toFloat())
-        GLES20.glUniform1f(locTime, timeSecondsProvider())
-        GLES20.glUniform2f(locCropScale, cropSx, cropSy)
-        GLES20.glUniform1f(locDim, dimProvider())
-        GLES20.glUniform4f(locTint, tint.red, tint.green, tint.blue, tint.alpha)
-        GLES20.glUniform1f(locTintStrength, tintStrengthProvider())
-        GLES20.glUniform1f(locSnowBack, snowProvider())
-        GLES20.glUniform1f(locSeed, seedProvider())
+        val dim = dimProvider()
+        val tintStrength = tintStrengthProvider()
+        val snowBack = snowProvider()
+        val seed = seedProvider()
+        val timeSec = timeSecondsProvider()
 
-        quadBuffer.position(0)
-        GLES20.glEnableVertexAttribArray(locPos)
-        GLES20.glVertexAttribPointer(locPos, 2, GLES20.GL_FLOAT, false, 0, quadBuffer)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        val params = ShareVideoBackgroundPolicy.kawaseBlurParamsForStrength(blurStrength)
+        if (params.enabled && ensureBlurPipeline()) {
+            GLES20.glDisable(GLES20.GL_BLEND)
+
+            // 1. Center-crop OES video into 1/2-res FBO L1 (anti-aliased progressive start)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, l1Fbo)
+            GLES20.glViewport(0, 0, l1W, l1H)
+            GLES20.glUseProgram(oesBlitProgram)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
+            GLES20.glUniform1i(bVideoTex, 0)
+            GLES20.glUniformMatrix4fv(bTexMatrix, 1, false, texMatrix, 0)
+            GLES20.glUniform2f(bCropScale, cropSx, cropSy)
+            quadBuffer.position(0)
+            GLES20.glEnableVertexAttribArray(bPos)
+            GLES20.glVertexAttribPointer(bPos, 2, GLES20.GL_FLOAT, false, 0, quadBuffer)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+            // 2. Dual-Kawase pyramid (matches export DualKawaseBlurEffect identically)
+            runKawasePass(down = true, srcTex = l1Tex, dstFbo = l2Fbo, dstW = l2W, dstH = l2H, offset = params.offset1)
+            if (params.useLevel3) {
+                runKawasePass(down = true, srcTex = l2Tex, dstFbo = l3Fbo, dstW = l3W, dstH = l3H, offset = params.offset2)
+                if (params.useExtraLevel3Pass) {
+                    runKawasePass(down = false, srcTex = l3Tex, dstFbo = l2Fbo, dstW = l2W, dstH = l2H, offset = params.offset3)
+                    runKawasePass(down = true, srcTex = l2Tex, dstFbo = l3Fbo, dstW = l3W, dstH = l3H, offset = params.offset3)
+                }
+                runKawasePass(down = false, srcTex = l3Tex, dstFbo = l2Fbo, dstW = l2W, dstH = l2H, offset = params.offset2)
+            }
+            runKawasePass(down = false, srcTex = l2Tex, dstFbo = l1Fbo, dstW = l1W, dstH = l1H, offset = params.offset1)
+
+            // 3. Composite smoothly blurred L1 texture onto screen with shared dim/tint/snow/dither
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glViewport(0, 0, width, height)
+            GLES20.glUseProgram(final2dProgram)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, l1Tex)
+            GLES20.glUniform1i(fTex, 0)
+            GLES20.glUniform2f(fRes, width.toFloat(), height.toFloat())
+            GLES20.glUniform1f(fTime, timeSec)
+            GLES20.glUniform2f(fCropScale, 1f, 1f)
+            GLES20.glUniform1f(fDim, dim)
+            GLES20.glUniform4f(fTint, tint.red, tint.green, tint.blue, tint.alpha)
+            GLES20.glUniform1f(fTintStrength, tintStrength)
+            GLES20.glUniform1f(fSnowBack, snowBack)
+            GLES20.glUniform1f(fSeed, seed)
+            quadBuffer.position(0)
+            GLES20.glEnableVertexAttribArray(fPos)
+            GLES20.glVertexAttribPointer(fPos, 2, GLES20.GL_FLOAT, false, 0, quadBuffer)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        } else {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glViewport(0, 0, width, height)
+            GLES20.glUseProgram(program)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
+            GLES20.glUniform1i(locVideoTex, 0)
+            GLES20.glUniformMatrix4fv(locTexMatrix, 1, false, texMatrix, 0)
+            GLES20.glUniform2f(locRes, width.toFloat(), height.toFloat())
+            GLES20.glUniform1f(locTime, timeSec)
+            GLES20.glUniform2f(locCropScale, cropSx, cropSy)
+            GLES20.glUniform1f(locDim, dim)
+            GLES20.glUniform4f(locTint, tint.red, tint.green, tint.blue, tint.alpha)
+            GLES20.glUniform1f(locTintStrength, tintStrength)
+            GLES20.glUniform1f(locSnowBack, snowBack)
+            GLES20.glUniform1f(locSeed, seed)
+
+            quadBuffer.position(0)
+            GLES20.glEnableVertexAttribArray(locPos)
+            GLES20.glVertexAttribPointer(locPos, 2, GLES20.GL_FLOAT, false, 0, quadBuffer)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        }
         EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+    }
+
+    private fun linkProgram(fragmentSrc: String): Int? {
+        val vs = compileShader(GLES20.GL_VERTEX_SHADER, SeasonalShadersGlsl.SHARE_QUAD_VERTEX_SHADER) ?: return null
+        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragmentSrc) ?: run {
+            GLES20.glDeleteShader(vs)
+            return null
+        }
+        val prog = GLES20.glCreateProgram()
+        GLES20.glAttachShader(prog, vs)
+        GLES20.glAttachShader(prog, fs)
+        GLES20.glLinkProgram(prog)
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, status, 0)
+        if (status[0] == 0) {
+            Log.e(TAG, "Video blur GL link failed: ${GLES20.glGetProgramInfoLog(prog)}")
+            GLES20.glDeleteProgram(prog)
+            return null
+        }
+        return prog
+    }
+
+    private fun runKawasePass(down: Boolean, srcTex: Int, dstFbo: Int, dstW: Int, dstH: Int, offset: Float) {
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, dstFbo)
+        GLES20.glViewport(0, 0, dstW, dstH)
+        val prog = if (down) kawaseDownProgram else kawaseUpProgram
+        val pPos = if (down) kdPos else kuPos
+        val pTex = if (down) kdTex else kuTex
+        val pHp = if (down) kdHalfPixel else kuHalfPixel
+        val pOff = if (down) kdOffset else kuOffset
+        GLES20.glUseProgram(prog)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, srcTex)
+        GLES20.glUniform1i(pTex, 0)
+        halfPixelScratch[0] = 0.5f / dstW.toFloat()
+        halfPixelScratch[1] = 0.5f / dstH.toFloat()
+        GLES20.glUniform2f(pHp, halfPixelScratch[0], halfPixelScratch[1])
+        GLES20.glUniform1f(pOff, offset)
+        quadBuffer.position(0)
+        GLES20.glEnableVertexAttribArray(pPos)
+        GLES20.glVertexAttribPointer(pPos, 2, GLES20.GL_FLOAT, false, 0, quadBuffer)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    private fun ensureBlurPipeline(): Boolean {
+        if (oesBlitProgram == 0) {
+            oesBlitProgram = linkProgram(SeasonalShadersGlsl.SHARE_VIDEO_OES_BLIT_SHADER) ?: return false
+            bPos = GLES20.glGetAttribLocation(oesBlitProgram, "aFramePosition")
+            bVideoTex = GLES20.glGetUniformLocation(oesBlitProgram, "u_videoTex")
+            bTexMatrix = GLES20.glGetUniformLocation(oesBlitProgram, "u_texMatrix")
+            bCropScale = GLES20.glGetUniformLocation(oesBlitProgram, "u_cropScale")
+        }
+        if (kawaseDownProgram == 0) {
+            kawaseDownProgram = linkProgram(SeasonalShadersGlsl.SHARE_KAWASE_DOWN_SHADER) ?: return false
+            kdPos = GLES20.glGetAttribLocation(kawaseDownProgram, "aFramePosition")
+            kdTex = GLES20.glGetUniformLocation(kawaseDownProgram, "uTexSampler")
+            kdHalfPixel = GLES20.glGetUniformLocation(kawaseDownProgram, "uHalfPixel")
+            kdOffset = GLES20.glGetUniformLocation(kawaseDownProgram, "uOffset")
+        }
+        if (kawaseUpProgram == 0) {
+            kawaseUpProgram = linkProgram(SeasonalShadersGlsl.SHARE_KAWASE_UP_SHADER) ?: return false
+            kuPos = GLES20.glGetAttribLocation(kawaseUpProgram, "aFramePosition")
+            kuTex = GLES20.glGetUniformLocation(kawaseUpProgram, "uTexSampler")
+            kuHalfPixel = GLES20.glGetUniformLocation(kawaseUpProgram, "uHalfPixel")
+            kuOffset = GLES20.glGetUniformLocation(kawaseUpProgram, "uOffset")
+        }
+        if (final2dProgram == 0) {
+            final2dProgram = linkProgram(SeasonalShadersGlsl.SHARE_VIDEO_2D_FRAGMENT_SHADER) ?: return false
+            fPos = GLES20.glGetAttribLocation(final2dProgram, "aFramePosition")
+            fTex = GLES20.glGetUniformLocation(final2dProgram, "uTexSampler")
+            fRes = GLES20.glGetUniformLocation(final2dProgram, "u_resolution")
+            fTime = GLES20.glGetUniformLocation(final2dProgram, "u_time")
+            fCropScale = GLES20.glGetUniformLocation(final2dProgram, "u_cropScale")
+            fDim = GLES20.glGetUniformLocation(final2dProgram, "u_dimFactor")
+            fTint = GLES20.glGetUniformLocation(final2dProgram, "u_tintColor")
+            fTintStrength = GLES20.glGetUniformLocation(final2dProgram, "u_tintStrength")
+            fSnowBack = GLES20.glGetUniformLocation(final2dProgram, "u_snowBackStrength")
+            fSeed = GLES20.glGetUniformLocation(final2dProgram, "u_seed")
+        }
+        val newL1W = (width / 2).coerceAtLeast(64)
+        val newL1H = (height / 2).coerceAtLeast(64)
+        if (l1Fbo == 0 || l1W != newL1W || l1H != newL1H) {
+            releaseBlurFbos()
+            l1W = newL1W; l1H = newL1H
+            l2W = (l1W / 2).coerceAtLeast(32); l2H = (l1H / 2).coerceAtLeast(32)
+            l3W = (l2W / 2).coerceAtLeast(24); l3H = (l2H / 2).coerceAtLeast(24)
+            val pair1 = createFboTarget(l1W, l1H); l1Fbo = pair1.first; l1Tex = pair1.second
+            val pair2 = createFboTarget(l2W, l2H); l2Fbo = pair2.first; l2Tex = pair2.second
+            val pair3 = createFboTarget(l3W, l3H); l3Fbo = pair3.first; l3Tex = pair3.second
+        }
+        return l1Fbo != 0 && l2Fbo != 0 && l3Fbo != 0
+    }
+
+    private fun createFboTarget(w: Int, h: Int): Pair<Int, Int> {
+        val texIds = IntArray(1)
+        GLES20.glGenTextures(1, texIds, 0)
+        val tex = texIds[0]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        val fboIds = IntArray(1)
+        GLES20.glGenFramebuffers(1, fboIds, 0)
+        val fbo = fboIds[0]
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, tex, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        return fbo to tex
+    }
+
+    private fun releaseBlurFbos() {
+        if (l1Fbo != 0) { GLES20.glDeleteFramebuffers(1, intArrayOf(l1Fbo), 0); l1Fbo = 0 }
+        if (l1Tex != 0) { GLES20.glDeleteTextures(1, intArrayOf(l1Tex), 0); l1Tex = 0 }
+        if (l2Fbo != 0) { GLES20.glDeleteFramebuffers(1, intArrayOf(l2Fbo), 0); l2Fbo = 0 }
+        if (l2Tex != 0) { GLES20.glDeleteTextures(1, intArrayOf(l2Tex), 0); l2Tex = 0 }
+        if (l3Fbo != 0) { GLES20.glDeleteFramebuffers(1, intArrayOf(l3Fbo), 0); l3Fbo = 0 }
+        if (l3Tex != 0) { GLES20.glDeleteTextures(1, intArrayOf(l3Tex), 0); l3Tex = 0 }
+        l1W = 0; l1H = 0; l2W = 0; l2H = 0; l3W = 0; l3H = 0
     }
 
     private fun compileShader(type: Int, src: String): Int? {
@@ -1219,6 +1439,7 @@ private class ShareVideoOesEglRenderer(
     }
 
     private fun releaseGl() {
+        releaseBlurFbos()
         videoSurface?.release()
         videoSurface = null
         videoSurfaceTexture?.release()
@@ -1227,6 +1448,10 @@ private class ShareVideoOesEglRenderer(
             GLES20.glDeleteTextures(1, intArrayOf(oesTexId), 0)
             oesTexId = 0
         }
+        if (oesBlitProgram != 0) { GLES20.glDeleteProgram(oesBlitProgram); oesBlitProgram = 0 }
+        if (kawaseDownProgram != 0) { GLES20.glDeleteProgram(kawaseDownProgram); kawaseDownProgram = 0 }
+        if (kawaseUpProgram != 0) { GLES20.glDeleteProgram(kawaseUpProgram); kawaseUpProgram = 0 }
+        if (final2dProgram != 0) { GLES20.glDeleteProgram(final2dProgram); final2dProgram = 0 }
         if (program != 0) {
             GLES20.glDeleteProgram(program)
             program = 0

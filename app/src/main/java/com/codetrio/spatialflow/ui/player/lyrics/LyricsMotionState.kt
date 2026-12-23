@@ -17,7 +17,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -43,7 +45,11 @@ import androidx.compose.ui.unit.sp
 import com.codetrio.spatialflow.data.lyrics.LyricLine
 import com.codetrio.spatialflow.data.lyrics.LyricWord
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Single source of truth for spatial/motion constants shared by native `KaraokeLyricsView`,
@@ -776,25 +782,81 @@ internal class LyricsMotionTimeline(
     }
 
     /**
-     * Deterministic BG vocal appear/disappear progress (0f..1f) matching native timing & durations.
+     * Exact analytical unit step response for Compose's `spring(dampingRatio, stiffness)` so BG
+     * vocal enter/exit motion matches native `KaraokeLyricsView` identically from `posMs` alone.
      */
-    fun bgVocalProgressAt(posMs: Long, bgStartMs: Long, bgEndMs: Long, isStandalone: Boolean): Float {
-        if (isStandalone) return 1f
+    private fun springStepResponse(elapsedSec: Float, dampingRatio: Float, stiffness: Float): Float {
+        if (elapsedSec <= 0f) return 0f
+        val omegaN = sqrt(stiffness)
+        return if (dampingRatio < 1f) {
+            val disc = sqrt(1f - dampingRatio * dampingRatio)
+            val omegaD = omegaN * disc
+            val env = exp(-dampingRatio * omegaN * elapsedSec)
+            1f - env * (cos(omegaD * elapsedSec) + (dampingRatio / disc) * sin(omegaD * elapsedSec))
+        } else {
+            val env = exp(-omegaN * elapsedSec)
+            1f - env * (1f + omegaN * elapsedSec)
+        }
+    }
+
+    /**
+     * Evaluates deterministic BG vocal `(fadeAlpha, spatialProgress)` matching native
+     * `KaraokeLyricsView`'s `AnimatedVisibility` specs:
+     * - Enter: `fadeIn(tween(260ms, FastOutSlowInEasing))` + `spring(LowBouncy=0.75, MediumLow=400)`
+     * - Exit: `fadeOut(tween(200ms, FastOutSlowInEasing))` + `spring(NoBouncy=1.0, Medium=1500)`
+     *   chained seamlessly from the exact interrupted enter value if a BG vocal is very short.
+     */
+    fun bgVocalStateAt(
+        posMs: Long,
+        bgStartMs: Long,
+        bgEndMs: Long,
+        isStandalone: Boolean,
+        out: FloatArray,
+    ) {
+        if (isStandalone) {
+            out[0] = 1f
+            out[1] = 1f
+            return
+        }
         val showStart = bgStartMs - LyricsMotionSpec.BG_LEAD_IN_MS
         val hideStart = bgEndMs + LyricsMotionSpec.BG_TAIL_OUT_MS
-        return when {
-            posMs < showStart -> 0f
-            posMs < showStart + LyricsMotionSpec.BG_ENTER_MS -> {
-                val t = ((posMs - showStart).toFloat() / LyricsMotionSpec.BG_ENTER_MS).coerceIn(0f, 1f)
-                LyricsMotionSpec.TransitionEasing.transform(t)
-            }
-            posMs < hideStart -> 1f
-            posMs < hideStart + LyricsMotionSpec.BG_EXIT_MS -> {
-                val t = ((posMs - hideStart).toFloat() / LyricsMotionSpec.BG_EXIT_MS).coerceIn(0f, 1f)
-                1f - LyricsMotionSpec.TransitionEasing.transform(t)
-            }
-            else -> 0f
+        if (posMs <= showStart) {
+            out[0] = 0f
+            out[1] = 0f
+            return
         }
+        if (posMs < hideStart) {
+            val enterElapsedMs = posMs - showStart
+            val fadeT = (enterElapsedMs.toFloat() / LyricsMotionSpec.BG_ENTER_MS).coerceIn(0f, 1f)
+            out[0] = LyricsMotionSpec.TransitionEasing.transform(fadeT)
+            val springVal = springStepResponse(enterElapsedMs / 1000f, dampingRatio = 0.75f, stiffness = 400f)
+            out[1] = if (enterElapsedMs >= 800L) 1f else springVal.coerceIn(0f, 1.06f)
+            return
+        }
+        val enterDurAtHideMs = (hideStart - showStart).coerceAtLeast(0L)
+        val fadeAtHide = LyricsMotionSpec.TransitionEasing.transform(
+            (enterDurAtHideMs.toFloat() / LyricsMotionSpec.BG_ENTER_MS).coerceIn(0f, 1f)
+        )
+        val spatialAtHide = if (enterDurAtHideMs >= 800L) {
+            1f
+        } else {
+            springStepResponse(enterDurAtHideMs / 1000f, dampingRatio = 0.75f, stiffness = 400f).coerceIn(0f, 1.06f)
+        }
+        val exitElapsedMs = posMs - hideStart
+        val exitFadeT = (exitElapsedMs.toFloat() / LyricsMotionSpec.BG_EXIT_MS).coerceIn(0f, 1f)
+        out[0] = fadeAtHide * (1f - LyricsMotionSpec.TransitionEasing.transform(exitFadeT))
+        val exitDecay = 1f - springStepResponse(exitElapsedMs / 1000f, dampingRatio = 1.0f, stiffness = 1500f)
+        val spatial = spatialAtHide * exitDecay
+        out[1] = if (exitElapsedMs >= 500L || spatial < 0.002f) 0f else spatial.coerceIn(0f, 1.06f)
+    }
+
+    /**
+     * Deterministic BG vocal appear/disappear fade progress (0f..1f) matching native timing & durations.
+     */
+    fun bgVocalProgressAt(posMs: Long, bgStartMs: Long, bgEndMs: Long, isStandalone: Boolean): Float {
+        val out = FloatArray(2)
+        bgVocalStateAt(posMs, bgStartMs, bgEndMs, isStandalone, out)
+        return out[0]
     }
 }
 
@@ -937,7 +999,7 @@ internal fun SharedShareLyricsLineRow(
     isKaraoke: Boolean,
     isVisuallyActive: Boolean,
     isBracketActive: Boolean,
-    bgVocalProgressProvider: () -> Float,
+    bgVocalStateProvider: (FloatArray) -> Unit,
     alphaProvider: () -> Float,
     scaleProvider: () -> Float,
     translationYProvider: () -> Float,
@@ -1002,7 +1064,7 @@ internal fun SharedShareLyricsLineRow(
     val padStart = (if (isAlignEnd) linePadEndDp else linePadStartDp) * unit
     val padEnd = (if (isAlignEnd) linePadStartDp else linePadEndDp) * unit
     val padVert = linePadVertDp * unit
-    val bgProgress = bgVocalProgressProvider().coerceIn(0f, 1f)
+    val bgStateScratch = remember { FloatArray(2) }
 
     Column(
         modifier = modifier
@@ -1057,32 +1119,53 @@ internal fun SharedShareLyricsLineRow(
             }
         }
 
-        // BG vocals (NEVER romanized lyrics — strictly excluded from Share)
-        if (parts.bracketContent != null && bgProgress > 0.01f) {
-            Column(
-                horizontalAlignment = horizontalAlign,
+        // BG vocals (NEVER romanized lyrics — strictly excluded from Share).
+        // Driven purely in layout + draw phases (expandVertically + clip + slide + scale + fade)
+        // to match native KaraokeLyricsView without frame-0 snap or per-frame recomposition.
+        if (parts.bracketContent != null) {
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clipToBounds()
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        bgVocalStateProvider(bgStateScratch)
+                        val heightFraction = bgStateScratch[1].coerceIn(0f, 1f)
+                        val visibleHeight = (placeable.height * heightFraction).roundToInt().coerceAtLeast(0)
+                        layout(placeable.width, visibleHeight) {
+                            if (heightFraction > 0.001f) {
+                                placeable.placeRelative(0, 0)
+                            }
+                        }
+                    }
                     .graphicsLayer {
-                        alpha = bgProgress
-                        val bgScale = 0.90f + 0.10f * bgProgress
+                        bgVocalStateProvider(bgStateScratch)
+                        val fadeAlpha = bgStateScratch[0].coerceIn(0f, 1f)
+                        val spatial = bgStateScratch[1]
+                        alpha = fadeAlpha
+                        val bgScale = 0.90f + 0.10f * spatial
                         scaleX = bgScale
                         scaleY = bgScale
-                        translationY = (1f - bgProgress) * (10f * unit)
+                        translationY = (1f - spatial) * (size.height * 0.5f)
                         transformOrigin = TransformOrigin(pivotX, 0f)
                     },
             ) {
-                Spacer(modifier = Modifier.height((4f * unit).dp))
-                KaraokeLineSweepText(
-                    words = bracketVisualWords,
-                    isLineActive = isBracketActive,
-                    currentPositionMsProvider = currentPositionMsProvider,
-                    softEdgePx = with(density) { (14f * unit).dp.toPx() },
-                    litColor = bgLitColor,
-                    dimColor = bgDimColor,
-                    textStyle = bgStyle,
+                Column(
+                    horizontalAlignment = horizontalAlign,
                     modifier = Modifier.fillMaxWidth(),
-                )
+                ) {
+                    Spacer(modifier = Modifier.height((4f * unit).dp))
+                    KaraokeLineSweepText(
+                        words = bracketVisualWords,
+                        isLineActive = isBracketActive,
+                        currentPositionMsProvider = currentPositionMsProvider,
+                        softEdgePx = with(density) { (14f * unit).dp.toPx() },
+                        litColor = bgLitColor,
+                        dimColor = bgDimColor,
+                        textStyle = bgStyle,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
     }

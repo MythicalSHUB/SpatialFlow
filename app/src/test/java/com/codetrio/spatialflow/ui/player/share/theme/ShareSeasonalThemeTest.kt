@@ -119,49 +119,27 @@ class ShareSeasonalThemeTest {
     }
 
     @Test
-    fun backdropPriority_prefersYtWhenActive_elseCanvas_elseRealMv_elseFluid() {
-        // Active YouTube video mode wins over Canvas
-        assertEquals(
-            ShareBackdropSource.YOUTUBE_VIDEO,
-            ShareVideoBackgroundPolicy.resolveShareBackdropSource(
-                isFluidTheme = true,
-                isVideoModeActive = true,
-                hasCanvas = true,
-                isRealMusicVideo = false,
-                hasVideoId = true,
-            )
-        )
-        // Normal audio mode: Canvas beats static/non-active YT video
+    fun backdropPriority_prefersCanvasWhenAvailable_elseFluid() {
         assertEquals(
             ShareBackdropSource.CANVAS,
             ShareVideoBackgroundPolicy.resolveShareBackdropSource(
                 isFluidTheme = true,
-                isVideoModeActive = false,
                 hasCanvas = true,
-                isRealMusicVideo = true,
-                hasVideoId = true,
             )
         )
-        // No Canvas, real music video (OMV/UGC): use YouTube video
-        assertEquals(
-            ShareBackdropSource.YOUTUBE_VIDEO,
-            ShareVideoBackgroundPolicy.resolveShareBackdropSource(
-                isFluidTheme = true,
-                isVideoModeActive = false,
-                hasCanvas = false,
-                isRealMusicVideo = true,
-                hasVideoId = true,
-            )
-        )
-        // No Canvas, audio-only ATV track (isRealMusicVideo = false): use Fluid
         assertEquals(
             ShareBackdropSource.FLUID,
             ShareVideoBackgroundPolicy.resolveShareBackdropSource(
                 isFluidTheme = true,
-                isVideoModeActive = false,
                 hasCanvas = false,
-                isRealMusicVideo = false,
-                hasVideoId = true,
+            )
+        )
+        assertEquals(
+            ShareBackdropSource.FLUID,
+            ShareVideoBackgroundPolicy.resolveShareBackdropSource(
+                isFluidTheme = true,
+                hasCanvas = true,
+                forcedSource = ShareBackdropSource.FLUID,
             )
         )
     }
