@@ -139,6 +139,8 @@ internal data class VisualWord(
     val isTimed: Boolean,
 )
 
+private const val STAGGER_SUBSTEP_MS = 1000f / 60f
+
 internal val LYRICS_BRACKET_REGEX =
     Regex("""^(.+?)\s*((\([^\)]+\)\s*|\[[^\]]+\]\s*|\{[^\}]+\}\s*)+)$""")
 internal val LYRICS_WHITESPACE_REGEX = Regex("[ \\t]+")
@@ -625,7 +627,10 @@ internal class LyricsMotionTimeline(
     }
 
     /**
-     * Computes critically-damped stagger lag (px) for [rowIndex] below the active anchor row.
+     * Computes deterministic critically-damped stagger lag (px) for [rowIndex] below the active
+     * anchor row using the exact recurrence from native `LyricsStagger.kt`.
+     * Starts strictly at `0f` at `ageMs = 0` and accumulates scroll deltas smoothly over the
+     * `780ms` scroll (zero frame-0 teleport; seamless across interrupted rapid-rap transitions).
      */
     fun staggerLagPxAt(
         posMs: Long,
@@ -634,8 +639,8 @@ internal class LyricsMotionTimeline(
         anchorOffsetPx: Float,
         maxScrollPx: Float,
     ): Float {
-        if (eventTimes.size <= 1 || rowIndex <= 0) return 0f
-        var totalLag = 0f
+        if (eventTimes.size <= 1 || rowIndex <= 0 || lineTopsPx.isEmpty()) return 0f
+        if (posMs <= eventTimes[1]) return 0f
 
         fun targetFor(activeIdx: Int): Float =
             (lineTopsPx.getOrElse(activeIdx) { 0f } - anchorOffsetPx).coerceIn(0f, maxScrollPx.coerceAtLeast(0f))
@@ -643,35 +648,68 @@ internal class LyricsMotionTimeline(
         var fromScroll = targetFor(eventActiveIndices[0])
         var targetScroll = fromScroll
         var transitionStartMs = eventTimes[0]
+        var lag = 0f
+        var v = 0f
 
         for (e in 1 until eventTimes.size) {
             val t = eventTimes[e]
-            if (t > posMs) break
+            if (t >= posMs) break
+
             val prevP = ((t - transitionStartMs).toFloat() / LyricsMotionSpec.SCROLL_DURATION_MS).coerceIn(0f, 1f)
             val prevCur = fromScroll + (targetScroll - fromScroll) * LyricsMotionSpec.ScrollEasing.transform(prevP)
             val anchorIdx = eventActiveIndices[e]
             val nextTarget = targetFor(anchorIdx)
-            val scrollDelta = nextTarget - prevCur
-
-            if (rowIndex > anchorIdx && abs(scrollDelta) > 0.5f) {
-                val ageMs = posMs - t
-                if (ageMs in 0L..2600L) {
-                    val dtSec = ageMs / 1000f
-                    val k = (rowIndex - anchorIdx).coerceIn(1, LyricsMotionSpec.STAGGER_MAX_ROWS)
-                    val omega = 1000f / (LyricsMotionSpec.STAGGER_LAG_PER_ROW_MS * k)
-                    val scrollP = (ageMs.toFloat() / LyricsMotionSpec.SCROLL_DURATION_MS).coerceIn(0f, 1f)
-                    val impulse = scrollDelta * (1f - LyricsMotionSpec.ScrollEasing.transform(scrollP))
-                    // Smooth critically-damped lag trailing behind the active scroll impulse
-                    val env = (1f + omega * dtSec) * exp(-omega * dtSec)
-                    totalLag += impulse * env * 0.55f
-                }
-            }
 
             fromScroll = prevCur
             targetScroll = nextTarget
             transitionStartMs = t
+
+            val endMs = if (e + 1 < eventTimes.size) minOf(eventTimes[e + 1], posMs) else posMs
+            val spanMs = (endMs - t).toFloat()
+            val scrollSpanMs = LyricsMotionSpec.SCROLL_DURATION_MS.toFloat()
+            val k = (rowIndex - anchorIdx).coerceIn(1, LyricsMotionSpec.STAGGER_MAX_ROWS)
+            val omega = 1000f / (LyricsMotionSpec.STAGGER_LAG_PER_ROW_MS * k)
+
+            var elapsedMs = 0f
+            var lastScroll = prevCur
+
+            while (elapsedMs < spanMs) {
+                val stillScrolling = elapsedMs < scrollSpanMs && rowIndex > anchorIdx
+                if (!stillScrolling && lag == 0f && v == 0f) {
+                    break
+                }
+                val stepEndMs = minOf(elapsedMs + STAGGER_SUBSTEP_MS, spanMs)
+                val dtMs = stepEndMs - elapsedMs
+                if (dtMs <= 0f) break
+
+                if (stillScrolling) {
+                    val p = (stepEndMs / scrollSpanMs).coerceIn(0f, 1f)
+                    val curScroll = fromScroll + (targetScroll - fromScroll) * LyricsMotionSpec.ScrollEasing.transform(p)
+                    val dScroll = curScroll - lastScroll
+                    lastScroll = curScroll
+                    if (dScroll != 0f) {
+                        lag += dScroll
+                    }
+                }
+
+                if (lag != 0f || v != 0f) {
+                    val dt = dtMs / 1000f
+                    val decay = exp(-omega * dt)
+                    val tmp = (v + omega * lag) * dt
+                    val nextLag = (lag + tmp) * decay
+                    val nextV = (v - omega * tmp) * decay
+                    if (abs(nextLag) < 0.3f && abs(nextV) < 4f) {
+                        lag = 0f
+                        v = 0f
+                    } else {
+                        lag = nextLag
+                        v = nextV
+                    }
+                }
+                elapsedMs = stepEndMs
+            }
         }
-        return totalLag
+        return lag
     }
 
     /**

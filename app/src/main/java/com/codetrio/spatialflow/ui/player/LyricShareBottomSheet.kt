@@ -825,6 +825,11 @@ fun LyricShareBottomSheet(
                                                     ),
                                                     canvasArtwork = canvasArtwork,
                                                     isPreviewActive = !isExportingVideo && !isClosing,
+                                                    videoStreamUrl = activePreviewVideoUrl,
+                                                    videoStreamHeaders = ytVideoHeaders,
+                                                    videoSyncOffsetMs = acceptedVideoOffsetMs ?: 0L,
+                                                    videoAspect = ytVideoAspect,
+                                                    onVideoDecodeFailed = { ytDecodeFailed = true },
                                                     modifier = Modifier.fillMaxSize()
                                                 )
                                             }

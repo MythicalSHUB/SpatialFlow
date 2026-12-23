@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.InspectorInfo
@@ -15,13 +16,16 @@ import kotlin.math.sin
 
 private const val SPARKLE_COUNT = 6
 private const val SPARKLE_LIFETIME_SEC = 1.4f
+private const val GLOW_UNIT_RADIUS = 100f
 
 /**
- * Draw-phase `Modifier.Node` adding a cheap radial gold glow and fixed-seed line-start sparkles
- * behind the active lyric line when a seasonal theme is enabled.
+ * Draw-phase `Modifier.Node` adding a cheap soft elliptical gold glow and fixed-seed line-start
+ * sparkles behind the active lyric line when a seasonal theme is enabled.
  *
  * - Zero `Modifier.composed` subcomposition overhead.
  * - Reads [positionMsProvider] strictly inside `draw()` (zero Compose recomposition per frame).
+ * - Draws an unclipped elliptical radial glow fading completely to transparent before the edge
+ *   (no rectangular box clipping).
  * - Uses a single reused [Path] via `rewind()` and zero allocations in the draw loop.
  */
 internal fun Modifier.seasonalActiveLineFx(
@@ -32,6 +36,7 @@ internal fun Modifier.seasonalActiveLineFx(
     seed: Float,
     activeStrengthProvider: () -> Float,
     positionMsProvider: () -> Long,
+    alignXFraction: Float = 0.5f,
 ): Modifier {
     if (glowColor == null && !sparkleEnabled) return this
     return this then SeasonalActiveLineFxElement(
@@ -42,6 +47,7 @@ internal fun Modifier.seasonalActiveLineFx(
         seed = seed,
         activeStrengthProvider = activeStrengthProvider,
         positionMsProvider = positionMsProvider,
+        alignXFraction = alignXFraction,
     )
 }
 
@@ -53,6 +59,7 @@ private data class SeasonalActiveLineFxElement(
     val seed: Float,
     val activeStrengthProvider: () -> Float,
     val positionMsProvider: () -> Long,
+    val alignXFraction: Float,
 ) : ModifierNodeElement<SeasonalActiveLineFxNode>() {
     override fun create() = SeasonalActiveLineFxNode(
         glowColor = glowColor,
@@ -62,6 +69,7 @@ private data class SeasonalActiveLineFxElement(
         seed = seed,
         activeStrengthProvider = activeStrengthProvider,
         positionMsProvider = positionMsProvider,
+        alignXFraction = alignXFraction,
     )
 
     override fun update(node: SeasonalActiveLineFxNode) {
@@ -73,6 +81,7 @@ private data class SeasonalActiveLineFxElement(
             seed = seed,
             activeStrengthProvider = activeStrengthProvider,
             positionMsProvider = positionMsProvider,
+            alignXFraction = alignXFraction,
         )
     }
 
@@ -89,11 +98,10 @@ private class SeasonalActiveLineFxNode(
     private var seed: Float,
     private var activeStrengthProvider: () -> Float,
     private var positionMsProvider: () -> Long,
+    private var alignXFraction: Float,
 ) : DrawModifierNode, Modifier.Node() {
 
     private val sparklePath = Path()
-    private var cachedGlowW = -1f
-    private var cachedGlowH = -1f
     private var cachedGlowColor: Color? = null
     private var cachedGlowBrush: Brush? = null
 
@@ -105,6 +113,7 @@ private class SeasonalActiveLineFxNode(
         seed: Float,
         activeStrengthProvider: () -> Float,
         positionMsProvider: () -> Long,
+        alignXFraction: Float,
     ) {
         this.glowColor = glowColor
         this.sparkleEnabled = sparkleEnabled
@@ -113,36 +122,59 @@ private class SeasonalActiveLineFxNode(
         this.seed = seed
         this.activeStrengthProvider = activeStrengthProvider
         this.positionMsProvider = positionMsProvider
+        this.alignXFraction = alignXFraction
     }
 
     override fun ContentDrawScope.draw() {
-        val activeStrength = activeStrengthProvider().coerceIn(0f, 1f)
         val w = size.width
         val h = size.height
+        if (w <= 1f || h <= 1f) {
+            drawContent()
+            return
+        }
 
-        // 1. Cheap radial gold glow behind the active line (zero real-time blur)
+        val activeStrength = activeStrengthProvider().coerceIn(0f, 1f)
+
+        // 1. Cheap unclipped elliptical radial glow behind the active line (zero rectangular box edge)
         val gColor = glowColor
-        if (gColor != null && activeStrength > 0.01f && w > 1f && h > 1f) {
-            if (cachedGlowBrush == null || cachedGlowW != w || cachedGlowH != h || cachedGlowColor != gColor) {
-                cachedGlowW = w
-                cachedGlowH = h
+        if (gColor != null && activeStrength > 0.01f) {
+            if (cachedGlowBrush == null || cachedGlowColor != gColor) {
                 cachedGlowColor = gColor
-                val radius = maxOf(w * 0.56f, h * 1.45f)
                 cachedGlowBrush = Brush.radialGradient(
-                    colors = listOf(gColor.copy(alpha = 0.30f), gColor.copy(alpha = 0.08f), Color.Transparent),
-                    center = Offset(w * 0.45f, h * 0.5f),
-                    radius = radius,
+                    0.0f to gColor.copy(alpha = 0.22f),
+                    0.50f to gColor.copy(alpha = 0.07f),
+                    1.0f to Color.Transparent,
+                    center = Offset.Zero,
+                    radius = GLOW_UNIT_RADIUS,
                 )
             }
             cachedGlowBrush?.let { brush ->
-                drawRect(brush = brush, alpha = activeStrength)
+                val cx = w * alignXFraction
+                val cy = h * 0.5f
+                val rx = maxOf(w * 0.62f, h * 1.4f)
+                val ry = h * 1.55f
+                withTransform({
+                    translate(left = cx, top = cy)
+                    scale(
+                        scaleX = rx / GLOW_UNIT_RADIUS,
+                        scaleY = ry / GLOW_UNIT_RADIUS,
+                        pivot = Offset.Zero,
+                    )
+                }) {
+                    drawCircle(
+                        brush = brush,
+                        radius = GLOW_UNIT_RADIUS,
+                        center = Offset.Zero,
+                        alpha = activeStrength,
+                    )
+                }
             }
         }
 
         drawContent()
 
         // 2. Fixed-seed 4-point star sparkles appearing smoothly at line start
-        if (sparkleEnabled && gColor != null && w > 1f && h > 1f) {
+        if (sparkleEnabled && gColor != null) {
             val elapsedSec = ((positionMsProvider() - lineStartMs) / 1000f)
             if (elapsedSec in 0f..SPARKLE_LIFETIME_SEC) {
                 val baseHash = (lineIndex + 1) * 19.31f + seed * 7.13f

@@ -121,4 +121,44 @@ class LyricsMotionStateTest {
         assertTrue(exiting > 0f && exiting < 1f)
         assertEquals(0f, timeline.bgVocalProgressAt(4650L, 2000L, 4000L, isStandalone = false), 0.0001f)
     }
+
+    @Test
+    fun staggerLag_startsAtZero_trailsSmoothly_andDecaysToZero_deterministically() {
+        val lines = List(6) { idx ->
+            LyricLine(startTimeMs = idx * 2500L, content = "Line $idx")
+        }
+        val tops = FloatArray(lines.size) { it * 140f }
+        val timeline = LyricsMotionTimeline(lines)
+
+        // Strictly 0f at event boundary ageMs = 0 (no downward frame-0 teleport)
+        assertEquals(0f, timeline.staggerLagPxAt(2500L, rowIndex = 2, tops, 72f, 1200f), 0.0001f)
+
+        // Just after transition starts (2ms), lag is tiny and continuous
+        val early = timeline.staggerLagPxAt(2502L, rowIndex = 2, tops, 72f, 1200f)
+        assertTrue("Expected continuous small early lag, got $early", early >= 0f && early < 5f)
+
+        // Mid-scroll row below anchor trails positively (held back below resting slot)
+        val mid = timeline.staggerLagPxAt(2620L, rowIndex = 2, tops, 72f, 1200f)
+        assertTrue("Expected positive trailing lag mid-scroll, got $mid", mid > 5f)
+
+        // Further row lags more / longer than nearer row
+        val midFar = timeline.staggerLagPxAt(2850L, rowIndex = 4, tops, 72f, 1200f)
+        val midNear = timeline.staggerLagPxAt(2850L, rowIndex = 2, tops, 72f, 1200f)
+        assertTrue("Expected farther row ($midFar) to trail longer than nearer row ($midNear)", midFar >= midNear)
+
+        // Determinism: calling again after jumping timestamps returns exact same lag
+        timeline.staggerLagPxAt(9000L, rowIndex = 4, tops, 72f, 1200f)
+        assertEquals(mid, timeline.staggerLagPxAt(2620L, rowIndex = 2, tops, 72f, 1200f), 0.0001f)
+
+        // Fully settled well after 780ms scroll
+        assertEquals(0f, timeline.staggerLagPxAt(4800L, rowIndex = 2, tops, 72f, 1200f), 0.0001f)
+
+        // Overlapping rapid-rap transitions stay bounded with zero discontinuity jump
+        val rapLines = List(8) { idx -> LyricLine(idx * 250L, "Bar $idx") }
+        val rapTops = FloatArray(rapLines.size) { it * 110f }
+        val rapTimeline = LyricsMotionTimeline(rapLines)
+        val before = rapTimeline.staggerLagPxAt(499L, rowIndex = 5, rapTops, 72f, 1200f)
+        val after = rapTimeline.staggerLagPxAt(501L, rowIndex = 5, rapTops, 72f, 1200f)
+        assertTrue("Rap stagger jumped across boundary: $before -> $after", abs(after - before) < 8f)
+    }
 }

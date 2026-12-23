@@ -67,6 +67,7 @@ internal class VideoFrameRenderer(
     private val captureSamplesUs = ArrayList<Long>(512)
 
     private val view = ComposeView(host.context).apply {
+        setBackgroundColor(Color.TRANSPARENT)
         setParentCompositionContext(recomposer)
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         setContent(content)

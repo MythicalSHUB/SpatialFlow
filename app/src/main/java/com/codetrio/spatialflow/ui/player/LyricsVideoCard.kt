@@ -41,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -144,6 +145,30 @@ private const val REF_TOP_DP = 64f
 private const val REF_MARK_BOTTOM_DP = 36f
 private const val REF_MARK_GAP_DP = 14f
 private const val REF_HEADER_GAP_DP = 16f
+private const val REF_TAIL_SPACER_DP = 300f
+
+internal fun shouldUseTransparentVideoRoot(
+    transparentBackground: Boolean,
+    renderBackgroundInGl: Boolean,
+    theme: LyricsShareTheme,
+): Boolean = transparentBackground || (renderBackgroundInGl && theme == LyricsShareTheme.FLUID)
+
+internal fun computeUnboundedLineTops(
+    heightsPx: IntArray,
+    activeIndex: Int,
+    spacerOtherPx: Float,
+    spacerAdjacentPx: Float,
+    tailSpacerPx: Float,
+    outTopsPx: FloatArray,
+): Float {
+    var cursorY = 0f
+    for (i in heightsPx.indices) {
+        outTopsPx[i] = cursorY
+        val gap = if (i in (activeIndex - 1)..activeIndex) spacerAdjacentPx else spacerOtherPx
+        cursorY += heightsPx[i] + gap
+    }
+    return cursorY + tailSpacerPx
+}
 
 /**
  * SpatialFlow animated lyrics video card used for both live preview and offscreen MP4 rendering.
@@ -273,13 +298,19 @@ fun LyricsVideoCard(
         Density(density = baseDensity.density, fontScale = 1f)
     }
 
+    val useTransparentRoot = shouldUseTransparentVideoRoot(
+        transparentBackground = transparentBackground,
+        renderBackgroundInGl = renderBackgroundInGl,
+        theme = options.theme,
+    )
+
     CompositionLocalProvider(LocalDensity provides lockedDensity) {
     BoxWithConstraints(
         modifier = modifier
             .aspectRatio(LyricsShareAspectRatio.STORY_9_16.ratioAspect)
             .then(if (positionMsProvider == null) Modifier.clip(RoundedCornerShape(22.dp)) else Modifier)
             .then(
-                if (transparentBackground) {
+                if (useTransparentRoot) {
                     Modifier.background(Color.Transparent)
                 } else {
                     Modifier.background(
@@ -407,61 +438,13 @@ fun LyricsVideoCard(
             }
         }
 
-        // Pre-measure line tops deterministically with TextMeasurer so export frame 0 starts anchored
-        val measurer = rememberTextMeasurer()
         val viewportDensity = LocalDensity.current
-        val lyricsAreaWidthPx = with(viewportDensity) { ((w - 2f * REF_SIDE_DP * unit).coerceAtLeast(1f)).dp.roundToPx() }
-        val lineTopsPx = remember(sortedLines, parsedParts, lineAlignments, mainFontFamily, bgFontFamily, unit, lyricsAreaWidthPx, viewportDensity) {
-            val tops = FloatArray(sortedLines.size)
-            var cursorY = 0f
-            val spacerPx = with(viewportDensity) { (LyricsMotionSpec.SPACER_OTHER_DP * unit).dp.toPx() }
-            val padVertPx = with(viewportDensity) { (LyricsMotionSpec.LINE_PAD_VERT_DP * unit).dp.toPx() } * 2f
-            val bgGapPx = with(viewportDensity) { (4f * unit).dp.toPx() }
-            for (idx in sortedLines.indices) {
-                tops[idx] = cursorY
-                val align = lineAlignments.getOrElse(idx) { TextAlign.Start }
-                val isCenter = align == TextAlign.Center
-                val sidePadDp = if (isCenter) 40f * unit else (LyricsMotionSpec.LINE_PAD_START_DP + LyricsMotionSpec.LINE_PAD_END_DP) * unit
-                val textWidthPx = (lyricsAreaWidthPx - with(viewportDensity) { sidePadDp.dp.roundToPx() }).coerceAtLeast(1)
-                val mainStyle = TextStyle(
-                    fontFamily = mainFontFamily,
-                    fontSize = (LyricsMotionSpec.MAIN_FONT_SP * unit).sp,
-                    fontWeight = FontWeight.Bold,
-                    lineHeight = (LyricsMotionSpec.MAIN_LINE_HEIGHT_SP * unit).sp,
-                    letterSpacing = (LyricsMotionSpec.MAIN_LETTER_SPACING_SP * unit).sp,
-                    textAlign = align,
-                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                )
-                val p = parsedParts[idx]
-                var h = padVertPx
-                if (p.mainContent.isNotEmpty()) {
-                    h += measurer.measure(p.mainContent, mainStyle, constraints = Constraints(maxWidth = textWidthPx)).size.height
-                }
-                if (p.bracketContent != null && p.isStandaloneBackground) {
-                    val bgStyle = TextStyle(
-                        fontFamily = bgFontFamily,
-                        fontSize = (LyricsMotionSpec.BG_FONT_SP * unit).sp,
-                        fontWeight = FontWeight.Medium,
-                        fontStyle = FontStyle.Italic,
-                        lineHeight = (LyricsMotionSpec.BG_LINE_HEIGHT_SP * unit).sp,
-                        letterSpacing = (LyricsMotionSpec.BG_LETTER_SPACING_SP * unit).sp,
-                        textAlign = align,
-                        platformStyle = PlatformTextStyle(includeFontPadding = false),
-                    )
-                    h += bgGapPx + measurer.measure(p.bracketContent, bgStyle, constraints = Constraints(maxWidth = textWidthPx)).size.height
-                }
-                cursorY += h + spacerPx
-            }
-            tops
+        val lineTopsHolder = remember(sortedLines.size) { FloatArray(sortedLines.size) }
+        val measuredHeightsHolder = remember(sortedLines.size) { IntArray(sortedLines.size) }
+        val scrollBoundsHolder = remember { FloatArray(2) } // [0] = anchorOffsetPx, [1] = maxScrollPx
+        val discreteActiveIdx by remember(timeline) {
+            derivedStateOf { timeline.activeIndexAt(posMsProvider()) }
         }
-        val estimatedTotalContentPx = remember(lineTopsPx, unit, viewportDensity) {
-            (lineTopsPx.lastOrNull() ?: 0f) + with(viewportDensity) { (140f * unit).dp.toPx() }
-        }
-        var lyricsViewportHeightPx by remember { mutableIntStateOf(0) }
-        val anchorOffsetPx = maxOf(
-            lyricsViewportHeightPx * LyricsMotionSpec.ANCHOR_OFFSET_FRACTION,
-            with(viewportDensity) { (LyricsMotionSpec.ANCHOR_OFFSET_MIN_DP * unit).dp.toPx() }
-        )
         val scratchStates = remember(sortedLines.size) { Array(sortedLines.size) { FloatArray(3) } }
 
         // SongHeader + Clipped Edge-Faded Shared Lyrics Stage + Optional Greeting + Always-On Watermark
@@ -513,15 +496,15 @@ fun LyricsVideoCard(
                     // 2. Shared native lyrics stage (32.sp * unit, ~1.4x old size, wraps cleanly, zero romanization)
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .onSizeChanged { lyricsViewportHeightPx = it.height }
+                            .fillMaxSize()
                             .clipToBounds()
                             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                             .drawWithCache {
                                 val h = size.height
                                 val fadeBrush = if (h > 0f) {
-                                    val topFadePx = (36f * unit).dp.toPx().coerceAtMost(h * 0.14f)
-                                    val botFadePx = (52f * unit).dp.toPx().coerceAtMost(h * 0.20f)
+                                    // Match native KaraokeLyricsView fade heights (54dp top / 76dp bottom)
+                                    val topFadePx = (54f * unit).dp.toPx().coerceAtMost(h * 0.15f)
+                                    val botFadePx = (76f * unit).dp.toPx().coerceAtMost(h * 0.22f)
                                     val topRatio = (topFadePx / h).coerceIn(0f, 0.35f)
                                     val botRatio = (1f - (botFadePx / h)).coerceIn(topRatio, 1f)
                                     Brush.verticalGradient(
@@ -539,77 +522,143 @@ fun LyricsVideoCard(
                                 }
                             }
                     ) {
-                        val posSnapshot = posMsProvider()
-                        val activeIdx = timeline.activeIndexAt(posSnapshot)
-                        val maxScrollPx = (estimatedTotalContentPx - lyricsViewportHeightPx.toFloat()).coerceAtLeast(0f)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer {
-                                    val scrollPx = timeline.scrollOffsetPxAt(posMsProvider(), lineTopsPx, anchorOffsetPx, maxScrollPx)
-                                    translationY = -scrollPx
-                                },
-                            verticalArrangement = Arrangement.spacedBy((LyricsMotionSpec.SPACER_OTHER_DP * unit).dp)
-                        ) {
-                            sortedLines.forEachIndexed { idx, line ->
-                                androidx.compose.runtime.key(line.startTimeMs, idx) {
-                                    val p = parsedParts[idx]
-                                    val lineState = scratchStates[idx]
-                                    timeline.evaluateLineStateAt(idx, posSnapshot, lineState)
-                                    val isVisuallyActive = idx == activeIdx ||
-                                        (lineSweepEnds[idx] > line.startTimeMs && posSnapshot in line.startTimeMs until lineSweepEnds[idx])
-                                    val isBracketActive = posSnapshot in
-                                        (p.bgStartMs - LyricsMotionSpec.BG_ACTIVE_LEAD_MS)..(p.bgEndMs + LyricsMotionSpec.BG_ACTIVE_TAIL_MS)
-                                    val fxModifier = if (seasonalTheme.activeLineGlowColor != null || seasonalTheme.sparkleEnabled) {
-                                        Modifier.seasonalActiveLineFx(
-                                            glowColor = seasonalTheme.activeLineGlowColor,
-                                            sparkleEnabled = seasonalTheme.sparkleEnabled,
-                                            lineStartMs = line.startTimeMs,
-                                            lineIndex = idx,
-                                            seed = seasonalTheme.seed,
-                                            activeStrengthProvider = {
+                        Layout(
+                            content = {
+                                sortedLines.forEachIndexed { idx, line ->
+                                    androidx.compose.runtime.key(line.startTimeMs, idx) {
+                                        val p = parsedParts[idx]
+                                        val lineState = scratchStates[idx]
+                                        val isVisuallyActive by remember(timeline, idx, lineSweepEnds[idx], line.startTimeMs) {
+                                            derivedStateOf {
+                                                val pos = posMsProvider()
+                                                val activeIdx = timeline.activeIndexAt(pos)
+                                                idx == activeIdx ||
+                                                    (lineSweepEnds[idx] > line.startTimeMs && pos in line.startTimeMs until lineSweepEnds[idx])
+                                            }
+                                        }
+                                        val isBracketActive by remember(p.bgStartMs, p.bgEndMs) {
+                                            derivedStateOf {
+                                                val pos = posMsProvider()
+                                                pos in (p.bgStartMs - LyricsMotionSpec.BG_ACTIVE_LEAD_MS)..(p.bgEndMs + LyricsMotionSpec.BG_ACTIVE_TAIL_MS)
+                                            }
+                                        }
+                                        val blurDpQuantized by remember(timeline, idx) {
+                                            derivedStateOf {
                                                 timeline.evaluateLineStateAt(idx, posMsProvider(), lineState)
-                                                ((lineState[0] - LyricsMotionSpec.ALPHA_FUTURE_OTHER) /
-                                                    (LyricsMotionSpec.ALPHA_ACTIVE - LyricsMotionSpec.ALPHA_FUTURE_OTHER)).coerceIn(0f, 1f)
-                                            },
-                                            positionMsProvider = posMsProvider,
-                                        )
-                                    } else {
-                                        Modifier
-                                    }
+                                                (lineState[2] * 10f).roundToInt() / 10f
+                                            }
+                                        }
+                                        val align = lineAlignments.getOrElse(idx) { TextAlign.Start }
+                                        val glowPivotX = when (align) {
+                                            TextAlign.Center -> 0.50f
+                                            TextAlign.End, TextAlign.Right -> 0.70f
+                                            else -> 0.30f
+                                        }
+                                        val fxModifier = if (seasonalTheme.activeLineGlowColor != null || seasonalTheme.sparkleEnabled) {
+                                            Modifier.seasonalActiveLineFx(
+                                                glowColor = seasonalTheme.activeLineGlowColor,
+                                                sparkleEnabled = seasonalTheme.sparkleEnabled,
+                                                lineStartMs = line.startTimeMs,
+                                                lineIndex = idx,
+                                                seed = seasonalTheme.seed,
+                                                activeStrengthProvider = {
+                                                    timeline.evaluateLineStateAt(idx, posMsProvider(), lineState)
+                                                    ((lineState[0] - LyricsMotionSpec.ALPHA_FUTURE_OTHER) /
+                                                        (LyricsMotionSpec.ALPHA_ACTIVE - LyricsMotionSpec.ALPHA_FUTURE_OTHER)).coerceIn(0f, 1f)
+                                                },
+                                                positionMsProvider = posMsProvider,
+                                                alignXFraction = glowPivotX,
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
 
-                                    SharedShareLyricsLineRow(
-                                        line = line,
-                                        parts = p,
-                                        visualWords = mainWordLists[idx],
-                                        bracketVisualWords = bgWordLists[idx],
-                                        lineTextAlign = lineAlignments.getOrElse(idx) { TextAlign.Start },
-                                        isKaraoke = line.isWordByWord && line.words.isNotEmpty(),
-                                        isVisuallyActive = isVisuallyActive,
-                                        isBracketActive = isBracketActive,
-                                        bgVocalProgressProvider = {
-                                            timeline.bgVocalProgressAt(posMsProvider(), p.bgStartMs, p.bgEndMs, p.isStandaloneBackground)
-                                        },
-                                        alphaProvider = {
-                                            timeline.evaluateLineStateAt(idx, posMsProvider(), lineState)
-                                            lineState[0]
-                                        },
-                                        scaleProvider = {
-                                            timeline.evaluateLineStateAt(idx, posMsProvider(), lineState)
-                                            lineState[1]
-                                        },
-                                        translationYProvider = {
-                                            timeline.staggerLagPxAt(posMsProvider(), idx, lineTopsPx, anchorOffsetPx, maxScrollPx)
-                                        },
-                                        blurDp = lineState[2],
-                                        mainFontFamily = mainFontFamily,
-                                        bgFontFamily = bgFontFamily,
-                                        unit = unit,
-                                        contentColor = Color.White,
-                                        density = viewportDensity,
-                                        currentPositionMsProvider = posMsProvider,
-                                        activeLineFx = fxModifier,
-                                    )
+                                        SharedShareLyricsLineRow(
+                                            line = line,
+                                            parts = p,
+                                            visualWords = mainWordLists[idx],
+                                            bracketVisualWords = bgWordLists[idx],
+                                            lineTextAlign = align,
+                                            isKaraoke = line.isWordByWord && line.words.isNotEmpty(),
+                                            isVisuallyActive = isVisuallyActive,
+                                            isBracketActive = isBracketActive,
+                                            bgVocalProgressProvider = {
+                                                timeline.bgVocalProgressAt(posMsProvider(), p.bgStartMs, p.bgEndMs, p.isStandaloneBackground)
+                                            },
+                                            alphaProvider = {
+                                                timeline.evaluateLineStateAt(idx, posMsProvider(), lineState)
+                                                lineState[0]
+                                            },
+                                            scaleProvider = {
+                                                timeline.evaluateLineStateAt(idx, posMsProvider(), lineState)
+                                                lineState[1]
+                                            },
+                                            translationYProvider = {
+                                                timeline.staggerLagPxAt(
+                                                    posMs = posMsProvider(),
+                                                    rowIndex = idx,
+                                                    lineTopsPx = lineTopsHolder,
+                                                    anchorOffsetPx = scrollBoundsHolder[0],
+                                                    maxScrollPx = scrollBoundsHolder[1],
+                                                )
+                                            },
+                                            blurDp = blurDpQuantized,
+                                            mainFontFamily = mainFontFamily,
+                                            bgFontFamily = bgFontFamily,
+                                            unit = unit,
+                                            contentColor = Color.White,
+                                            density = viewportDensity,
+                                            currentPositionMsProvider = posMsProvider,
+                                            activeLineFx = fxModifier,
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        ) { measurables, constraints ->
+                            val viewportW = constraints.maxWidth.coerceAtLeast(1)
+                            val viewportH = constraints.maxHeight.coerceAtLeast(1)
+                            // Measure every lyric line with unbounded height so none are ever crushed to 0px
+                            val childConstraints = Constraints(
+                                minWidth = viewportW,
+                                maxWidth = viewportW,
+                                minHeight = 0,
+                                maxHeight = Constraints.Infinity,
+                            )
+                            val placeables = measurables.map { it.measure(childConstraints) }
+                            for (i in placeables.indices) {
+                                measuredHeightsHolder[i] = placeables[i].height
+                            }
+                            val spacerOtherPx = (LyricsMotionSpec.SPACER_OTHER_DP * unit).dp.toPx()
+                            val spacerAdjPx = (LyricsMotionSpec.SPACER_ADJACENT_DP * unit).dp.toPx()
+                            val tailSpacerPx = (REF_TAIL_SPACER_DP * unit).dp.toPx()
+                            val totalContentPx = computeUnboundedLineTops(
+                                heightsPx = measuredHeightsHolder,
+                                activeIndex = discreteActiveIdx,
+                                spacerOtherPx = spacerOtherPx,
+                                spacerAdjacentPx = spacerAdjPx,
+                                tailSpacerPx = tailSpacerPx,
+                                outTopsPx = lineTopsHolder,
+                            )
+                            val anchorOffsetPx = maxOf(
+                                viewportH * LyricsMotionSpec.ANCHOR_OFFSET_FRACTION,
+                                (LyricsMotionSpec.ANCHOR_OFFSET_MIN_DP * unit).dp.toPx(),
+                            )
+                            val maxScrollPx = (totalContentPx - viewportH.toFloat()).coerceAtLeast(0f)
+                            scrollBoundsHolder[0] = anchorOffsetPx
+                            scrollBoundsHolder[1] = maxScrollPx
+
+                            layout(viewportW, viewportH) {
+                                for (i in placeables.indices) {
+                                    placeables[i].placeWithLayer(0, lineTopsHolder[i].roundToInt()) {
+                                        val scrollPx = timeline.scrollOffsetPxAt(
+                                            posMs = posMsProvider(),
+                                            lineTopsPx = lineTopsHolder,
+                                            anchorOffsetPx = scrollBoundsHolder[0],
+                                            maxScrollPx = scrollBoundsHolder[1],
+                                        )
+                                        translationY = -scrollPx
+                                    }
                                 }
                             }
                         }
@@ -690,12 +739,18 @@ fun LyricsVideoCard(
             val wordsTop = areaTop + header.height + gap
             val wordsMaxH = (areaBottom - wordsTop).coerceAtLeast(1)
             val words = wordsPart.first().measure(
-                Constraints(minWidth = contentW, maxWidth = contentW, minHeight = wordsMaxH, maxHeight = wordsMaxH)
+                Constraints(
+                    minWidth = constraints.maxWidth,
+                    maxWidth = constraints.maxWidth,
+                    minHeight = wordsMaxH,
+                    maxHeight = wordsMaxH,
+                )
             )
 
             layout(constraints.maxWidth, constraints.maxHeight) {
                 header.place(side, areaTop)
-                words.place(side, wordsTop)
+                // Zero outer horizontal margin on lyrics stage (matches native KaraokeLyricsView 1:1)
+                words.place(0, wordsTop)
                 if (hasGreeting) {
                     greeting.place(side, greetingTop)
                 }

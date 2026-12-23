@@ -706,7 +706,7 @@ object LyricsVideoExporter {
                             allLyrics = allLyrics,
                             options = options,
                             canvasArtwork = canvasArtwork,
-                            transparentBackground = hasVideoBackdrop,
+                            transparentBackground = hasVideoBackdrop || useGlFluid,
                             positionMsProvider = { playhead.longValue },
                             initialPaletteColors = initialPalette,
                             initialFluidCover = initialFluidCover,

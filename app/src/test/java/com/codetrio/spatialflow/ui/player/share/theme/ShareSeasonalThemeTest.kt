@@ -1,5 +1,8 @@
 package com.codetrio.spatialflow.ui.player.share.theme
 
+import com.codetrio.spatialflow.ui.player.LyricsShareTheme
+import com.codetrio.spatialflow.ui.player.computeUnboundedLineTops
+import com.codetrio.spatialflow.ui.player.shouldUseTransparentVideoRoot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -63,5 +66,38 @@ class ShareSeasonalThemeTest {
         val mid = ShareSeasonalTheme.greetingFadeAlpha(13_100L, endMs, 2.8f, "Merry Christmas!")
         assertTrue("Expected mid fade in (0, 1), got $mid", mid > 0f && mid < 1f)
         assertEquals(1f, ShareSeasonalTheme.greetingFadeAlpha(endMs, endMs, 2.8f, "Merry Christmas!"), 0.0001f)
+    }
+
+    @Test
+    fun transparentVideoRoot_enabledForGlFluidAndVideo_disabledForStatic() {
+        assertTrue(shouldUseTransparentVideoRoot(transparentBackground = false, renderBackgroundInGl = true, theme = LyricsShareTheme.FLUID))
+        assertTrue(shouldUseTransparentVideoRoot(transparentBackground = true, renderBackgroundInGl = true, theme = LyricsShareTheme.FLUID))
+        assertTrue(shouldUseTransparentVideoRoot(transparentBackground = true, renderBackgroundInGl = false, theme = LyricsShareTheme.FLUID))
+        assertFalse(shouldUseTransparentVideoRoot(transparentBackground = false, renderBackgroundInGl = false, theme = LyricsShareTheme.FLUID))
+        assertFalse(shouldUseTransparentVideoRoot(transparentBackground = false, renderBackgroundInGl = true, theme = LyricsShareTheme.STATIC))
+    }
+
+    @Test
+    fun computeUnboundedLineTops_keepsAllTwelveLinesStrictlyIncreasing_withTailSpacer() {
+        val heights = IntArray(12) { 120 }
+        val tops = FloatArray(12)
+        val total = computeUnboundedLineTops(
+            heightsPx = heights,
+            activeIndex = 3,
+            spacerOtherPx = 18f,
+            spacerAdjacentPx = 24f,
+            tailSpacerPx = 900f,
+            outTopsPx = tops,
+        )
+        for (i in 1 until tops.size) {
+            assertTrue("Expected line $i (${tops[i]}) below line ${i - 1} (${tops[i - 1]})", tops[i] > tops[i - 1])
+        }
+        // Adjacent rows (index 2 and 3) get spacerAdjacentPx = 24f
+        assertEquals(24f, (tops[3] - tops[2]) - heights[2], 0.001f)
+        assertEquals(24f, (tops[4] - tops[3]) - heights[3], 0.001f)
+        // Non-adjacent row gets spacerOtherPx = 18f
+        assertEquals(18f, (tops[1] - tops[0]) - heights[0], 0.001f)
+        // Total height includes tail spacer past the last line
+        assertTrue(total > tops.last() + heights.last() + 800f)
     }
 }

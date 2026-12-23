@@ -242,6 +242,7 @@ private class ShareFluidBackgroundProgram(
         try {
             val timeSec = (presentationTimeUs.coerceAtLeast(0L) / 1_000_000.0).toFloat()
             val u = uniforms
+            GLES20.glDisable(GLES20.GL_BLEND)
             if (useLowResEffects && lowResFbo != 0 && blitProgram != null) {
                 GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, lowResFbo)
