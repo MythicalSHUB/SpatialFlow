@@ -68,8 +68,6 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FormatAlignCenter
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.MusicOff
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.FilterChip
@@ -128,6 +126,7 @@ import com.codetrio.spatialflow.ui.player.share.ShareSong
 import com.codetrio.spatialflow.ui.player.share.pressBounce
 import com.codetrio.spatialflow.ui.player.share.shake
 import com.codetrio.spatialflow.util.ComposeToImage
+import com.codetrio.spatialflow.util.LyricsAudioExportException
 import com.codetrio.spatialflow.util.LyricsVideoExporter
 import com.codetrio.spatialflow.util.computeLyricsVideoClipWindow
 import kotlinx.coroutines.CancellationException
@@ -174,6 +173,8 @@ fun LyricShareBottomSheet(
     var videoExportProgress by remember { mutableFloatStateOf(0f) }
     var videoExportStage by remember { mutableStateOf("Preparing...") }
     var videoExportJob by remember { mutableStateOf<Job?>(null) }
+    var audioErrorMessage by remember { mutableStateOf<String?>(null) }
+    var pendingRetryExport by remember { mutableStateOf<Pair<LyricsShareImageOptions, Boolean>?>(null) }
     var offscreenHost by remember { mutableStateOf<ViewGroup?>(null) }
     var step by remember { mutableStateOf(ShareSheetStep.PICK_LYRICS) }
 
@@ -285,6 +286,73 @@ fun LyricShareBottomSheet(
         }
 
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val exportColorScheme = MaterialTheme.colorScheme
+            val exportTypography = MaterialTheme.typography
+            val launchVideoShare: (LyricsShareImageOptions, Boolean) -> Unit = { exportOptions, toStory ->
+                val host = offscreenHost
+                if (host == null) {
+                    SnackbarController.showMessage("Video host not ready")
+                } else {
+                    videoExportJob?.cancel()
+                    videoExportProgress = 0f
+                    videoExportStage = "Preparing video..."
+                    isExportingVideo = true
+                    videoExportJob = coroutineScope.launch {
+                        try {
+                            val uri = LyricsVideoExporter.exportLyricsVideo(
+                                context = context,
+                                offscreenHost = host,
+                                colorScheme = exportColorScheme,
+                                typography = exportTypography,
+                                song = currentSong,
+                                canvasArtwork = canvasArtwork,
+                                selectedLines = selectedLines,
+                                allLyrics = allLyrics,
+                                options = exportOptions,
+                                onProgress = { progress, stage ->
+                                    videoExportProgress = progress
+                                    videoExportStage = stage
+                                }
+                            )
+                            if (toStory) {
+                                val igIntent = Intent("com.instagram.share.ADD_TO_STORY").apply {
+                                    setDataAndType(uri, "video/mp4")
+                                    setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    setPackage("com.instagram.android")
+                                }
+                                try {
+                                    context.startActivity(igIntent)
+                                } catch (_: Exception) {
+                                    val fallback = Intent(Intent.ACTION_SEND).apply {
+                                        type = "video/mp4"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(fallback, "Share Lyrics Video"))
+                                }
+                            } else {
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "video/mp4"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(shareIntent, "Share Lyrics Video"))
+                            }
+                            dismissAnimated()
+                        } catch (_: CancellationException) {
+                            SnackbarController.showMessage("Video export cancelled")
+                        } catch (e: LyricsAudioExportException) {
+                            pendingRetryExport = exportOptions to toStory
+                            audioErrorMessage = e.message ?: "Could not load synced audio for export."
+                        } catch (e: Exception) {
+                            SnackbarController.showMessage("Failed to export video: ${e.message}")
+                        } finally {
+                            isExportingVideo = false
+                            videoExportJob = null
+                        }
+                    }
+                }
+            }
             // Hidden offscreen ViewGroup host for Media3 Transformer Compose frame capture
             AndroidView(
                 factory = { ctx ->
@@ -429,71 +497,6 @@ fun LyricShareBottomSheet(
 
                         IconButton(onClick = dismissAnimated, shapes = ExpressiveButtonTokens.iconShapes()) {
                             Icon(imageVector = Icons.Default.Close, contentDescription = "Close")
-                        }
-                    }
-
-                    val exportColorScheme = MaterialTheme.colorScheme
-                    val exportTypography = MaterialTheme.typography
-                    val launchVideoShare: (LyricsShareImageOptions, Boolean) -> Unit = { exportOptions, toStory ->
-                        val host = offscreenHost
-                        if (host == null) {
-                            SnackbarController.showMessage("Video host not ready")
-                        } else {
-                            videoExportJob?.cancel()
-                            videoExportProgress = 0f
-                            videoExportStage = "Preparing video..."
-                            isExportingVideo = true
-                            videoExportJob = coroutineScope.launch {
-                                try {
-                                    val uri = LyricsVideoExporter.exportLyricsVideo(
-                                        context = context,
-                                        offscreenHost = host,
-                                        colorScheme = exportColorScheme,
-                                        typography = exportTypography,
-                                        song = currentSong,
-                                        canvasArtwork = canvasArtwork,
-                                        selectedLines = selectedLines,
-                                        allLyrics = allLyrics,
-                                        options = exportOptions,
-                                        onProgress = { progress, stage ->
-                                            videoExportProgress = progress
-                                            videoExportStage = stage
-                                        }
-                                    )
-                                    if (toStory) {
-                                        val igIntent = Intent("com.instagram.share.ADD_TO_STORY").apply {
-                                            setDataAndType(uri, "video/mp4")
-                                            setFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            setPackage("com.instagram.android")
-                                        }
-                                        try {
-                                            context.startActivity(igIntent)
-                                        } catch (_: Exception) {
-                                            val fallback = Intent(Intent.ACTION_SEND).apply {
-                                                type = "video/mp4"
-                                                putExtra(Intent.EXTRA_STREAM, uri)
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            context.startActivity(Intent.createChooser(fallback, "Share Lyrics Video"))
-                                        }
-                                    } else {
-                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "video/mp4"
-                                            putExtra(Intent.EXTRA_STREAM, uri)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        context.startActivity(Intent.createChooser(shareIntent, "Share Lyrics Video"))
-                                    }
-                                    dismissAnimated()
-                                } catch (_: CancellationException) {
-                                    SnackbarController.showMessage("Video export cancelled")
-                                } catch (e: Exception) {
-                                    SnackbarController.showMessage("Failed to export video: ${e.message}")
-                                } finally {
-                                    isExportingVideo = false
-                                    videoExportJob = null
-                                }
-                            }
                         }
                     }
 
@@ -696,6 +699,7 @@ fun LyricShareBottomSheet(
                                                         aspectRatio = LyricsShareAspectRatio.STORY_9_16
                                                     ),
                                                     canvasArtwork = canvasArtwork,
+                                                    isPreviewActive = !isExportingVideo && !isClosing,
                                                     modifier = Modifier.fillMaxSize()
                                                 )
                                             }
@@ -833,6 +837,7 @@ fun LyricShareBottomSheet(
                                                 allLyrics = allLyrics,
                                                 options = shareOptions,
                                                 canvasArtwork = canvasArtwork,
+                                                isPreviewActive = !isExportingVideo && !isClosing,
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                         } else {
@@ -897,35 +902,6 @@ fun LyricShareBottomSheet(
                                                             }
                                                         }
                                                     }
-
-                                                    FilterChip(
-                                                        selected = shareOptions.includeAudio,
-                                                        onClick = {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            shareOptions = shareOptions.copy(includeAudio = !shareOptions.includeAudio)
-                                                        },
-                                                        label = {
-                                                            Text(
-                                                                text = if (shareOptions.includeAudio) "Audio" else "Muted",
-                                                                style = MaterialTheme.typography.labelMedium,
-                                                                fontWeight = FontWeight.Bold
-                                                            )
-                                                        },
-                                                        leadingIcon = {
-                                                            Icon(
-                                                                imageVector = if (shareOptions.includeAudio) Icons.Default.MusicNote else Icons.Default.MusicOff,
-                                                                contentDescription = null,
-                                                                modifier = Modifier.size(15.dp)
-                                                            )
-                                                        },
-                                                        shape = RoundedCornerShape(14.dp),
-                                                        colors = FilterChipDefaults.filterChipColors(
-                                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                                        ),
-                                                        modifier = Modifier.height(36.dp)
-                                                    )
                                                 }
                                             } else {
                                                 Row(
@@ -1020,16 +996,6 @@ fun LyricShareBottomSheet(
                                                             shareOptions = shareOptions.copy(showArtwork = !shareOptions.showArtwork)
                                                         },
                                                         label = { Text("Art", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) },
-                                                        shape = RoundedCornerShape(12.dp),
-                                                        modifier = Modifier.height(34.dp)
-                                                    )
-                                                    FilterChip(
-                                                        selected = shareOptions.showWatermark,
-                                                        onClick = {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            shareOptions = shareOptions.copy(showWatermark = !shareOptions.showWatermark)
-                                                        },
-                                                        label = { Text("Mark", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) },
                                                         shape = RoundedCornerShape(12.dp),
                                                         modifier = Modifier.height(34.dp)
                                                     )
@@ -1189,6 +1155,24 @@ fun LyricShareBottomSheet(
                     onCancel = {
                         videoExportJob?.cancel()
                         isExportingVideo = false
+                    }
+                )
+            }
+
+            audioErrorMessage?.let { errMsg ->
+                LyricsAudioErrorDialog(
+                    message = errMsg,
+                    onRetry = {
+                        val retry = pendingRetryExport
+                        audioErrorMessage = null
+                        pendingRetryExport = null
+                        if (retry != null) {
+                            launchVideoShare(retry.first, retry.second)
+                        }
+                    },
+                    onDismiss = {
+                        audioErrorMessage = null
+                        pendingRetryExport = null
                     }
                 )
             }

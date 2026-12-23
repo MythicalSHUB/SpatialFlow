@@ -242,8 +242,8 @@ object ComposeToImage {
             .setEllipsize(TextUtils.TruncateAt.END)
             .build()
 
-        val watermarkGap = if (options.showWatermark) cardWidth * 0.010f else 0f
-        val watermarkHeight = if (options.showWatermark) badgeIconSize else 0f
+        val watermarkGap = cardWidth * 0.010f
+        val watermarkHeight = badgeIconSize
         val textGroupHeight = titleLayout.height + (cardWidth * 0.008f) + artistLayout.height + watermarkGap + watermarkHeight
         val botPaddingY = cardPadding * 0.70f
         val botSegmentHeight = maxOf(artworkSize, textGroupHeight) + (2 * botPaddingY)
@@ -350,8 +350,8 @@ object ComposeToImage {
         artistLayout.draw(canvas)
         canvas.restore()
 
-        // Draw SpatialFlow Branding Badge
-        if (options.showWatermark) {
+        // Draw SpatialFlow Branding Badge (always on)
+        run {
             metaY += artistLayout.height + (cardWidth * 0.010f)
             val logoSize = badgeIconSize
             val pxSize = logoSize.toInt().coerceAtLeast(20)

@@ -90,18 +90,24 @@ import com.codetrio.spatialflow.ui.player.share.VideoLyricLineSpec
 import com.codetrio.spatialflow.ui.player.share.VideoLyricSweepText
 import com.codetrio.spatialflow.ui.player.share.dimmedLyricColorOf
 import com.codetrio.spatialflow.ui.player.share.rememberVideoLyricSweepState
+import com.codetrio.spatialflow.ui.player.share.theme.SeasonalShadersGlsl
+import com.codetrio.spatialflow.ui.player.share.theme.ShareFluidEglView
+import com.codetrio.spatialflow.ui.player.share.theme.ShareFluidUniforms
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexLyricsActive
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexLyricsBackground
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexLyricsSub
-import com.codetrio.spatialflow.util.ComposeToImage
 import com.codetrio.spatialflow.util.computeLyricsVideoClipWindow
+import android.graphics.Bitmap
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material3.Button
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.unit.Density
+import com.codetrio.spatialflow.ui.player.share.export.isLowRamOrThermallyThrottled
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlin.math.sin
 import kotlin.math.sqrt
 
 // 360 x 640 reference story grid constants
@@ -122,8 +128,8 @@ private const val REF_WORDS_ROOM_DP =
 
 /**
  * SpatialFlow animated lyrics video card used for both live preview and offscreen MP4 rendering.
- * Auto-sizes all selected lines to fit cleanly above the SpatialFlow watermark with deterministic
- * per-word sweep animation and SpatialFlow typography.
+ * Auto-sizes all selected lines to fit cleanly above the always-on SpatialFlow watermark.
+ * Never displays romanized lyrics.
  */
 @Composable
 fun LyricsVideoCard(
@@ -134,7 +140,11 @@ fun LyricsVideoCard(
     modifier: Modifier = Modifier,
     canvasArtwork: CanvasArtwork? = null,
     transparentBackground: Boolean = false,
-    positionMsProvider: (() -> Long)? = null
+    positionMsProvider: (() -> Long)? = null,
+    initialPaletteColors: ExtractedPaletteColors? = null,
+    initialFluidCover: Bitmap? = null,
+    renderBackgroundInGl: Boolean = (positionMsProvider != null),
+    isPreviewActive: Boolean = true,
 ) {
     val context = LocalContext.current
     val sortedLines = remember(selectedLines) {
@@ -148,10 +158,15 @@ fun LyricsVideoCard(
         )
     }
 
-    // Extract palette & pre-blurred cover once for fast zero-lag offscreen export
-    var extractedColors by remember(currentSong?.thumbnailUrl) { mutableStateOf(ExtractedPaletteColors.Default) }
-    var preBlurredCover by remember(currentSong?.thumbnailUrl) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(currentSong?.thumbnailUrl) {
+    // Seed immediately from pre-loaded export assets or extract once on IO (zero mid-video color pops)
+    var extractedColors by remember(currentSong?.thumbnailUrl, initialPaletteColors) {
+        mutableStateOf(initialPaletteColors ?: ExtractedPaletteColors.Default)
+    }
+    var fluidCoverBitmap by remember(currentSong?.thumbnailUrl, initialFluidCover) {
+        mutableStateOf(initialFluidCover)
+    }
+    LaunchedEffect(currentSong?.thumbnailUrl, initialPaletteColors, initialFluidCover) {
+        if (initialPaletteColors != null && initialFluidCover != null) return@LaunchedEffect
         val thumbUrl = currentSong?.thumbnailUrl
         val vId = currentSong?.videoId
         if (!thumbUrl.isNullOrBlank()) {
@@ -166,19 +181,24 @@ fun LyricsVideoCard(
                     val drawable = loader.execute(req).drawable
                     val bitmap = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
                     if (bitmap != null) {
-                        if (vId != null) {
+                        if (initialPaletteColors == null && vId != null) {
                             extractedColors = PlayerColorExtractor.extractFromBitmap(vId, bitmap)
                         }
-                        preBlurredCover = ComposeToImage.stackBlur(bitmap, 24).asImageBitmap()
+                        if (initialFluidCover == null) {
+                            fluidCoverBitmap = SeasonalShadersGlsl.prepareBlurredFluidCover(bitmap)
+                        }
                     }
                 } catch (_: Exception) {}
             }
         }
     }
 
+    val useLowResEffects = remember(context) { isLowRamOrThermallyThrottled(context) }
+
     var loopingPosMs by remember(clipWindow) { mutableLongStateOf(clipWindow.startMs) }
     if (positionMsProvider == null) {
-        LaunchedEffect(clipWindow) {
+        LaunchedEffect(clipWindow, isPreviewActive) {
+            if (!isPreviewActive) return@LaunchedEffect
             val totalDur = (clipWindow.endMs - clipWindow.startMs).coerceAtLeast(1500L)
             var startNanos = 0L
             while (isActive) {
@@ -193,6 +213,9 @@ fun LyricsVideoCard(
     val posMsProvider = remember(positionMsProvider) {
         positionMsProvider ?: { loopingPosMs }
     }
+    val clipTimeSecProvider = remember(posMsProvider, clipWindow.startMs) {
+        { SeasonalShadersGlsl.clipRelativeTimeSec(posMsProvider(), clipWindow.startMs) }
+    }
 
     val composeTextAlign = when (options.textAlign) {
         LyricsShareTextAlign.LEFT -> TextAlign.Left
@@ -205,6 +228,13 @@ fun LyricsVideoCard(
         LyricsShareTextAlign.RIGHT -> Alignment.End
     }
 
+    // Lock fontScale = 1f inside the share card so device font settings never alter preview or export
+    val baseDensity = LocalDensity.current
+    val lockedDensity = remember(baseDensity.density) {
+        Density(density = baseDensity.density, fontScale = 1f)
+    }
+
+    CompositionLocalProvider(LocalDensity provides lockedDensity) {
     BoxWithConstraints(
         modifier = modifier
             .aspectRatio(LyricsShareAspectRatio.STORY_9_16.ratioAspect)
@@ -237,81 +267,44 @@ fun LyricsVideoCard(
         val badgeGap = (6f * unit).dp
         val badgeFontSize = (14f * unit).sp
 
-        // Background Layer
-        val cloudPalette = remember(extractedColors) {
-            listOf(
-                extractedColors.vibrant,
-                extractedColors.accent,
-                extractedColors.dominant,
-                extractedColors.darkMuted
+        // Background Layer: single shared GLSL ES 2.0 Fluid shader for both preview & export
+        val fluidUniforms = remember(extractedColors) {
+            ShareFluidUniforms(
+                bg = extractedColors.darkMuted,
+                color1 = extractedColors.vibrant,
+                color2 = extractedColors.accent,
+                color3 = extractedColors.dominant,
+                overlayTop = extractedColors.vibrant,
+                overlayMid = extractedColors.accent,
+                overlayBot = extractedColors.darkMuted,
+                coverMix = 1.0f,
+                coverDim = 1.0f,
+                scrimTopAlpha = 0.08f,
+                scrimBotAlpha = 0.34f,
             )
         }
 
         if (transparentBackground) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Black.copy(alpha = 0.14f), Color.Black.copy(alpha = 0.36f))
-                        )
-                    )
-            )
-        } else if (options.theme == LyricsShareTheme.FLUID) {
-            if (positionMsProvider != null) {
-                if (preBlurredCover != null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(extractedColors.darkMuted)
-                    ) {
-                        Image(
-                            bitmap = preBlurredCover!!,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer { alpha = 0.78f }
-                        )
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(extractedColors.darkMuted)
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .drawWithCache {
-                            val scrimBrush = Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.08f), Color.Black.copy(alpha = 0.38f))
-                            )
-                            onDrawBehind {
-                                val phase = ((posMsProvider() % 22_000L) / 22_000f) * (2f * PI.toFloat())
-                                drawAmbientFluidClouds(cloudPalette, phase, scrimBrush)
-                            }
-                        }
-                )
-            } else {
-                AppleMusicBackground(
-                    song = currentSong,
-                    canvasArtwork = canvasArtwork,
-                    isPlaying = true,
-                    isLyricsModeEnabled = true,
-                    allowCanvas = true,
-                    allowImmersiveForeground = false,
-                    modifier = Modifier.fillMaxSize()
-                )
+            if (!renderBackgroundInGl) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.08f), Color.Black.copy(alpha = 0.32f))
+                                listOf(Color.Black.copy(alpha = 0.14f), Color.Black.copy(alpha = 0.36f))
                             )
                         )
+                )
+            }
+        } else if (options.theme == LyricsShareTheme.FLUID) {
+            if (!renderBackgroundInGl) {
+                ShareFluidEglView(
+                    uniforms = fluidUniforms,
+                    coverBitmap = fluidCoverBitmap,
+                    timeSecondsProvider = clipTimeSecProvider,
+                    isActive = isPreviewActive,
+                    useLowResEffects = useLowResEffects,
+                    modifier = Modifier.fillMaxSize()
                 )
             }
         } else {
@@ -482,20 +475,6 @@ fun LyricsVideoCard(
                                     )
                                 }
 
-                                if (!line.romanizedContent.isNullOrBlank()) {
-                                    Text(
-                                        text = line.romanizedContent.trim(),
-                                        style = readingStyle,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .then(
-                                                if (sweepLine != null) {
-                                                    Modifier.graphicsLayer { alpha = 0.6f + 0.4f * sweepLine.activeZoom.floatValue }
-                                                } else Modifier
-                                            )
-                                    )
-                                }
-
                                 if (!line.backgroundContent.isNullOrBlank()) {
                                     val bgText = line.backgroundContent.trim()
                                     val bgIdx = bgSpecIndexMap.getOrElse(idx) { -1 }
@@ -527,30 +506,26 @@ fun LyricsVideoCard(
                     }
                 },
                 {
-                    // 3. SpatialFlowMark pinned at bottom
-                    if (options.showWatermark) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_applogo),
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(badgeIconSize)
-                            )
-                            Spacer(Modifier.width(badgeGap))
-                            Text(
-                                text = "SpatialFlow",
-                                fontFamily = GoogleSansFlexLyricsActive,
-                                color = Color.White,
-                                fontSize = badgeFontSize,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.4f * unit).sp
-                            )
-                        }
-                    } else {
-                        Spacer(Modifier.size(0.dp))
+                    // 3. SpatialFlowMark pinned at bottom (always on)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_applogo),
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(badgeIconSize)
+                        )
+                        Spacer(Modifier.width(badgeGap))
+                        Text(
+                            text = "SpatialFlow",
+                            fontFamily = GoogleSansFlexLyricsActive,
+                            color = Color.White,
+                            fontSize = badgeFontSize,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.4f * unit).sp
+                        )
                     }
                 }
             ),
@@ -574,11 +549,10 @@ fun LyricsVideoCard(
             layout(constraints.maxWidth, constraints.maxHeight) {
                 header.place(side, top)
                 words.place(side, top + header.height + gap)
-                if (options.showWatermark) {
-                    mark.place(side, markTop)
-                }
+                mark.place(side, markTop)
             }
         }
+    }
     }
 }
 
@@ -615,9 +589,6 @@ private fun rememberFittedLyricSize(
             var total = 0f
             lines.forEach { line ->
                 total += measurer.measure(line.content.trim(), main, constraints = Constraints(maxWidth = widthPx)).size.height
-                if (!line.romanizedContent.isNullOrBlank()) {
-                    total += measurer.measure(line.romanizedContent.trim(), sub, constraints = Constraints(maxWidth = widthPx)).size.height
-                }
                 if (!line.backgroundContent.isNullOrBlank()) {
                     total += measurer.measure(line.backgroundContent.trim(), sub, constraints = Constraints(maxWidth = widthPx)).size.height
                 }
@@ -635,35 +606,86 @@ private fun rememberFittedLyricSize(
     }
 }
 
-private fun DrawScope.drawAmbientFluidClouds(palette: List<Color>, phase: Float, scrimBrush: Brush) {
-    val count = minOf(palette.size, 5)
-    val minDim = size.minDimension
-    val w = size.width
-    val h = size.height
-    for (i in 0 until count) {
-        val color = palette[i]
-        val angle = phase * (0.7f + i * 0.19f) + i * 1.3f
-        val center = Offset(
-            w * (0.3f + 0.2f * (i % 3)) + w * 0.22f * cos(angle),
-            h * (0.2f + 0.16f * (i % 4)) + h * 0.12f * sin(angle)
+/**
+ * Material 3 Expressive Dialog shown when video export cannot obtain/decode synced audio.
+ * Never allows silently exporting a silent lyrics video.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun LyricsAudioErrorDialog(
+    message: String,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false
         )
-        val radius = minDim * (0.7f + 0.1f * (i % 2))
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(color.copy(alpha = 0.55f), color.copy(alpha = 0f)),
-                center = center,
-                radius = radius
-            ),
-            radius = radius,
-            center = center
-        )
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 8.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(40.dp)
+                )
+                Text(
+                    text = "Audio Unavailable",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shapes = ExpressiveButtonTokens.shapes(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Text("Close", fontWeight = FontWeight.SemiBold)
+                    }
+                    Button(
+                        onClick = onRetry,
+                        shapes = ExpressiveButtonTokens.shapes(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Text("Retry", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
-    drawRect(scrimBrush)
 }
 
 /**
  * Material 3 Expressive Dialog for pure MP4 lyrics video export.
- * Uses determinate CircularWavyProgressIndicator with smooth spring-interpolated progress.
+ * Delegates to [ExpressiveMediaExportDialog] so video and image exports share the exact same UI.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -671,6 +693,27 @@ fun LyricsVideoExportDialog(
     progress: Float,
     stageText: String,
     options: LyricsShareImageOptions,
+    onCancel: () -> Unit
+) {
+    ExpressiveMediaExportDialog(
+        progress = progress,
+        stageText = stageText,
+        subtitle = "${options.videoQuality.label} • 9:16 • 30 fps",
+        onCancel = onCancel
+    )
+}
+
+/**
+ * Shared Material 3 Expressive export dialog used by Lyrics Video Export,
+ * Recap MP4 Export, and Recap Image Export.
+ * Uses determinate CircularWavyProgressIndicator with smooth interpolated progress.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun ExpressiveMediaExportDialog(
+    progress: Float,
+    stageText: String,
+    subtitle: String,
     onCancel: () -> Unit
 ) {
     var highWater by remember { mutableFloatStateOf(0f) }
@@ -682,7 +725,7 @@ fun LyricsVideoExportDialog(
             durationMillis = 180,
             easing = LinearOutSlowInEasing
         ),
-        label = "VideoExportProgress"
+        label = "MediaExportProgress"
     )
     val enterScale = remember { Animatable(0.88f) }
     LaunchedEffect(Unit) {
@@ -756,7 +799,7 @@ fun LyricsVideoExportDialog(
                         )
                     }
                     Text(
-                        text = "${options.videoQuality.label} • 9:16 • 30 fps",
+                        text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -767,7 +810,7 @@ fun LyricsVideoExportDialog(
                     shapes = ExpressiveButtonTokens.shapes(),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
+                        .height(48.dp)
                 ) {
                     Text("Cancel", fontWeight = FontWeight.SemiBold)
                 }

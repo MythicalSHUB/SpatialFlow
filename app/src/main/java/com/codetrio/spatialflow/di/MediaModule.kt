@@ -172,6 +172,7 @@ interface MediaEntryPoint {
     fun cacheDataSourceFactory(): CacheDataSource.Factory
     fun playbackDataSourceFactory(): com.codetrio.spatialflow.data.sourcepool.SchemeRoutingDataSource.Factory
     fun simpleCache(): SimpleCache
+    fun streamRepository(): com.codetrio.spatialflow.domain.repository.StreamRepository
 }
 
 /**

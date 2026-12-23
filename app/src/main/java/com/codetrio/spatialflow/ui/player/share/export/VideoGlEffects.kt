@@ -1,8 +1,12 @@
 package com.codetrio.spatialflow.ui.player.share.export
 
+import android.app.ActivityManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.opengl.GLES20
 import android.opengl.GLUtils
+import android.os.Build
+import android.os.PowerManager
 import androidx.annotation.OptIn
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.util.GlProgram
@@ -12,6 +16,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
+import com.codetrio.spatialflow.ui.player.share.theme.SeasonalShadersGlsl
+import com.codetrio.spatialflow.ui.player.share.theme.ShareFluidUniforms
 
 private const val QUAD_VERTEX_SHADER = """
 attribute vec4 aFramePosition;
@@ -117,6 +123,18 @@ private class BackdropBlurPassProgram(
     }
 }
 
+internal fun isLowRamOrThermallyThrottled(context: Context): Boolean {
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    if (am?.isLowRamDevice == true) return true
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null && pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
+            return true
+        }
+    }
+    return false
+}
+
 @UnstableApi
 internal class LyricsOverlayEffect(
     private val frameAt: (presentationTimeUs: Long) -> RenderedVideoFrame?,
@@ -125,10 +143,181 @@ internal class LyricsOverlayEffect(
         LyricsOverlayProgram(frameAt)
 }
 
+/**
+ * Renders the shared GLSL ES 2.0 Fluid shader ([SeasonalShadersGlsl.SHARE_FLUID_FRAGMENT_SHADER])
+ * directly inside Media3 Transformer's OpenGL pipeline so exported MP4 frames match the live
+ * preview ([com.codetrio.spatialflow.ui.player.share.theme.ShareFluidEglView]) identically.
+ *
+ * When [useLowResEffects] is true (low-RAM / thermally throttled phones), only this soft Fluid
+ * shader renders into a `0.5x` offscreen FBO and is bilinearly upscaled to full output resolution
+ * before lyrics are composited at 100% resolution.
+ */
 @UnstableApi
-private fun createQuadProgram(fragmentShader: String): GlProgram =
+internal class ShareFluidBackgroundEffect(
+    private val uniforms: ShareFluidUniforms,
+    private val blurredCover: Bitmap?,
+    private val useLowResEffects: Boolean = false,
+) : GlEffect {
+    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
+        ShareFluidBackgroundProgram(uniforms, blurredCover, useLowResEffects)
+}
+
+@OptIn(UnstableApi::class)
+private class ShareFluidBackgroundProgram(
+    private val uniforms: ShareFluidUniforms,
+    private val blurredCover: Bitmap?,
+    private val useLowResEffects: Boolean,
+) : BaseGlShaderProgram(false, 1) {
+    private val fluidProgram = createQuadProgram(
+        SeasonalShadersGlsl.SHARE_FLUID_FRAGMENT_SHADER,
+        SeasonalShadersGlsl.SHARE_QUAD_VERTEX_SHADER
+    )
+    private val blitProgram = if (useLowResEffects) {
+        createQuadProgram(
+            SeasonalShadersGlsl.SHARE_BLIT_FRAGMENT_SHADER,
+            SeasonalShadersGlsl.SHARE_QUAD_VERTEX_SHADER
+        )
+    } else null
+
+    private var outWidth = 1
+    private var outHeight = 1
+    private var fboWidth = 1
+    private var fboHeight = 1
+    private var coverTexId = -1
+    private var hasCover = false
+    private var lowResFbo = 0
+    private var lowResTex = 0
+    private var prevFbo = IntArray(1)
+
+    override fun configure(inputWidth: Int, inputHeight: Int): Size {
+        outWidth = inputWidth.coerceAtLeast(1)
+        outHeight = inputHeight.coerceAtLeast(1)
+        if (coverTexId == -1) {
+            coverTexId = GlUtil.generateTexture()
+            val bmp = blurredCover?.takeIf { !it.isRecycled }
+            if (bmp != null) {
+                GlUtil.setTexture(coverTexId, bmp)
+                hasCover = true
+            } else {
+                val placeholder = SeasonalShadersGlsl.createFallbackCoverBitmap()
+                GlUtil.setTexture(coverTexId, placeholder)
+                placeholder.recycle()
+                hasCover = false
+            }
+        }
+        if (useLowResEffects) {
+            fboWidth = (outWidth / 2).coerceAtLeast(1)
+            fboHeight = (outHeight / 2).coerceAtLeast(1)
+            releaseLowResFbo()
+            val texIds = IntArray(1)
+            GLES20.glGenTextures(1, texIds, 0)
+            lowResTex = texIds[0]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lowResTex)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexImage2D(
+                GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, fboWidth, fboHeight, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null
+            )
+            val fboIds = IntArray(1)
+            GLES20.glGenFramebuffers(1, fboIds, 0)
+            lowResFbo = fboIds[0]
+            GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, lowResFbo)
+            GLES20.glFramebufferTexture2D(
+                GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, lowResTex, 0
+            )
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
+        } else {
+            fboWidth = outWidth
+            fboHeight = outHeight
+        }
+        return Size(outWidth, outHeight)
+    }
+
+    override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+        try {
+            val timeSec = (presentationTimeUs.coerceAtLeast(0L) / 1_000_000.0).toFloat()
+            val u = uniforms
+            if (useLowResEffects && lowResFbo != 0 && blitProgram != null) {
+                GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, prevFbo, 0)
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, lowResFbo)
+                GLES20.glViewport(0, 0, fboWidth, fboHeight)
+                drawFluidQuad(timeSec, fboWidth, fboHeight, u)
+
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, prevFbo[0])
+                GLES20.glViewport(0, 0, outWidth, outHeight)
+                blitProgram.use()
+                blitProgram.setSamplerTexIdUniform("u_texSampler", lowResTex, 0)
+                blitProgram.bindAttributesAndUniforms()
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            } else {
+                drawFluidQuad(timeSec, outWidth, outHeight, u)
+            }
+        } catch (e: GlUtil.GlException) {
+            throw VideoFrameProcessingException(e, presentationTimeUs)
+        }
+    }
+
+    private fun drawFluidQuad(timeSec: Float, width: Int, height: Int, u: ShareFluidUniforms) {
+        fluidProgram.use()
+        fluidProgram.setFloatsUniform("u_resolution", floatArrayOf(width.toFloat(), height.toFloat()))
+        fluidProgram.setFloatUniform("u_time", timeSec)
+        fluidProgram.setSamplerTexIdUniform("u_coverTex", coverTexId, 0)
+        fluidProgram.setFloatUniform("u_hasCover", if (hasCover) 1f else 0f)
+        fluidProgram.setFloatUniform("u_coverMix", u.coverMix)
+        fluidProgram.setFloatUniform("u_coverDim", u.coverDim)
+        fluidProgram.setFloatUniform("u_flipCoverY", 0f)
+        fluidProgram.setFloatsUniform("u_colorBg", floatArrayOf(u.bg.red, u.bg.green, u.bg.blue, u.bg.alpha))
+        fluidProgram.setFloatsUniform("u_color1", floatArrayOf(u.color1.red, u.color1.green, u.color1.blue, u.color1.alpha))
+        fluidProgram.setFloatsUniform("u_color2", floatArrayOf(u.color2.red, u.color2.green, u.color2.blue, u.color2.alpha))
+        fluidProgram.setFloatsUniform("u_color3", floatArrayOf(u.color3.red, u.color3.green, u.color3.blue, u.color3.alpha))
+        fluidProgram.setFloatsUniform("u_overlayTop", floatArrayOf(u.overlayTop.red, u.overlayTop.green, u.overlayTop.blue, u.overlayTop.alpha))
+        fluidProgram.setFloatsUniform("u_overlayMid", floatArrayOf(u.overlayMid.red, u.overlayMid.green, u.overlayMid.blue, u.overlayMid.alpha))
+        fluidProgram.setFloatsUniform("u_overlayBot", floatArrayOf(u.overlayBot.red, u.overlayBot.green, u.overlayBot.blue, u.overlayBot.alpha))
+        fluidProgram.setFloatUniform("u_scrimTopAlpha", u.scrimTopAlpha)
+        fluidProgram.setFloatUniform("u_scrimBotAlpha", u.scrimBotAlpha)
+        fluidProgram.bindAttributesAndUniforms()
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    private fun releaseLowResFbo() {
+        if (lowResFbo != 0) {
+            GLES20.glDeleteFramebuffers(1, intArrayOf(lowResFbo), 0)
+            lowResFbo = 0
+        }
+        if (lowResTex != 0) {
+            GLES20.glDeleteTextures(1, intArrayOf(lowResTex), 0)
+            lowResTex = 0
+        }
+    }
+
+    override fun release() {
+        super.release()
+        try {
+            releaseLowResFbo()
+            if (coverTexId != -1) {
+                GlUtil.deleteTexture(coverTexId)
+                coverTexId = -1
+            }
+            fluidProgram.delete()
+            blitProgram?.delete()
+        } catch (e: GlUtil.GlException) {
+            throw VideoFrameProcessingException(e)
+        }
+    }
+}
+
+@UnstableApi
+private fun createQuadProgram(
+    fragmentShader: String,
+    vertexShader: String = QUAD_VERTEX_SHADER,
+): GlProgram =
     try {
-        GlProgram(QUAD_VERTEX_SHADER, fragmentShader).apply {
+        GlProgram(vertexShader, fragmentShader).apply {
             setBufferAttribute(
                 "aFramePosition",
                 GlUtil.getNormalizedCoordinateBounds(),

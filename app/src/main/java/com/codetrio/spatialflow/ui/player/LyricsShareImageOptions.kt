@@ -33,9 +33,7 @@ data class LyricsShareImageOptions(
     val aspectRatio: LyricsShareAspectRatio = LyricsShareAspectRatio.SQUARE_1_1,
     val theme: LyricsShareTheme = LyricsShareTheme.FLUID,
     val textAlign: LyricsShareTextAlign = LyricsShareTextAlign.LEFT,
-    val includeAudio: Boolean = true,
     val blurRadius: Float = 24f,
     val backgroundDim: Float = 1.0f,
     val showArtwork: Boolean = true,
-    val showWatermark: Boolean = true
 )

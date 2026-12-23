@@ -113,6 +113,7 @@ fun Modifier.fluidShaderBackground(
     val animatedDarkVibrantState = animateColorAsState(darkVibrant, animationSpec = colorSpec, label = "dark_vibrant_color")
     val animatedDarkMutedState = animateColorAsState(darkMuted, animationSpec = colorSpec, label = "dark_muted_color")
 
+    // Monotonic elapsed-seconds clock (zero RepeatMode.Restart jump across non-integer blob frequencies)
     val timeState: androidx.compose.runtime.State<Float>? = if (externalTimeProvider != null) {
         null
     } else {
@@ -123,20 +124,22 @@ fun Modifier.fluidShaderBackground(
             onPauseOrDispose { isResumedState.value = false }
         }
 
+        val elapsedSec = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
         if (isAnimated && isResumedState.value) {
-            val infiniteTransition = rememberInfiniteTransition(label = "fluid_shader_time")
-            infiniteTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = (2f * PI).toFloat() * 10f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 60000, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "shader_time"
-            )
-        } else {
-            remember { androidx.compose.runtime.mutableStateOf(0f) }
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                var lastNanos = 0L
+                while (true) {
+                    androidx.compose.runtime.withFrameNanos { frameNanos ->
+                        if (lastNanos != 0L) {
+                            val dtSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                            elapsedSec.floatValue += dtSec
+                        }
+                        lastNanos = frameNanos
+                    }
+                }
+            }
         }
+        elapsedSec
     }
 
     val runtimeShaderPair = remember {

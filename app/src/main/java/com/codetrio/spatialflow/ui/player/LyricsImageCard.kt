@@ -261,29 +261,27 @@ fun LyricsImageCard(
                             overflow = TextOverflow.Ellipsis
                         )
 
-                        // SpatialFlow Branding Badge
-                        if (options.showWatermark) {
-                            Spacer(Modifier.height((cardWidthVal * 0.008f).dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy((cardWidthVal * 0.012f).dp)
-                            ) {
-                                Icon(
-                                    painter = painterResource(id = R.drawable.ic_applogo),
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.70f),
-                                    modifier = Modifier.size(badgeIconSize)
-                                )
-                                Text(
-                                    text = "SpatialFlow",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = badgeFontSize,
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 0.2.sp
-                                    ),
-                                    color = Color.White.copy(alpha = 0.70f)
-                                )
-                            }
+                        // SpatialFlow Branding Badge (always on)
+                        Spacer(Modifier.height((cardWidthVal * 0.008f).dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy((cardWidthVal * 0.012f).dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_applogo),
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.70f),
+                                modifier = Modifier.size(badgeIconSize)
+                            )
+                            Text(
+                                text = "SpatialFlow",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = badgeFontSize,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.2.sp
+                                ),
+                                color = Color.White.copy(alpha = 0.70f)
+                            )
                         }
                     }
                 }
