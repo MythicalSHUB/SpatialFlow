@@ -88,6 +88,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import com.codetrio.spatialflow.data.innertube.VideoStreamResolver
+import com.codetrio.spatialflow.ui.player.share.theme.ShareBackdropSource
 import com.codetrio.spatialflow.ui.player.share.theme.ShareVideoBackgroundPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -289,26 +290,38 @@ fun LyricShareBottomSheet(
         } else null
     }
 
-    // YouTube video background resolution & sync validation (used only when video exists / active)
+    // YouTube video background resolution & sync validation (priority shared with LyricsVideoExporter)
     var ytVideoUrl by remember(currentSong?.videoId) { mutableStateOf<String?>(null) }
     var ytVideoHeaders by remember(currentSong?.videoId) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var ytVideoMimeType by remember(currentSong?.videoId) { mutableStateOf<String?>(null) }
     var ytVideoDurationMs by remember(currentSong?.videoId) { mutableStateOf(0L) }
     var ytVideoAspect by remember(currentSong?.videoId) { mutableFloatStateOf(16f / 9f) }
     var ytDecodeFailed by remember(currentSong?.videoId) { mutableStateOf(false) }
+    var ytResolveAttempt by remember(currentSong?.videoId) { mutableStateOf(0) }
     var videoSyncOffsetMs by remember(currentSong?.videoId) {
         mutableStateOf(ShareVideoBackgroundPolicy.clampOffset(initialVideoSyncOffsetMs))
     }
     var forceVideoBackground by remember(currentSong?.videoId) { mutableStateOf(false) }
 
-    val canTryYouTubeVideo = (isVideoModeActive || currentSong?.hasRealVideo == true) &&
-        !currentSong?.videoId.isNullOrBlank() &&
-        shareOptions.theme == LyricsShareTheme.FLUID &&
-        isVideoMode
+    val (canvasPrimaryUrl, _) = remember(canvasArtwork) {
+        ShareVideoBackgroundPolicy.resolveCanvasUrls(canvasArtwork)
+    }
+    val hasCanvasArtwork = !canvasPrimaryUrl.isNullOrBlank()
+    val backdropChoice = remember(shareOptions.theme, isVideoModeActive, hasCanvasArtwork, currentSong?.isRealMusicVideo, currentSong?.videoId) {
+        ShareVideoBackgroundPolicy.resolveShareBackdropSource(
+            isFluidTheme = shareOptions.theme == LyricsShareTheme.FLUID,
+            isVideoModeActive = isVideoModeActive,
+            hasCanvas = hasCanvasArtwork,
+            isRealMusicVideo = currentSong?.isRealMusicVideo == true,
+            hasVideoId = !currentSong?.videoId.isNullOrBlank(),
+        )
+    }
+    val canTryYouTubeVideo = isVideoMode && backdropChoice == ShareBackdropSource.YOUTUBE_VIDEO
 
-    LaunchedEffect(canTryYouTubeVideo, currentSong?.videoId) {
+    LaunchedEffect(canTryYouTubeVideo, currentSong?.videoId, ytResolveAttempt) {
         if (!canTryYouTubeVideo) return@LaunchedEffect
         val vid = currentSong?.videoId ?: return@LaunchedEffect
-        if (ytVideoUrl != null) return@LaunchedEffect
+        if (ytVideoUrl != null && ytResolveAttempt == 0) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             val adaptive = runCatching { VideoStreamResolver.resolveAdaptiveVideoStreams(vid) }.getOrNull()
             val res = runCatching { VideoStreamResolver.resolveVideoStream(vid, preferredHeight = 720) }.getOrNull()
@@ -317,7 +330,10 @@ fun LyricShareBottomSheet(
             if (info != null) {
                 ytVideoUrl = info.streamUrl
                 ytVideoHeaders = info.headers.ifEmpty { adaptive?.headers ?: emptyMap() }
-                ytVideoDurationMs = adaptive?.durationMs?.takeIf { it > 0L } ?: 0L
+                ytVideoMimeType = info.mimeType
+                ytVideoDurationMs = adaptive?.durationMs?.takeIf { it > 0L }
+                    ?: currentSong?.duration?.takeIf { it > 0L }
+                    ?: 0L
                 val firstTrack = adaptive?.tracks?.firstOrNull()
                 if (firstTrack != null && firstTrack.width > 0 && firstTrack.height > 0) {
                     ytVideoAspect = firstTrack.width.toFloat() / firstTrack.height.toFloat()
@@ -543,15 +559,13 @@ fun LyricShareBottomSheet(
                     }
 
                     // ── TOP HEADER (Material 3 Expressive) ──
-                    val hasCanvas = remember(canvasArtwork) {
-                        !(canvasArtwork?.preferredVerticalAnimationUrl
-                            ?: canvasArtwork?.preferredAnimationUrl
-                            ?: canvasArtwork?.videoUrlVertical
-                            ?: canvasArtwork?.videoUrl
-                            ?: canvasArtwork?.animated).isNullOrBlank()
-                    }
+                    val hasCanvas = hasCanvasArtwork
                     val clipSec = ((clipWindow?.durationMs ?: 0L) / 100f).roundToInt() / 10f
-                    val bgLabel = if (hasCanvas) "Animated Canvas" else "Fluid Motion"
+                    val bgLabel = when {
+                        activePreviewVideoUrl != null -> "YouTube Video"
+                        hasCanvas -> "Animated Canvas"
+                        else -> "Fluid Motion"
+                    }
                     val ratioLabel = when (shareOptions.aspectRatio) {
                         LyricsShareAspectRatio.SQUARE_1_1 -> "1:1"
                         LyricsShareAspectRatio.PORTRAIT_4_5 -> "4:5"
@@ -827,6 +841,7 @@ fun LyricShareBottomSheet(
                                                     isPreviewActive = !isExportingVideo && !isClosing,
                                                     videoStreamUrl = activePreviewVideoUrl,
                                                     videoStreamHeaders = ytVideoHeaders,
+                                                    videoMimeType = ytVideoMimeType,
                                                     videoSyncOffsetMs = acceptedVideoOffsetMs ?: 0L,
                                                     videoAspect = ytVideoAspect,
                                                     onVideoDecodeFailed = { ytDecodeFailed = true },
@@ -976,6 +991,7 @@ fun LyricShareBottomSheet(
                                                 isPreviewActive = !isExportingVideo && !isClosing,
                                                 videoStreamUrl = activePreviewVideoUrl,
                                                 videoStreamHeaders = ytVideoHeaders,
+                                                videoMimeType = ytVideoMimeType,
                                                 videoSyncOffsetMs = acceptedVideoOffsetMs ?: 0L,
                                                 videoAspect = ytVideoAspect,
                                                 onVideoDecodeFailed = { ytDecodeFailed = true },
@@ -991,9 +1007,9 @@ fun LyricShareBottomSheet(
                                         }
                                     }
 
-                                    // Video sync mismatch notice + ±60s manual offset control
+                                    // Video sync mismatch / load failure notice (visible for ALL rejection reasons)
                                     val rejectedVideo = videoDecision as? ShareVideoBackgroundPolicy.Decision.Rejected
-                                    if (isVideoMode && rejectedVideo != null && rejectedVideo.canForceWithOffset) {
+                                    if (isVideoMode && rejectedVideo != null) {
                                         Surface(
                                             shape = RoundedCornerShape(16.dp),
                                             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
@@ -1021,51 +1037,63 @@ fun LyricShareBottomSheet(
                                                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                                                         modifier = Modifier.weight(1f)
                                                     )
+                                                    if (!rejectedVideo.canForceWithOffset) {
+                                                        TextButton(
+                                                            onClick = {
+                                                                ytDecodeFailed = false
+                                                                ytVideoUrl = null
+                                                                ytResolveAttempt++
+                                                            },
+                                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                                        ) { Text("Retry") }
+                                                    }
                                                 }
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
-                                                    OutlinedButton(
-                                                        onClick = {
-                                                            videoSyncOffsetMs = ShareVideoBackgroundPolicy.clampOffset(videoSyncOffsetMs - 500L)
-                                                            forceVideoBackground = true
+                                                if (rejectedVideo.canForceWithOffset) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                videoSyncOffsetMs = ShareVideoBackgroundPolicy.clampOffset(videoSyncOffsetMs - 500L)
+                                                                forceVideoBackground = true
+                                                            },
+                                                            shapes = ExpressiveButtonTokens.shapes(),
+                                                            modifier = Modifier.minimumInteractiveComponentSize(),
+                                                            contentPadding = PaddingValues(horizontal = 10.dp)
+                                                        ) { Text("-0.5s") }
+                                                        Text(
+                                                            text = "${"%.1f".format(videoSyncOffsetMs / 1000f)}s",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                        )
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                videoSyncOffsetMs = ShareVideoBackgroundPolicy.clampOffset(videoSyncOffsetMs + 500L)
+                                                                forceVideoBackground = true
+                                                            },
+                                                            shapes = ExpressiveButtonTokens.shapes(),
+                                                            modifier = Modifier.minimumInteractiveComponentSize(),
+                                                            contentPadding = PaddingValues(horizontal = 10.dp)
+                                                        ) { Text("+0.5s") }
+                                                        Spacer(Modifier.weight(1f))
+                                                        ToggleButton(
+                                                            checked = forceVideoBackground,
+                                                            onCheckedChange = { forceVideoBackground = it },
+                                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                                        ) { Text("Use video") }
+                                                    }
+                                                    Slider(
+                                                        value = videoSyncOffsetMs / 1000f,
+                                                        onValueChange = { sec ->
+                                                            videoSyncOffsetMs = ShareVideoBackgroundPolicy.clampOffset((sec * 1000f).toLong())
                                                         },
-                                                        shapes = ExpressiveButtonTokens.shapes(),
-                                                        modifier = Modifier.minimumInteractiveComponentSize(),
-                                                        contentPadding = PaddingValues(horizontal = 10.dp)
-                                                    ) { Text("-0.5s") }
-                                                    Text(
-                                                        text = "${"%.1f".format(videoSyncOffsetMs / 1000f)}s",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                        valueRange = -60f..60f,
+                                                        modifier = Modifier.fillMaxWidth()
                                                     )
-                                                    OutlinedButton(
-                                                        onClick = {
-                                                            videoSyncOffsetMs = ShareVideoBackgroundPolicy.clampOffset(videoSyncOffsetMs + 500L)
-                                                            forceVideoBackground = true
-                                                        },
-                                                        shapes = ExpressiveButtonTokens.shapes(),
-                                                        modifier = Modifier.minimumInteractiveComponentSize(),
-                                                        contentPadding = PaddingValues(horizontal = 10.dp)
-                                                    ) { Text("+0.5s") }
-                                                    Spacer(Modifier.weight(1f))
-                                                    ToggleButton(
-                                                        checked = forceVideoBackground,
-                                                        onCheckedChange = { forceVideoBackground = it },
-                                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                                    ) { Text("Use video") }
                                                 }
-                                                Slider(
-                                                    value = videoSyncOffsetMs / 1000f,
-                                                    onValueChange = { sec ->
-                                                        videoSyncOffsetMs = ShareVideoBackgroundPolicy.clampOffset((sec * 1000f).toLong())
-                                                    },
-                                                    valueRange = -60f..60f,
-                                                    modifier = Modifier.fillMaxWidth()
-                                                )
                                             }
                                         }
                                     } else if (isVideoMode && forceVideoBackground && acceptedVideoOffsetMs != null) {

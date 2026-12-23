@@ -1,11 +1,20 @@
 package com.codetrio.spatialflow.ui.player.share.theme
 
+import com.codetrio.spatialflow.ui.player.canvas.CanvasArtwork
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
+enum class ShareBackdropSource {
+    YOUTUBE_VIDEO,
+    CANVAS,
+    FLUID,
+}
+
 /**
  * Policy validating whether a YouTube video background can stay aligned with the song's audio
- * and selected lyric clip window before showing/exporting it.
+ * and selected lyric clip window before showing/exporting it, plus shared Canvas/Video priority
+ * helpers used identically by preview and export.
  *
  * Uses `clipStartMs + syncOffsetMs` and `clipEndMs + syncOffsetMs` so long music-video intros
  * can be shifted cleanly within [MIN_SYNC_OFFSET_MS]..[MAX_SYNC_OFFSET_MS] (±60s).
@@ -14,6 +23,49 @@ object ShareVideoBackgroundPolicy {
     const val MIN_SYNC_OFFSET_MS = -60_000L
     const val MAX_SYNC_OFFSET_MS = 60_000L
     const val DURATION_MATCH_TOLERANCE_MS = 3_000L
+
+    /**
+     * Extracts preferred (primary, fallback) looping Canvas video URLs using the same priority
+     * chain as `AppleMusicBackground`.
+     */
+    fun resolveCanvasUrls(canvasArtwork: CanvasArtwork?): Pair<String?, String?> {
+        val primary = canvasArtwork?.preferredVerticalAnimationUrl
+            ?: canvasArtwork?.preferredAnimationUrl
+            ?: canvasArtwork?.videoUrlVertical
+            ?: canvasArtwork?.videoUrl
+            ?: canvasArtwork?.animated
+        val fallback = canvasArtwork?.videoUrl?.takeIf { it != primary }
+            ?: canvasArtwork?.animated?.takeIf { it != primary }
+        return primary?.takeIf { it.isNotBlank() } to fallback?.takeIf { it.isNotBlank() }
+    }
+
+    fun isHlsCanvasUrl(url: String): Boolean {
+        val lower = url.trim().lowercase(Locale.ROOT)
+        return lower.contains(".m3u8") || lower.contains("format=m3u8") || lower.contains("/hls/")
+    }
+
+    /**
+     * Single priority rule shared by Share preview and MP4 export:
+     * 1. Active YouTube video player mode (`isVideoModeActive`) -> try YouTube video first.
+     * 2. Playable Canvas artwork -> Canvas (matching pre-upgrade behavior).
+     * 3. Real YouTube music video (`OMV` / `UGC` / `isVideo`, NOT static `ATV`) -> YouTube video.
+     * 4. Otherwise -> Fluid + blurred cover.
+     */
+    fun resolveShareBackdropSource(
+        isFluidTheme: Boolean,
+        isVideoModeActive: Boolean,
+        hasCanvas: Boolean,
+        isRealMusicVideo: Boolean,
+        hasVideoId: Boolean,
+    ): ShareBackdropSource {
+        if (!isFluidTheme) return ShareBackdropSource.FLUID
+        return when {
+            isVideoModeActive && hasVideoId -> ShareBackdropSource.YOUTUBE_VIDEO
+            hasCanvas -> ShareBackdropSource.CANVAS
+            isRealMusicVideo && hasVideoId -> ShareBackdropSource.YOUTUBE_VIDEO
+            else -> ShareBackdropSource.FLUID
+        }
+    }
 
     enum class VideoRejectReason {
         UNAVAILABLE,

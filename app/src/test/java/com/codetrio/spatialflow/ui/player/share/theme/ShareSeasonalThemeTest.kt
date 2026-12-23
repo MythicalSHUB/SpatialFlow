@@ -100,4 +100,77 @@ class ShareSeasonalThemeTest {
         // Total height includes tail spacer past the last line
         assertTrue(total > tops.last() + heights.last() + 800f)
     }
+
+    @Test
+    fun computeUnboundedLineTops_headSpacerOffsetsFirstLineBelowTopFade() {
+        val heights = IntArray(6) { 100 }
+        val tops = FloatArray(6)
+        computeUnboundedLineTops(
+            heightsPx = heights,
+            activeIndex = 0,
+            spacerOtherPx = 18f,
+            spacerAdjacentPx = 24f,
+            tailSpacerPx = 900f,
+            outTopsPx = tops,
+            headSpacerPx = 120f,
+        )
+        assertEquals(120f, tops[0], 0.001f)
+        assertEquals(244f, tops[1], 0.001f)
+    }
+
+    @Test
+    fun backdropPriority_prefersYtWhenActive_elseCanvas_elseRealMv_elseFluid() {
+        // Active YouTube video mode wins over Canvas
+        assertEquals(
+            ShareBackdropSource.YOUTUBE_VIDEO,
+            ShareVideoBackgroundPolicy.resolveShareBackdropSource(
+                isFluidTheme = true,
+                isVideoModeActive = true,
+                hasCanvas = true,
+                isRealMusicVideo = false,
+                hasVideoId = true,
+            )
+        )
+        // Normal audio mode: Canvas beats static/non-active YT video
+        assertEquals(
+            ShareBackdropSource.CANVAS,
+            ShareVideoBackgroundPolicy.resolveShareBackdropSource(
+                isFluidTheme = true,
+                isVideoModeActive = false,
+                hasCanvas = true,
+                isRealMusicVideo = true,
+                hasVideoId = true,
+            )
+        )
+        // No Canvas, real music video (OMV/UGC): use YouTube video
+        assertEquals(
+            ShareBackdropSource.YOUTUBE_VIDEO,
+            ShareVideoBackgroundPolicy.resolveShareBackdropSource(
+                isFluidTheme = true,
+                isVideoModeActive = false,
+                hasCanvas = false,
+                isRealMusicVideo = true,
+                hasVideoId = true,
+            )
+        )
+        // No Canvas, audio-only ATV track (isRealMusicVideo = false): use Fluid
+        assertEquals(
+            ShareBackdropSource.FLUID,
+            ShareVideoBackgroundPolicy.resolveShareBackdropSource(
+                isFluidTheme = true,
+                isVideoModeActive = false,
+                hasCanvas = false,
+                isRealMusicVideo = false,
+                hasVideoId = true,
+            )
+        )
+    }
+
+    @Test
+    fun isHlsCanvasUrl_detectsM3u8AndHls_butNotMp4() {
+        assertTrue(ShareVideoBackgroundPolicy.isHlsCanvasUrl("https://cdn.example.com/canvas/index.m3u8"))
+        assertTrue(ShareVideoBackgroundPolicy.isHlsCanvasUrl("https://cdn.example.com/hls/track123"))
+        assertTrue(ShareVideoBackgroundPolicy.isHlsCanvasUrl("https://cdn.example.com/video?format=m3u8"))
+        assertFalse(ShareVideoBackgroundPolicy.isHlsCanvasUrl("https://canvaz.scdn.co/upload/abc/video.mp4"))
+    }
 }

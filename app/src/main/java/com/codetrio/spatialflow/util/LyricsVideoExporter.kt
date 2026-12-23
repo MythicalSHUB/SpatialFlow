@@ -84,6 +84,7 @@ import com.codetrio.spatialflow.ui.player.share.export.ShareVideoBackgroundEffec
 import com.codetrio.spatialflow.ui.player.share.export.VideoFrameRenderer
 import com.codetrio.spatialflow.ui.player.share.export.isLowRamOrThermallyThrottled
 import com.codetrio.spatialflow.ui.player.share.theme.SeasonalShadersGlsl
+import com.codetrio.spatialflow.ui.player.share.theme.ShareBackdropSource
 import com.codetrio.spatialflow.ui.player.share.theme.ShareSeasonalTheme
 import com.codetrio.spatialflow.ui.player.share.theme.ShareVideoBackgroundPolicy
 import com.codetrio.spatialflow.data.innertube.VideoStreamResolver
@@ -462,22 +463,24 @@ object LyricsVideoExporter {
         val entryPoint = EntryPointAccessors.fromApplication(context.applicationContext, MediaEntryPoint::class.java)
         val songMediaId = song?.videoId ?: song?.id?.toString() ?: "song_audio"
         val ytVideoMediaId = "yt_bg_${song?.videoId ?: "none"}"
-        val rawCanvasUrl = if (options.theme == LyricsShareTheme.FLUID) {
-            canvasArtwork?.preferredVerticalAnimationUrl
-                ?: canvasArtwork?.preferredAnimationUrl
-                ?: canvasArtwork?.videoUrlVertical
-                ?: canvasArtwork?.videoUrl
-                ?: canvasArtwork?.animated
-        } else null
-
-        val shouldCheckYtVideo = (isVideoModeActive || song?.hasRealVideo == true) &&
-            !song?.videoId.isNullOrBlank() &&
-            options.theme == LyricsShareTheme.FLUID
+        val (rawCanvasUrl, _) = if (options.theme == LyricsShareTheme.FLUID) {
+            ShareVideoBackgroundPolicy.resolveCanvasUrls(canvasArtwork)
+        } else {
+            null to null
+        }
+        val backdropChoice = ShareVideoBackgroundPolicy.resolveShareBackdropSource(
+            isFluidTheme = options.theme == LyricsShareTheme.FLUID,
+            isVideoModeActive = isVideoModeActive,
+            hasCanvas = !rawCanvasUrl.isNullOrBlank(),
+            isRealMusicVideo = song?.isRealMusicVideo == true,
+            hasVideoId = !song?.videoId.isNullOrBlank(),
+        )
+        val shouldCheckYtVideo = backdropChoice == ShareBackdropSource.YOUTUBE_VIDEO
 
         // Preload cover palette, saturated blurred Fluid cover, Canvas video & optional YouTube video stream before frame 0
         val preloaded = withContext(Dispatchers.IO) {
             val coverAssets = preloadFluidAssets(context, song)
-            val ytBg = if (shouldCheckYtVideo) {
+            val ytBg = if (shouldCheckYtVideo && !song?.videoId.isNullOrBlank()) {
                 resolveValidatedYouTubeBackground(
                     videoId = song!!.videoId!!,
                     clipStartMs = clipWindow.startMs,
@@ -488,7 +491,11 @@ object LyricsVideoExporter {
                 )
             } else null
             val canvasUri = if (ytBg == null && !rawCanvasUrl.isNullOrBlank()) {
-                ensureCachedCanvasUri(context, rawCanvasUrl)
+                if (ShareVideoBackgroundPolicy.isHlsCanvasUrl(rawCanvasUrl)) {
+                    rawCanvasUrl
+                } else {
+                    ensureCachedCanvasUri(context, rawCanvasUrl)
+                }
             } else null
             Triple(coverAssets, canvasUri, ytBg)
         }
@@ -496,6 +503,11 @@ object LyricsVideoExporter {
         val initialFluidCover = preloaded.first.second
         val cachedCanvasUri = preloaded.second
         val ytVideoBg = preloaded.third
+        Log.i(
+            Tag,
+            "Resolved backdrop choice=$backdropChoice yt=${ytVideoBg != null} canvas=${!cachedCanvasUri.isNullOrBlank()} " +
+                "isVideoModeActive=$isVideoModeActive isRealMv=${song?.isRealMusicVideo} hasCanvas=${!rawCanvasUrl.isNullOrBlank()}"
+        )
 
         var resolvedAudioUri = resolveConcreteAudioUri(
             context = context,
@@ -786,7 +798,7 @@ object LyricsVideoExporter {
                             seed = seasonalTheme.seed,
                         )
                     )
-                    val clippedYt = MediaItem.Builder()
+                    val clippedYtBuilder = MediaItem.Builder()
                         .setMediaId(ytVideoMediaId)
                         .setUri(ytVideoBg.url)
                         .setClippingConfiguration(
@@ -796,7 +808,10 @@ object LyricsVideoExporter {
                                 .setRelativeToDefaultPosition(false)
                                 .build()
                         )
-                        .build()
+                    if (!ytVideoBg.mimeType.isNullOrBlank()) {
+                        clippedYtBuilder.setMimeType(ytVideoBg.mimeType.substringBefore(';').trim())
+                    }
+                    val clippedYt = clippedYtBuilder.build()
                     val ytItem = EditedMediaItem.Builder(clippedYt)
                         .setRemoveAudio(true)
                         .setEffects(Effects(emptyList(), ytEffects))
@@ -806,15 +821,30 @@ object LyricsVideoExporter {
                     val blurW = (width / 4).coerceAtLeast(180).let { (it / 2) * 2 }
                     val blurH = (height / 4).coerceAtLeast(320).let { (it / 2) * 2 }
                     val blurUnit = (blurH / 480f).coerceAtLeast(0.5f)
-                    val canvasEffects = listOf(
-                        Presentation.createForWidthAndHeight(blurW, blurH, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP),
-                        BackdropBlurPassEffect(horizontal = true, stepPx = 5.5f * blurUnit),
-                        BackdropBlurPassEffect(horizontal = false, stepPx = 5.5f * blurUnit),
-                        BackdropBlurPassEffect(horizontal = true, stepPx = 8.5f * blurUnit),
-                        BackdropBlurPassEffect(horizontal = false, stepPx = 8.5f * blurUnit, dimFactor = 0.72f),
-                        Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_STRETCH_TO_FIT)
-                    )
-                    val canvasItem = EditedMediaItem.Builder(MediaItem.fromUri(canvasUrl!!))
+                    val canvasEffects = buildList {
+                        add(Presentation.createForWidthAndHeight(blurW, blurH, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP))
+                        add(BackdropBlurPassEffect(horizontal = true, stepPx = 5.5f * blurUnit))
+                        add(BackdropBlurPassEffect(horizontal = false, stepPx = 5.5f * blurUnit))
+                        add(BackdropBlurPassEffect(horizontal = true, stepPx = 8.5f * blurUnit))
+                        add(BackdropBlurPassEffect(horizontal = false, stepPx = 8.5f * blurUnit, dimFactor = 0.72f))
+                        add(Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_STRETCH_TO_FIT))
+                        if (seasonalTheme.videoTintStrength > 0.001f || seasonalTheme.snowBackStrength > 0.01f) {
+                            add(
+                                ShareVideoBackgroundEffect(
+                                    dimFactor = 1f,
+                                    tintColor = seasonalTheme.videoTintColor ?: Color.Transparent,
+                                    tintStrength = seasonalTheme.videoTintStrength,
+                                    snowBackStrength = seasonalTheme.snowBackStrength,
+                                    seed = seasonalTheme.seed,
+                                )
+                            )
+                        }
+                    }
+                    val canvasMediaBuilder = MediaItem.Builder().setUri(canvasUrl!!)
+                    if (ShareVideoBackgroundPolicy.isHlsCanvasUrl(canvasUrl)) {
+                        canvasMediaBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                    }
+                    val canvasItem = EditedMediaItem.Builder(canvasMediaBuilder.build())
                         .setRemoveAudio(true)
                         .setEffects(Effects(emptyList(), canvasEffects))
                         .build()
@@ -1074,6 +1104,7 @@ object LyricsVideoExporter {
     private data class ResolvedYouTubeBg(
         val url: String,
         val headers: Map<String, String>,
+        val mimeType: String?,
         val syncOffsetMs: Long,
     )
 
@@ -1091,7 +1122,10 @@ object LyricsVideoExporter {
             val info = (streamRes as? com.codetrio.spatialflow.domain.error.Result.Success<*>)?.data
                 as? com.codetrio.spatialflow.data.innertube.VideoStreamInfo
                 ?: return null
-            val videoDurMs = adaptive?.durationMs?.takeIf { it > 0L } ?: 0L
+            // If ANDROID_VR adaptive metadata failed while InnerTubeXResolver succeeded, fall back to songDurationMs
+            val videoDurMs = adaptive?.durationMs?.takeIf { it > 0L }
+                ?: songDurationMs.takeIf { it > 0L }
+                ?: 0L
             val decision = ShareVideoBackgroundPolicy.evaluate(
                 clipStartMs = clipStartMs,
                 clipEndMs = clipEndMs,
@@ -1110,6 +1144,7 @@ object LyricsVideoExporter {
             ResolvedYouTubeBg(
                 url = info.streamUrl,
                 headers = headers,
+                mimeType = info.mimeType,
                 syncOffsetMs = decision.syncOffsetMs,
             )
         }.getOrElse {

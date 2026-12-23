@@ -950,6 +950,13 @@ internal fun SharedShareLyricsLineRow(
     currentPositionMsProvider: () -> Long,
     activeLineFx: Modifier = Modifier,
     modifier: Modifier = Modifier,
+    mainFontSp: Float = LyricsMotionSpec.MAIN_FONT_SP,
+    mainLineHeightSp: Float = LyricsMotionSpec.MAIN_LINE_HEIGHT_SP,
+    bgFontSp: Float = LyricsMotionSpec.BG_FONT_SP,
+    bgLineHeightSp: Float = LyricsMotionSpec.BG_LINE_HEIGHT_SP,
+    linePadStartDp: Float = LyricsMotionSpec.LINE_PAD_START_DP,
+    linePadEndDp: Float = LyricsMotionSpec.LINE_PAD_END_DP,
+    linePadVertDp: Float = LyricsMotionSpec.LINE_PAD_VERT_DP,
 ) {
     val isAlignEnd = lineTextAlign == TextAlign.End || lineTextAlign == TextAlign.Right
     val isAlignCenter = lineTextAlign == TextAlign.Center
@@ -968,33 +975,33 @@ internal fun SharedShareLyricsLineRow(
     val bgLitColor = contentColor.copy(alpha = LyricsMotionSpec.BG_LIT_ALPHA)
     val bgDimColor = contentColor.copy(alpha = LyricsMotionSpec.BG_DIM_ALPHA)
 
-    val mainStyle = remember(mainFontFamily, unit, isVisuallyActive, lineTextAlign) {
+    val mainStyle = remember(mainFontFamily, unit, isVisuallyActive, lineTextAlign, mainFontSp, mainLineHeightSp) {
         TextStyle(
             fontFamily = mainFontFamily,
-            fontSize = (LyricsMotionSpec.MAIN_FONT_SP * unit).sp,
+            fontSize = (mainFontSp * unit).sp,
             fontWeight = if (isVisuallyActive) FontWeight.Bold else FontWeight.SemiBold,
-            lineHeight = (LyricsMotionSpec.MAIN_LINE_HEIGHT_SP * unit).sp,
+            lineHeight = (mainLineHeightSp * unit).sp,
             letterSpacing = (LyricsMotionSpec.MAIN_LETTER_SPACING_SP * unit).sp,
             textAlign = lineTextAlign,
             platformStyle = PlatformTextStyle(includeFontPadding = false),
         )
     }
-    val bgStyle = remember(bgFontFamily, unit, lineTextAlign) {
+    val bgStyle = remember(bgFontFamily, unit, lineTextAlign, bgFontSp, bgLineHeightSp) {
         TextStyle(
             fontFamily = bgFontFamily,
-            fontSize = (LyricsMotionSpec.BG_FONT_SP * unit).sp,
+            fontSize = (bgFontSp * unit).sp,
             fontWeight = FontWeight.Medium,
             fontStyle = FontStyle.Italic,
-            lineHeight = (LyricsMotionSpec.BG_LINE_HEIGHT_SP * unit).sp,
+            lineHeight = (bgLineHeightSp * unit).sp,
             letterSpacing = (LyricsMotionSpec.BG_LETTER_SPACING_SP * unit).sp,
             textAlign = lineTextAlign,
             platformStyle = PlatformTextStyle(includeFontPadding = false),
         )
     }
 
-    val padStart = (if (isAlignEnd) LyricsMotionSpec.LINE_PAD_END_DP else LyricsMotionSpec.LINE_PAD_START_DP) * unit
-    val padEnd = (if (isAlignEnd) LyricsMotionSpec.LINE_PAD_START_DP else LyricsMotionSpec.LINE_PAD_END_DP) * unit
-    val padVert = LyricsMotionSpec.LINE_PAD_VERT_DP * unit
+    val padStart = (if (isAlignEnd) linePadEndDp else linePadStartDp) * unit
+    val padEnd = (if (isAlignEnd) linePadStartDp else linePadEndDp) * unit
+    val padVert = linePadVertDp * unit
     val bgProgress = bgVocalProgressProvider().coerceIn(0f, 1f)
 
     Column(
@@ -1010,8 +1017,8 @@ internal fun SharedShareLyricsLineRow(
                 clip = false
             }
             .padding(
-                start = if (isAlignCenter) (20f * unit).dp else padStart.dp,
-                end = if (isAlignCenter) (20f * unit).dp else padEnd.dp,
+                start = if (isAlignCenter) (linePadStartDp * unit).dp else padStart.dp,
+                end = if (isAlignCenter) (linePadEndDp * unit).dp else padEnd.dp,
                 top = padVert.dp,
                 bottom = padVert.dp,
             )

@@ -87,6 +87,10 @@ import com.codetrio.spatialflow.ui.explore.SpatialImage
 import com.codetrio.spatialflow.ui.explore.SpatialImageDefaults
 import com.codetrio.spatialflow.ui.explore.resizeCDN
 import com.codetrio.spatialflow.ui.player.canvas.CanvasArtwork
+import com.codetrio.spatialflow.ui.player.canvas.CanvasPlayerResources
+import com.codetrio.spatialflow.ui.player.share.theme.ShareVideoBackgroundPolicy
+import androidx.media3.common.MimeTypes
+import java.util.Locale
 import com.codetrio.spatialflow.ui.player.lyrics.LyricsMotionSpec
 import com.codetrio.spatialflow.ui.player.lyrics.LyricsMotionTimeline
 import com.codetrio.spatialflow.ui.player.lyrics.SharedShareLyricsLineRow
@@ -138,14 +142,25 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-// 360 x 640 reference story grid constants
+// 360 x 640 reference story grid constants (matched to pre-upgrade framing in aced58d~1)
 private const val REF_WIDTH_DP = 360f
-private const val REF_SIDE_DP = 20f
-private const val REF_TOP_DP = 64f
-private const val REF_MARK_BOTTOM_DP = 36f
-private const val REF_MARK_GAP_DP = 14f
-private const val REF_HEADER_GAP_DP = 16f
+private const val REF_SIDE_DP = 34f
+private const val REF_TOP_DP = 70f
+private const val REF_MARK_BOTTOM_DP = 44f
+private const val REF_MARK_GAP_DP = 28f
+private const val REF_HEADER_GAP_DP = 22f
+private const val REF_HEAD_SPACER_DP = 40f
+private const val REF_TOP_FADE_DP = 22f
+private const val REF_BOT_FADE_DP = 44f
 private const val REF_TAIL_SPACER_DP = 300f
+
+// Share-only lyric sizing (keeps native KaraokeLyricsView untouched at 32sp / 26sp)
+private const val SHARE_MAIN_FONT_SP = 27f
+private const val SHARE_MAIN_LINE_HEIGHT_SP = 33.5f
+private const val SHARE_BG_FONT_SP = 19f
+private const val SHARE_BG_LINE_HEIGHT_SP = 25f
+private const val SHARE_LINE_PAD_HORIZ_DP = 34f
+private const val SHARE_LINE_PAD_VERT_DP = 10f
 
 internal fun shouldUseTransparentVideoRoot(
     transparentBackground: Boolean,
@@ -160,8 +175,9 @@ internal fun computeUnboundedLineTops(
     spacerAdjacentPx: Float,
     tailSpacerPx: Float,
     outTopsPx: FloatArray,
+    headSpacerPx: Float = 0f,
 ): Float {
-    var cursorY = 0f
+    var cursorY = headSpacerPx
     for (i in heightsPx.indices) {
         outTopsPx[i] = cursorY
         val gap = if (i in (activeIndex - 1)..activeIndex) spacerAdjacentPx else spacerOtherPx
@@ -191,6 +207,7 @@ fun LyricsVideoCard(
     isPreviewActive: Boolean = true,
     videoStreamUrl: String? = null,
     videoStreamHeaders: Map<String, String> = emptyMap(),
+    videoMimeType: String? = null,
     videoSyncOffsetMs: Long = 0L,
     videoAspect: Float = 16f / 9f,
     onVideoDecodeFailed: (() -> Unit)? = null,
@@ -364,11 +381,17 @@ fun LyricsVideoCard(
         } else if (options.theme == LyricsShareTheme.FLUID) {
             if (!renderBackgroundInGl) {
                 val activeVideoUrl = videoStreamUrl?.takeIf { it.isNotBlank() }
+                val (canvasPrimaryUrl, canvasFallbackUrl) = remember(canvasArtwork) {
+                    ShareVideoBackgroundPolicy.resolveCanvasUrls(canvasArtwork)
+                }
+                var canvasPreviewFailed by remember(canvasPrimaryUrl, canvasFallbackUrl) { mutableStateOf(false) }
+
                 if (activeVideoUrl != null) {
                     SharePreviewVideoBackground(
                         context = context,
                         videoUrl = activeVideoUrl,
                         headers = videoStreamHeaders,
+                        mimeType = videoMimeType,
                         clipStartMs = (clipWindow.startMs + videoSyncOffsetMs).coerceAtLeast(0L),
                         clipEndMs = (clipWindow.endMs + videoSyncOffsetMs).coerceAtLeast(1500L),
                         videoAspect = videoAspect,
@@ -379,6 +402,20 @@ fun LyricsVideoCard(
                         timeSecondsProvider = clipTimeSecProvider,
                         isActive = isPreviewActive,
                         onDecodeFailed = onVideoDecodeFailed,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (canvasPrimaryUrl != null && !canvasPreviewFailed) {
+                    SharePreviewCanvasBackground(
+                        context = context,
+                        primaryUrl = canvasPrimaryUrl,
+                        fallbackUrl = canvasFallbackUrl,
+                        tintColor = seasonalTheme.videoTintColor ?: Color.Transparent,
+                        tintStrength = seasonalTheme.videoTintStrength,
+                        snowBackStrength = seasonalTheme.snowBackStrength,
+                        seed = seasonalTheme.seed,
+                        timeSecondsProvider = clipTimeSecProvider,
+                        isActive = isPreviewActive,
+                        onDecodeFailed = { canvasPreviewFailed = true },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -441,7 +478,7 @@ fun LyricsVideoCard(
         val viewportDensity = LocalDensity.current
         val lineTopsHolder = remember(sortedLines.size) { FloatArray(sortedLines.size) }
         val measuredHeightsHolder = remember(sortedLines.size) { IntArray(sortedLines.size) }
-        val scrollBoundsHolder = remember { FloatArray(2) } // [0] = anchorOffsetPx, [1] = maxScrollPx
+        val scrollBoundsHolder = remember { FloatArray(3) } // [0] = anchorOffsetPx, [1] = maxScrollPx, [2] = isScrolling (0/1)
         val discreteActiveIdx by remember(timeline) {
             derivedStateOf { timeline.activeIndexAt(posMsProvider()) }
         }
@@ -493,7 +530,7 @@ fun LyricsVideoCard(
                     }
                 },
                 {
-                    // 2. Shared native lyrics stage (32.sp * unit, ~1.4x old size, wraps cleanly, zero romanization)
+                    // 2. Shared native lyrics stage (27sp / 19sp BG, wraps cleanly, zero top fade before scrolling)
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -501,23 +538,52 @@ fun LyricsVideoCard(
                             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                             .drawWithCache {
                                 val h = size.height
-                                val fadeBrush = if (h > 0f) {
-                                    // Match native KaraokeLyricsView fade heights (54dp top / 76dp bottom)
-                                    val topFadePx = (54f * unit).dp.toPx().coerceAtMost(h * 0.15f)
-                                    val botFadePx = (76f * unit).dp.toPx().coerceAtMost(h * 0.22f)
-                                    val topRatio = (topFadePx / h).coerceIn(0f, 0.35f)
-                                    val botRatio = (1f - (botFadePx / h)).coerceIn(topRatio, 1f)
+                                val topFadePx = (REF_TOP_FADE_DP * unit).dp.toPx().coerceAtMost(h * 0.08f)
+                                val botFadePx = (REF_BOT_FADE_DP * unit).dp.toPx().coerceAtMost(h * 0.14f)
+                                val topBrush = if (h > 0f && topFadePx > 1f) {
                                     Brush.verticalGradient(
                                         0.0f to Color.Transparent,
-                                        topRatio to Color.Black,
-                                        botRatio to Color.Black,
+                                        1.0f to Color.Black,
+                                        startY = 0f,
+                                        endY = topFadePx,
+                                    )
+                                } else null
+                                val botBrush = if (h > 0f && botFadePx > 1f) {
+                                    Brush.verticalGradient(
+                                        0.0f to Color.Black,
                                         1.0f to Color.Transparent,
+                                        startY = (h - botFadePx).coerceAtLeast(0f),
+                                        endY = h,
                                     )
                                 } else null
                                 onDrawWithContent {
                                     drawContent()
-                                    if (fadeBrush != null) {
-                                        drawRect(brush = fadeBrush, blendMode = BlendMode.DstIn)
+                                    val isScrolling = scrollBoundsHolder[2] > 0.5f
+                                    if (isScrolling) {
+                                        val scrollPx = timeline.scrollOffsetPxAt(
+                                            posMs = posMsProvider(),
+                                            lineTopsPx = lineTopsHolder,
+                                            anchorOffsetPx = scrollBoundsHolder[0],
+                                            maxScrollPx = scrollBoundsHolder[1],
+                                        )
+                                        // Fade top edge in strictly as content scrolls up past line 0
+                                        if (topBrush != null && topFadePx > 1f && scrollPx > 0.5f) {
+                                            val fadeAlpha = (scrollPx / topFadePx).coerceIn(0f, 1f)
+                                            drawRect(
+                                                brush = topBrush,
+                                                size = androidx.compose.ui.geometry.Size(size.width, topFadePx),
+                                                alpha = fadeAlpha,
+                                                blendMode = BlendMode.DstIn,
+                                            )
+                                        }
+                                        if (botBrush != null && botFadePx > 1f) {
+                                            drawRect(
+                                                brush = botBrush,
+                                                topLeft = Offset(0f, (h - botFadePx).coerceAtLeast(0f)),
+                                                size = androidx.compose.ui.geometry.Size(size.width, botFadePx),
+                                                blendMode = BlendMode.DstIn,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -610,6 +676,13 @@ fun LyricsVideoCard(
                                             density = viewportDensity,
                                             currentPositionMsProvider = posMsProvider,
                                             activeLineFx = fxModifier,
+                                            mainFontSp = SHARE_MAIN_FONT_SP,
+                                            mainLineHeightSp = SHARE_MAIN_LINE_HEIGHT_SP,
+                                            bgFontSp = SHARE_BG_FONT_SP,
+                                            bgLineHeightSp = SHARE_BG_LINE_HEIGHT_SP,
+                                            linePadStartDp = SHARE_LINE_PAD_HORIZ_DP,
+                                            linePadEndDp = SHARE_LINE_PAD_HORIZ_DP,
+                                            linePadVertDp = SHARE_LINE_PAD_VERT_DP,
                                         )
                                     }
                                 }
@@ -632,31 +705,65 @@ fun LyricsVideoCard(
                             val spacerOtherPx = (LyricsMotionSpec.SPACER_OTHER_DP * unit).dp.toPx()
                             val spacerAdjPx = (LyricsMotionSpec.SPACER_ADJACENT_DP * unit).dp.toPx()
                             val tailSpacerPx = (REF_TAIL_SPACER_DP * unit).dp.toPx()
-                            val totalContentPx = computeUnboundedLineTops(
+                            val rawLyricsHeightPx = computeUnboundedLineTops(
                                 heightsPx = measuredHeightsHolder,
                                 activeIndex = discreteActiveIdx,
                                 spacerOtherPx = spacerOtherPx,
                                 spacerAdjacentPx = spacerAdjPx,
-                                tailSpacerPx = tailSpacerPx,
+                                tailSpacerPx = 0f,
                                 outTopsPx = lineTopsHolder,
+                                headSpacerPx = 0f,
                             )
-                            val anchorOffsetPx = maxOf(
-                                viewportH * LyricsMotionSpec.ANCHOR_OFFSET_FRACTION,
-                                (LyricsMotionSpec.ANCHOR_OFFSET_MIN_DP * unit).dp.toPx(),
-                            )
-                            val maxScrollPx = (totalContentPx - viewportH.toFloat()).coerceAtLeast(0f)
+                            val fitsWithoutScroll = rawLyricsHeightPx <= viewportH.toFloat()
+                            val headSpacerPx = if (fitsWithoutScroll) 0f else (REF_HEAD_SPACER_DP * unit).dp.toPx()
+                            val totalContentPx = if (fitsWithoutScroll) {
+                                rawLyricsHeightPx
+                            } else {
+                                computeUnboundedLineTops(
+                                    heightsPx = measuredHeightsHolder,
+                                    activeIndex = discreteActiveIdx,
+                                    spacerOtherPx = spacerOtherPx,
+                                    spacerAdjacentPx = spacerAdjPx,
+                                    tailSpacerPx = tailSpacerPx,
+                                    outTopsPx = lineTopsHolder,
+                                    headSpacerPx = headSpacerPx,
+                                )
+                            }
+                            val anchorOffsetPx = if (fitsWithoutScroll) {
+                                0f
+                            } else {
+                                maxOf(
+                                    viewportH * 0.20f,
+                                    headSpacerPx + (16f * unit).dp.toPx(),
+                                )
+                            }
+                            val maxScrollPx = if (fitsWithoutScroll) {
+                                0f
+                            } else {
+                                (totalContentPx - viewportH.toFloat()).coerceAtLeast(0f)
+                            }
+                            // Vertically center short clips just like previous version (aced58d~1)
+                            val verticalCenterOffsetPx = if (fitsWithoutScroll) {
+                                ((viewportH - rawLyricsHeightPx) * 0.5f).coerceAtLeast(0f)
+                            } else 0f
                             scrollBoundsHolder[0] = anchorOffsetPx
                             scrollBoundsHolder[1] = maxScrollPx
+                            scrollBoundsHolder[2] = if (fitsWithoutScroll) 0f else 1f
 
                             layout(viewportW, viewportH) {
                                 for (i in placeables.indices) {
-                                    placeables[i].placeWithLayer(0, lineTopsHolder[i].roundToInt()) {
-                                        val scrollPx = timeline.scrollOffsetPxAt(
-                                            posMs = posMsProvider(),
-                                            lineTopsPx = lineTopsHolder,
-                                            anchorOffsetPx = scrollBoundsHolder[0],
-                                            maxScrollPx = scrollBoundsHolder[1],
-                                        )
+                                    placeables[i].placeWithLayer(
+                                        0,
+                                        (lineTopsHolder[i] + verticalCenterOffsetPx).roundToInt(),
+                                    ) {
+                                        val scrollPx = if (scrollBoundsHolder[2] > 0.5f) {
+                                            timeline.scrollOffsetPxAt(
+                                                posMs = posMsProvider(),
+                                                lineTopsPx = lineTopsHolder,
+                                                anchorOffsetPx = scrollBoundsHolder[0],
+                                                maxScrollPx = scrollBoundsHolder[1],
+                                            )
+                                        } else 0f
                                         translationY = -scrollPx
                                     }
                                 }
@@ -746,10 +853,18 @@ fun LyricsVideoCard(
                     maxHeight = wordsMaxH,
                 )
             )
+            // Keep header visually paired with centered short clips (matched to aced58d~1)
+            val headerY = if (scrollBoundsHolder[2] < 0.5f) {
+                val estWordsH = (lineTopsHolder.lastOrNull() ?: 0f) + (measuredHeightsHolder.lastOrNull() ?: 0)
+                val block = header.height + gap + estWordsH.roundToInt()
+                areaTop + ((areaBottom - areaTop - block) / 2).coerceAtLeast(0)
+            } else {
+                areaTop
+            }
 
             layout(constraints.maxWidth, constraints.maxHeight) {
-                header.place(side, areaTop)
-                // Zero outer horizontal margin on lyrics stage (matches native KaraokeLyricsView 1:1)
+                header.place(side, headerY)
+                // Zero outer horizontal margin on lyrics stage (lines apply SHARE_LINE_PAD_HORIZ_DP = 34dp)
                 words.place(0, wordsTop)
                 if (hasGreeting) {
                     greeting.place(side, greetingTop)
@@ -783,6 +898,7 @@ private fun SharePreviewVideoBackground(
     context: android.content.Context,
     videoUrl: String,
     headers: Map<String, String>,
+    mimeType: String?,
     clipStartMs: Long,
     clipEndMs: Long,
     videoAspect: Float,
@@ -795,7 +911,7 @@ private fun SharePreviewVideoBackground(
     onDecodeFailed: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    val player = remember(videoUrl, clipStartMs, clipEndMs) {
+    val player = remember(videoUrl, headers, clipStartMs, clipEndMs, mimeType) {
         ExoPlayer.Builder(context.applicationContext)
             .build()
             .apply {
@@ -805,7 +921,7 @@ private fun SharePreviewVideoBackground(
                     OkHttpDataSource.Factory(YouTubeVideoHttp.client)
                         .setDefaultRequestProperties(headers)
                 )
-                val item = MediaItem.Builder()
+                val itemBuilder = MediaItem.Builder()
                     .setUri(videoUrl)
                     .setClippingConfiguration(
                         MediaItem.ClippingConfiguration.Builder()
@@ -814,7 +930,10 @@ private fun SharePreviewVideoBackground(
                             .setRelativeToDefaultPosition(false)
                             .build()
                     )
-                    .build()
+                if (!mimeType.isNullOrBlank()) {
+                    itemBuilder.setMimeType(mimeType.substringBefore(';').trim())
+                }
+                val item = itemBuilder.build()
                 setMediaSource(factory.createMediaSource(item))
                 prepare()
             }
@@ -848,6 +967,103 @@ private fun SharePreviewVideoBackground(
     ShareVideoOesEglView(
         videoAspect = videoAspect,
         dimFactor = 0.54f,
+        tintColor = tintColor,
+        tintStrength = tintStrength,
+        snowBackStrength = snowBackStrength,
+        seed = seed,
+        timeSecondsProvider = timeSecondsProvider,
+        onVideoSurfaceChanged = { targetSurface = it },
+        isActive = isActive,
+        modifier = modifier,
+    )
+}
+
+/**
+ * Muted looping Canvas preview player reusing [CanvasPlayerResources] (cache + headers + HLS/MP4
+ * auto-detection + fallback URL) wired into [ShareVideoOesEglView] so Canvas previews match export.
+ */
+@AndroidXOptIn(UnstableApi::class)
+@Composable
+private fun SharePreviewCanvasBackground(
+    context: android.content.Context,
+    primaryUrl: String,
+    fallbackUrl: String?,
+    tintColor: Color,
+    tintStrength: Float,
+    snowBackStrength: Float,
+    seed: Float,
+    timeSecondsProvider: () -> Float,
+    isActive: Boolean,
+    onDecodeFailed: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var activeUrl by remember(primaryUrl, fallbackUrl) { mutableStateOf(primaryUrl) }
+    var aspect by remember(primaryUrl, fallbackUrl) { mutableFloatStateOf(9f / 16f) }
+
+    val dataSourceFactory = remember(context) {
+        CanvasPlayerResources.getDataSourceFactory(context)
+    }
+    val player = remember(activeUrl, dataSourceFactory) {
+        ExoPlayer.Builder(context.applicationContext)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(dataSourceFactory))
+            .build()
+            .apply {
+                volume = 0f
+                repeatMode = Player.REPEAT_MODE_ONE
+                val normalized = activeUrl.trim()
+                val lower = normalized.lowercase(Locale.ROOT)
+                val mimeType = when {
+                    ShareVideoBackgroundPolicy.isHlsCanvasUrl(normalized) -> MimeTypes.APPLICATION_M3U8
+                    lower.contains(".mp4") || lower.contains("canvaz") || lower.contains("canvas") ||
+                        lower.contains("hf.space") || lower.contains("video") || lower.contains("stream") -> MimeTypes.VIDEO_MP4
+                    else -> null
+                }
+                val itemBuilder = MediaItem.Builder().setUri(normalized)
+                if (mimeType != null) itemBuilder.setMimeType(mimeType)
+                setMediaItem(itemBuilder.build())
+                prepare()
+            }
+    }
+
+    LaunchedEffect(player, isActive) {
+        player.playWhenReady = isActive
+    }
+
+    DisposableEffect(player, fallbackUrl, onDecodeFailed) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    aspect = videoSize.width.toFloat() / videoSize.height.toFloat()
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val fb = fallbackUrl?.takeIf { it != activeUrl && it.isNotBlank() }
+                if (fb != null) {
+                    activeUrl = fb
+                } else {
+                    onDecodeFailed()
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+
+    var targetSurface by remember { mutableStateOf<Surface?>(null) }
+    DisposableEffect(player, targetSurface) {
+        player.setVideoSurface(targetSurface)
+        onDispose {
+            if (targetSurface != null) player.clearVideoSurface(targetSurface)
+        }
+    }
+
+    ShareVideoOesEglView(
+        videoAspect = aspect,
+        dimFactor = 0.64f,
         tintColor = tintColor,
         tintStrength = tintStrength,
         snowBackStrength = snowBackStrength,

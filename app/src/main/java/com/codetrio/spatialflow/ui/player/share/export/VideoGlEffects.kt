@@ -101,6 +101,7 @@ private class BackdropBlurPassProgram(
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         try {
+            GLES20.glDisable(GLES20.GL_BLEND)
             program.use()
             program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
             program.setFloatUniform("uStepX", if (horizontal) stepPx / texWidth.toFloat() else 0f)
@@ -357,6 +358,7 @@ private class ShareVideoBackgroundProgram(
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         try {
             val timeSec = (presentationTimeUs.coerceAtLeast(0L) / 1_000_000.0).toFloat()
+            GLES20.glDisable(GLES20.GL_BLEND)
             program.use()
             program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
             program.setFloatsUniform("u_resolution", floatArrayOf(texWidth.toFloat(), texHeight.toFloat()))
@@ -424,6 +426,7 @@ private class SeasonalForegroundProgram(
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         try {
             val timeSec = (presentationTimeUs.coerceAtLeast(0L) / 1_000_000.0).toFloat()
+            GLES20.glDisable(GLES20.GL_BLEND)
             program.use()
             program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
             program.setFloatsUniform("u_resolution", floatArrayOf(texWidth.toFloat(), texHeight.toFloat()))
