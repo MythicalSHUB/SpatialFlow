@@ -47,13 +47,19 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -70,8 +76,12 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -125,6 +135,7 @@ import com.codetrio.spatialflow.ui.player.share.ShareFlightSource
 import com.codetrio.spatialflow.ui.player.share.ShareSong
 import com.codetrio.spatialflow.ui.player.share.pressBounce
 import com.codetrio.spatialflow.ui.player.share.shake
+import com.codetrio.spatialflow.ui.player.share.theme.ShareSeasonalTheme
 import com.codetrio.spatialflow.util.ComposeToImage
 import com.codetrio.spatialflow.util.LyricsAudioExportException
 import com.codetrio.spatialflow.util.LyricsVideoExporter
@@ -399,7 +410,7 @@ fun LyricShareBottomSheet(
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp)
                         .padding(top = 10.dp, bottom = 20.dp)
-                        .navigationBarsPadding(),
+                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     // Handle Bar
@@ -808,8 +819,14 @@ fun LyricShareBottomSheet(
                             }
 
                             ShareSheetStep.CUSTOMIZE -> {
+                                val availableSeasonalThemes = remember { ShareSeasonalTheme.availableThemes() }
+                                val activeSeasonalTheme = remember(shareOptions.seasonalThemeId) {
+                                    ShareSeasonalTheme.fromId(shareOptions.seasonalThemeId)
+                                }
                                 Column(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .verticalScroll(rememberScrollState()),
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
@@ -1001,6 +1018,69 @@ fun LyricShareBottomSheet(
                                                     )
                                                 }
                                             }
+
+                                            // Date-gated Seasonal Theme toggle & optional greeting (M3 Expressive on new controls only)
+                                            if (isVideoMode && availableSeasonalThemes.isNotEmpty()) {
+                                                Column(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        availableSeasonalThemes.forEach { seasonal ->
+                                                            val checked = shareOptions.seasonalThemeId == seasonal.id
+                                                            ToggleButton(
+                                                                checked = checked,
+                                                                onCheckedChange = { enabled ->
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                    shareOptions = shareOptions.copy(
+                                                                        seasonalThemeId = if (enabled) seasonal.id else ShareSeasonalTheme.None.id
+                                                                    )
+                                                                },
+                                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.AcUnit,
+                                                                    contentDescription = null,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                                Spacer(Modifier.width(6.dp))
+                                                                Text(
+                                                                    text = seasonal.label,
+                                                                    style = MaterialTheme.typography.labelMedium,
+                                                                    fontWeight = FontWeight.Bold
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+
+                                                    AnimatedVisibility(
+                                                        visible = activeSeasonalTheme != ShareSeasonalTheme.None &&
+                                                            activeSeasonalTheme.greetingPlaceholder != null,
+                                                        enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()) +
+                                                            expandVertically(MaterialTheme.motionScheme.defaultSpatialSpec()),
+                                                        exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                                                            shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec())
+                                                    ) {
+                                                        OutlinedTextField(
+                                                            value = shareOptions.greetingText,
+                                                            onValueChange = { raw ->
+                                                                shareOptions = shareOptions.copy(greetingText = raw.take(40))
+                                                            },
+                                                            placeholder = {
+                                                                Text(activeSeasonalTheme.greetingPlaceholder ?: "")
+                                                            },
+                                                            label = { Text("Greeting (optional)") },
+                                                            singleLine = true,
+                                                            shape = RoundedCornerShape(16.dp),
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
 
@@ -1189,6 +1269,8 @@ private fun EdgeToEdgeDialogWindow() {
     SideEffect {
         window.run {
             setWindowAnimations(0)
+            @Suppress("DEPRECATION")
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             setDimAmount(0f)
             clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))

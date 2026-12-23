@@ -36,4 +36,6 @@ data class LyricsShareImageOptions(
     val blurRadius: Float = 24f,
     val backgroundDim: Float = 1.0f,
     val showArtwork: Boolean = true,
+    val seasonalThemeId: String = "none",
+    val greetingText: String = "",
 )

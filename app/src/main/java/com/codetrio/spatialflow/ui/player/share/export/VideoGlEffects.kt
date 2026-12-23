@@ -280,6 +280,8 @@ private class ShareFluidBackgroundProgram(
         fluidProgram.setFloatsUniform("u_overlayBot", floatArrayOf(u.overlayBot.red, u.overlayBot.green, u.overlayBot.blue, u.overlayBot.alpha))
         fluidProgram.setFloatUniform("u_scrimTopAlpha", u.scrimTopAlpha)
         fluidProgram.setFloatUniform("u_scrimBotAlpha", u.scrimBotAlpha)
+        fluidProgram.setFloatUniform("u_snowBackStrength", u.snowBackStrength)
+        fluidProgram.setFloatUniform("u_seed", u.seed)
         fluidProgram.bindAttributesAndUniforms()
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
@@ -305,6 +307,66 @@ private class ShareFluidBackgroundProgram(
             }
             fluidProgram.delete()
             blitProgram?.delete()
+        } catch (e: GlUtil.GlException) {
+            throw VideoFrameProcessingException(e)
+        }
+    }
+}
+
+/**
+ * Composites the shared seasonal foreground GLSL ES 2.0 pass (top-edge twinkling string lights +
+ * sparse faint front snow) over the composited video + lyrics frame using premultiplied alpha.
+ */
+@UnstableApi
+internal class SeasonalForegroundEffect(
+    private val lightsEnabled: Boolean,
+    private val snowStrength: Float,
+    private val seed: Float,
+) : GlEffect {
+    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
+        SeasonalForegroundProgram(lightsEnabled, snowStrength, seed)
+}
+
+@OptIn(UnstableApi::class)
+private class SeasonalForegroundProgram(
+    private val lightsEnabled: Boolean,
+    private val snowStrength: Float,
+    private val seed: Float,
+) : BaseGlShaderProgram(false, 1) {
+    private val program = createQuadProgram(
+        SeasonalShadersGlsl.SHARE_FOREGROUND_COMPOSITE_SHADER,
+        SeasonalShadersGlsl.SHARE_QUAD_VERTEX_SHADER
+    )
+    private var texWidth = 1
+    private var texHeight = 1
+
+    override fun configure(inputWidth: Int, inputHeight: Int): Size {
+        texWidth = inputWidth.coerceAtLeast(1)
+        texHeight = inputHeight.coerceAtLeast(1)
+        return Size(texWidth, texHeight)
+    }
+
+    override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+        try {
+            val timeSec = (presentationTimeUs.coerceAtLeast(0L) / 1_000_000.0).toFloat()
+            program.use()
+            program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+            program.setFloatsUniform("u_resolution", floatArrayOf(texWidth.toFloat(), texHeight.toFloat()))
+            program.setFloatUniform("u_time", timeSec)
+            program.setFloatUniform("u_lightsEnabled", if (lightsEnabled) 1f else 0f)
+            program.setFloatUniform("u_snowStrength", snowStrength)
+            program.setFloatUniform("u_seed", seed)
+            program.bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        } catch (e: GlUtil.GlException) {
+            throw VideoFrameProcessingException(e, presentationTimeUs)
+        }
+    }
+
+    override fun release() {
+        super.release()
+        try {
+            program.delete()
         } catch (e: GlUtil.GlException) {
             throw VideoFrameProcessingException(e)
         }

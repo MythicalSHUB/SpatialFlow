@@ -48,7 +48,71 @@ internal data class ShareFluidUniforms(
     val coverDim: Float = 1.0f,
     val scrimTopAlpha: Float = 0.08f,
     val scrimBotAlpha: Float = 0.34f,
+    val snowBackStrength: Float = 0f,
+    val seed: Float = 0f,
 )
+
+/**
+ * Transparent overlay preview host for [SeasonalShadersGlsl.SHARE_FOREGROUND_OVERLAY_SHADER]
+ * (top-edge twinkling string lights + sparse faint front snow, premultiplied alpha).
+ */
+@Composable
+internal fun ShareForegroundEglView(
+    lightsEnabled: Boolean,
+    snowStrength: Float,
+    seed: Float,
+    timeSecondsProvider: () -> Float,
+    modifier: Modifier = Modifier,
+    isActive: Boolean = true,
+) {
+    val latestLights = rememberUpdatedState(lightsEnabled)
+    val latestSnow = rememberUpdatedState(snowStrength)
+    val latestSeed = rememberUpdatedState(seed)
+    val latestTime = rememberUpdatedState(timeSecondsProvider)
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val renderer = remember {
+        ShareForegroundEglRenderer(
+            lightsProvider = { latestLights.value },
+            snowProvider = { latestSnow.value },
+            seedProvider = { latestSeed.value },
+            timeSecondsProvider = { latestTime.value() },
+        )
+    }
+
+    LaunchedEffect(lightsEnabled, snowStrength, seed) {
+        renderer.markDirty()
+    }
+
+    DisposableEffect(lifecycleOwner, isActive, renderer) {
+        fun syncRunning(resumed: Boolean) {
+            renderer.setRunning(isActive && resumed)
+        }
+        val observer = LifecycleEventObserver { _, _ ->
+            syncRunning(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        syncRunning(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            renderer.setRunning(false)
+        }
+    }
+
+    DisposableEffect(renderer) {
+        onDispose { renderer.shutdown() }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            TextureView(ctx).apply {
+                isOpaque = false
+                surfaceTextureListener = renderer
+            }
+        },
+        modifier = modifier,
+    )
+}
 
 /**
  * Preview host for [SeasonalShadersGlsl.SHARE_FLUID_FRAGMENT_SHADER] backed by a [TextureView]
@@ -161,6 +225,8 @@ private class ShareFluidEglRenderer(
     private var locOvBot = -1
     private var locScrimTop = -1
     private var locScrimBot = -1
+    private var locSnowBack = -1
+    private var locSeed = -1
 
     private val running = AtomicBoolean(false)
     private val dirty = AtomicBoolean(true)
@@ -386,6 +452,8 @@ private class ShareFluidEglRenderer(
         locOvBot = GLES20.glGetUniformLocation(prog, "u_overlayBot")
         locScrimTop = GLES20.glGetUniformLocation(prog, "u_scrimTopAlpha")
         locScrimBot = GLES20.glGetUniformLocation(prog, "u_scrimBotAlpha")
+        locSnowBack = GLES20.glGetUniformLocation(prog, "u_snowBackStrength")
+        locSeed = GLES20.glGetUniformLocation(prog, "u_seed")
 
         val ids = IntArray(1)
         GLES20.glGenTextures(1, ids, 0)
@@ -440,6 +508,8 @@ private class ShareFluidEglRenderer(
         GLES20.glUniform4f(locOvBot, u.overlayBot.red, u.overlayBot.green, u.overlayBot.blue, u.overlayBot.alpha)
         GLES20.glUniform1f(locScrimTop, u.scrimTopAlpha)
         GLES20.glUniform1f(locScrimBot, u.scrimBotAlpha)
+        GLES20.glUniform1f(locSnowBack, u.snowBackStrength)
+        GLES20.glUniform1f(locSeed, u.seed)
 
         quadBuffer.position(0)
         GLES20.glEnableVertexAttribArray(locPos)
@@ -473,6 +543,263 @@ private class ShareFluidEglRenderer(
         }
         uploadedCover = null
         hasCover = false
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglDestroySurface(eglDisplay, eglSurface)
+                eglSurface = EGL14.EGL_NO_SURFACE
+            }
+            if (eglContext != EGL14.EGL_NO_CONTEXT) {
+                EGL14.eglDestroyContext(eglDisplay, eglContext)
+                eglContext = EGL14.EGL_NO_CONTEXT
+            }
+            EGL14.eglTerminate(eglDisplay)
+            eglDisplay = EGL14.EGL_NO_DISPLAY
+        }
+    }
+}
+
+private class ShareForegroundEglRenderer(
+    private val lightsProvider: () -> Boolean,
+    private val snowProvider: () -> Float,
+    private val seedProvider: () -> Float,
+    private val timeSecondsProvider: () -> Float,
+) : TextureView.SurfaceTextureListener {
+
+    private var glThread: HandlerThread? = null
+    private var glHandler: Handler? = null
+    private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+    private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+    private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var program = 0
+
+    private var width = 1
+    private var height = 1
+    private var locPos = -1
+    private var locRes = -1
+    private var locTime = -1
+    private var locLights = -1
+    private var locSnow = -1
+    private var locSeed = -1
+
+    private val running = AtomicBoolean(false)
+    private val dirty = AtomicBoolean(true)
+    private var surfaceReady = false
+    private var frameScheduled = false
+    private var destroyed = false
+
+    private val quadBuffer: FloatBuffer = ByteBuffer
+        .allocateDirect(8 * 4)
+        .order(ByteOrder.nativeOrder())
+        .asFloatBuffer()
+        .apply {
+            put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
+            position(0)
+        }
+
+    private val frameCallback = Choreographer.FrameCallback {
+        frameScheduled = false
+        if (!surfaceReady || destroyed) return@FrameCallback
+        if (running.get() || dirty.compareAndSet(true, false)) {
+            drawSingleFrame()
+        }
+        if (running.get()) scheduleNextFrame()
+    }
+
+    private fun ensureThread(): Handler {
+        glHandler?.let { return it }
+        val thread = HandlerThread("ShareFgEgl").apply { start() }
+        return Handler(thread.looper).also {
+            glThread = thread
+            glHandler = it
+        }
+    }
+
+    fun setRunning(shouldRun: Boolean) {
+        running.set(shouldRun)
+        val h = glHandler ?: return
+        h.post {
+            if (destroyed || !surfaceReady) return@post
+            if (shouldRun) {
+                scheduleNextFrame()
+            } else {
+                Choreographer.getInstance().removeFrameCallback(frameCallback)
+                frameScheduled = false
+                if (dirty.compareAndSet(true, false)) drawSingleFrame()
+            }
+        }
+    }
+
+    fun markDirty() {
+        dirty.set(true)
+        val h = glHandler ?: return
+        h.post {
+            if (destroyed || !surfaceReady) return@post
+            if (!frameScheduled) scheduleNextFrame()
+        }
+    }
+
+    fun shutdown() {
+        running.set(false)
+        val h = glHandler
+        val t = glThread
+        if (h != null) {
+            h.post {
+                destroyed = true
+                Choreographer.getInstance().removeFrameCallback(frameCallback)
+                frameScheduled = false
+                releaseGl()
+                t?.quitSafely()
+            }
+        } else {
+            destroyed = true
+        }
+        glHandler = null
+        glThread = null
+    }
+
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, w: Int, h: Int) {
+        destroyed = false
+        width = w.coerceAtLeast(1)
+        height = h.coerceAtLeast(1)
+        ensureThread().post {
+            if (destroyed) return@post
+            surface.setDefaultBufferSize(width, height)
+            if (!initEgl(surface) || !initProgram()) {
+                releaseGl()
+                return@post
+            }
+            surfaceReady = true
+            dirty.set(true)
+            drawSingleFrame()
+            if (running.get()) scheduleNextFrame()
+        }
+    }
+
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, w: Int, h: Int) {
+        width = w.coerceAtLeast(1)
+        height = h.coerceAtLeast(1)
+        glHandler?.post {
+            if (destroyed || !surfaceReady) return@post
+            surface.setDefaultBufferSize(width, height)
+            drawSingleFrame()
+        }
+    }
+
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        running.set(false)
+        glHandler?.post {
+            surfaceReady = false
+            Choreographer.getInstance().removeFrameCallback(frameCallback)
+            frameScheduled = false
+            releaseGl()
+        }
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+
+    private fun scheduleNextFrame() {
+        if (frameScheduled || destroyed || !surfaceReady) return
+        frameScheduled = true
+        Choreographer.getInstance().postFrameCallback(frameCallback)
+    }
+
+    private fun initEgl(surface: SurfaceTexture): Boolean {
+        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        if (eglDisplay == EGL14.EGL_NO_DISPLAY) return false
+        val version = IntArray(2)
+        if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) return false
+        val configAttribs = intArrayOf(
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_RED_SIZE, 8,
+            EGL14.EGL_GREEN_SIZE, 8,
+            EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_NONE
+        )
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val numConfigs = IntArray(1)
+        if (!EGL14.eglChooseConfig(eglDisplay, configAttribs, 0, configs, 0, 1, numConfigs, 0) || numConfigs[0] == 0) {
+            return false
+        }
+        val config = configs[0] ?: return false
+        eglContext = EGL14.eglCreateContext(
+            eglDisplay, config, EGL14.EGL_NO_CONTEXT,
+            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
+        )
+        if (eglContext == EGL14.EGL_NO_CONTEXT) return false
+        eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, config, surface, intArrayOf(EGL14.EGL_NONE), 0)
+        if (eglSurface == EGL14.EGL_NO_SURFACE) return false
+        return EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+    }
+
+    private fun initProgram(): Boolean {
+        val vs = compileShader(GLES20.GL_VERTEX_SHADER, SeasonalShadersGlsl.SHARE_QUAD_VERTEX_SHADER) ?: return false
+        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, SeasonalShadersGlsl.SHARE_FOREGROUND_OVERLAY_SHADER) ?: run {
+            GLES20.glDeleteShader(vs)
+            return false
+        }
+        val prog = GLES20.glCreateProgram()
+        GLES20.glAttachShader(prog, vs)
+        GLES20.glAttachShader(prog, fs)
+        GLES20.glLinkProgram(prog)
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, status, 0)
+        if (status[0] == 0) {
+            Log.e(TAG, "Foreground GL link failed: ${GLES20.glGetProgramInfoLog(prog)}")
+            GLES20.glDeleteProgram(prog)
+            return false
+        }
+        program = prog
+        locPos = GLES20.glGetAttribLocation(prog, "aFramePosition")
+        locRes = GLES20.glGetUniformLocation(prog, "u_resolution")
+        locTime = GLES20.glGetUniformLocation(prog, "u_time")
+        locLights = GLES20.glGetUniformLocation(prog, "u_lightsEnabled")
+        locSnow = GLES20.glGetUniformLocation(prog, "u_snowStrength")
+        locSeed = GLES20.glGetUniformLocation(prog, "u_seed")
+        return true
+    }
+
+    private fun drawSingleFrame() {
+        if (!surfaceReady || program == 0 || eglSurface == EGL14.EGL_NO_SURFACE) return
+        GLES20.glViewport(0, 0, width, height)
+        GLES20.glClearColor(0f, 0f, 0f, 0f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        GLES20.glUseProgram(program)
+        GLES20.glUniform2f(locRes, width.toFloat(), height.toFloat())
+        GLES20.glUniform1f(locTime, timeSecondsProvider())
+        GLES20.glUniform1f(locLights, if (lightsProvider()) 1f else 0f)
+        GLES20.glUniform1f(locSnow, snowProvider())
+        GLES20.glUniform1f(locSeed, seedProvider())
+        quadBuffer.position(0)
+        GLES20.glEnableVertexAttribArray(locPos)
+        GLES20.glVertexAttribPointer(locPos, 2, GLES20.GL_FLOAT, false, 0, quadBuffer)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+    }
+
+    private fun compileShader(type: Int, src: String): Int? {
+        val shader = GLES20.glCreateShader(type)
+        GLES20.glShaderSource(shader, src)
+        GLES20.glCompileShader(shader)
+        val status = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+        if (status[0] == 0) {
+            Log.e(TAG, "Foreground shader compile error: ${GLES20.glGetShaderInfoLog(shader)}")
+            GLES20.glDeleteShader(shader)
+            return null
+        }
+        return shader
+    }
+
+    private fun releaseGl() {
+        if (program != 0) {
+            GLES20.glDeleteProgram(program)
+            program = 0
+        }
         if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
             EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             if (eglSurface != EGL14.EGL_NO_SURFACE) {

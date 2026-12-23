@@ -7,10 +7,10 @@ import com.codetrio.spatialflow.ui.player.imageResolve
 
 /**
  * Single source of truth for GLSL ES 2.0 shaders shared between the live Share Lyrics preview
- * ([ShareEglShaderView]) and Media3 Transformer export ([VideoGlEffects.kt]).
+ * ([ShareFluidEglView] / [ShareForegroundEglView]) and Media3 Transformer export ([VideoGlEffects.kt]).
  *
  * Compatible with `minSdk 25+` (OpenGL ES 2.0). All fragment shaders use `highp float` when
- * supported so `u_time` and coordinate math stay smooth without quantization stutter.
+ * supported so `u_time`, hashes, and snow drift stay smooth without quantization stutter.
  */
 internal object SeasonalShadersGlsl {
 
@@ -24,17 +24,140 @@ void main() {
 """
 
     /**
+     * Shared procedural snowfall GLSL functions (fixed deterministic 2D hash, soft round flakes,
+     * gentle sinusoidal side drift, scaled proportionally to output resolution).
+     */
+    private const val SNOW_HELPER_GLSL = """
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+vec2 hash22(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.xx + p3.yz) * p3.zy);
+}
+
+float snowLayer(vec2 uv, float aspect, float t, float scale, float speed, float radius, float softness, float seed) {
+  // Keep flakes round regardless of aspect ratio
+  vec2 p = vec2(uv.x * aspect, uv.y) * scale;
+  // Scroll downward continuously as clip-relative time increases
+  p.y -= t * speed;
+  // Gentle horizontal wind wave
+  float wind = sin(t * (0.28 + seed * 0.01) + uv.y * 2.4 + seed) * 0.16;
+  p.x += wind;
+
+  vec2 cell = floor(p);
+  vec2 local = fract(p) - 0.5;
+  vec2 rnd = hash22(cell + seed);
+
+  // Per-flake sparse visibility so density looks natural
+  if (rnd.x < 0.32) return 0.0;
+
+  float driftPhase = rnd.y * 6.2831853 + seed;
+  float driftX = sin(t * (0.65 + rnd.x * 0.55) + driftPhase) * 0.22;
+  float driftY = cos(t * (0.45 + rnd.y * 0.35) + driftPhase) * 0.08;
+  vec2 offset = (rnd - 0.5) * 0.42 + vec2(driftX, driftY);
+
+  float sizeVar = mix(0.60, 1.25, hash12(cell + seed * 1.7));
+  float r = radius * sizeVar;
+  float d = length(local - offset);
+  return smoothstep(r + softness, max(r * 0.22, 0.001), d);
+}
+"""
+
+    /**
+     * Shared foreground seasonal helper:
+     * - Top-edge draped catenary string lights with warm bulbs, cheap radial halos (no real-time
+     *   blur!), and slow calm deterministic twinkle (0.45..1.05 rad/s — zero harsh flashing).
+     * - 1 sparse faint foreground snow layer fading away near the bottom watermark.
+     * Outputs premultiplied RGBA (`rgb` already multiplied by `a`).
+     */
+    private const val FOREGROUND_HELPER_GLSL = """
+vec4 computeSeasonalForeground(vec2 uvTopDown, vec2 res, float t, float lightsEnabled, float snowStrength, float seed) {
+  float aspect = res.x / max(res.y, 1.0);
+  vec3 premultRgb = vec3(0.0);
+  float totalA = 0.0;
+
+  // 1. Draped top-edge warm string lights
+  if (lightsEnabled > 0.5) {
+    float sag = 0.042;
+    float baseLineY = 0.036;
+    float wireCenter = (uvTopDown.x - 0.5) * 2.0;
+    float wireY = baseLineY + sag * (1.0 - wireCenter * wireCenter);
+
+    // Subtle dark-warm wire cord
+    float wireDist = abs(uvTopDown.y - wireY);
+    float wireA = smoothstep(0.0028, 0.0008, wireDist) * 0.38;
+    premultRgb += vec3(0.10, 0.07, 0.05) * wireA;
+    totalA = max(totalA, wireA);
+
+    // 10 evenly spaced warm bulbs along the draped wire
+    const int BULB_COUNT = 10;
+    for (int i = 0; i < BULB_COUNT; i++) {
+      float fi = float(i);
+      float bx = (fi + 0.5) / float(BULB_COUNT);
+      float bNorm = (bx - 0.5) * 2.0;
+      float by = baseLineY + sag * (1.0 - bNorm * bNorm) + 0.011;
+
+      vec2 diff = vec2((uvTopDown.x - bx) * aspect, uvTopDown.y - by);
+      float d = length(diff);
+
+      // Slow, calm asynchronous twinkle (0.45..1.05 rad/s — zero fast flashing)
+      float h = hash12(vec2(fi * 3.17, seed));
+      float freq = mix(0.45, 1.05, h);
+      float phase = h * 6.2831853 + fi * 1.1;
+      float waveA = 0.5 + 0.5 * sin(t * freq + phase);
+      float waveB = 0.5 + 0.5 * sin(t * (freq * 0.57) + phase * 1.7);
+      float twinkle = mix(0.68, 1.0, waveA * 0.65 + waveB * 0.35);
+
+      // Soft warm color variation across bulbs (warm gold, amber, soft cream, gentle coral)
+      int cIdx = i - (i / 4) * 4;
+      vec3 bulbCol = vec3(1.0, 0.89, 0.64);
+      if (cIdx == 1) bulbCol = vec3(1.0, 0.79, 0.43);
+      else if (cIdx == 2) bulbCol = vec3(1.0, 0.65, 0.48);
+      else if (cIdx == 3) bulbCol = vec3(1.0, 0.94, 0.78);
+
+      // Cheap radial halo glow + crisp bulb core (no real-time blur!)
+      float halo = exp(-d * d * 950.0) * 0.28 * twinkle;
+      float outerHalo = exp(-d * d * 190.0) * 0.09 * twinkle;
+      float core = smoothstep(0.0115, 0.0040, d) * twinkle;
+
+      vec3 lightContrib = bulbCol * (core * 1.0 + halo + outerHalo) + vec3(1.0, 0.98, 0.92) * (core * 0.35);
+      float lightA = clamp(core * 0.95 + halo + outerHalo, 0.0, 1.0);
+
+      // Premultiplied additive accumulation over background
+      premultRgb = premultRgb + lightContrib * (1.0 - totalA * 0.35);
+      totalA = clamp(totalA + lightA * (1.0 - totalA), 0.0, 1.0);
+    }
+  }
+
+  // 2. Sparse faint foreground snow layer (keeps lyrics and bottom watermark crystal clear)
+  if (snowStrength > 0.01) {
+    float fgFlake = snowLayer(uvTopDown, aspect, t, 7.5, 0.82, 0.060, 0.065, seed + 51.3);
+    // Fade gently away near the bottom watermark & mid lyric center
+    float watermarkFade = smoothstep(0.95, 0.74, uvTopDown.y);
+    float fgA = fgFlake * 0.19 * snowStrength * watermarkFade;
+    vec3 snowCol = vec3(1.0, 0.98, 0.95);
+    premultRgb = premultRgb + snowCol * fgA * (1.0 - totalA);
+    totalA = clamp(totalA + fgA * (1.0 - totalA), 0.0, 1.0);
+  }
+
+  return vec4(clamp(premultRgb, 0.0, 1.0), clamp(totalA, 0.0, 1.0));
+}
+"""
+
+    /**
      * Ports the existing player Fluid look ([SpatialFloatingLightView] + [FluidShaderBackground]
-     * + `NonCanvasPaletteOverlay`) into a single jump-free GLSL ES 2.0 fragment pass:
-     * - Pre-processed `2.0x` saturated, dimmed, blurred album cover with smooth continuous UV drift
-     *   (replacing wall-clock `RandomTransitionGenerator`).
+     * + `NonCanvasPaletteOverlay`) + 2 procedural back snow layers in ONE GLSL ES 2.0 pass:
+     * - Pre-processed `2.0x` saturated, dimmed, blurred album cover with smooth continuous UV drift.
      * - Exact 3-blob Lissajous fluid shader (`b1`, `b2`, `b3`) and vignette.
      * - Exact `NonCanvasPaletteOverlay` vertical gradient (`0.30 / 0.20 / 0.15`).
-     * - Interleaved gradient noise (IGN) dithering to prevent MP4 color banding.
-     * - Premultiplied alpha output.
-     *
-     * Time contract: `u_time` is clip-relative seconds `(frameMs - clipStartMs) / 1000.0`,
-     * never device uptime or epoch time.
+     * - Cover tint/dim control (`u_coverMix`, `u_coverDim`) so Christmas red/green/gold clearly show.
+     * - 2 depth layers of procedural back snowfall (`u_snowBackStrength`, `u_seed`).
+     * - IGN dithering to prevent MP4 color banding; premultiplied alpha output.
      */
     const val SHARE_FLUID_FRAGMENT_SHADER = """
 #ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -59,6 +182,8 @@ uniform vec4 u_overlayMid;
 uniform vec4 u_overlayBot;
 uniform float u_scrimTopAlpha;
 uniform float u_scrimBotAlpha;
+uniform float u_snowBackStrength;
+uniform float u_seed;
 
 varying vec2 vTexSamplingCoord;
 
@@ -66,8 +191,11 @@ float ignDither(vec2 p) {
   return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
+$SNOW_HELPER_GLSL
+
 void main() {
   vec2 uv = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+  float aspect = u_resolution.x / max(u_resolution.y, 1.0);
 
   // Ported FluidShaderBackground.kt 3-blob Lissajous motion (continuous, zero wrap-around)
   vec2 b1 = vec2(
@@ -97,7 +225,6 @@ void main() {
 
   vec3 color = fluid;
   if (u_hasCover > 0.5) {
-    // Smooth deterministic KenBurns-like pan/zoom replacing RandomTransitionGenerator
     float zoom = 1.18 + 0.06 * sin(u_time * 0.19);
     vec2 pan = vec2(
       0.045 * sin(u_time * 0.13 + 0.4),
@@ -109,7 +236,6 @@ void main() {
       coverUv.y = 1.0 - coverUv.y;
     }
     vec3 cover = texture2D(u_coverTex, coverUv).rgb * u_coverDim;
-    // Blend blurred saturated cover (player base) with moving Fluid shader blobs
     color = mix(fluid, mix(cover, fluid, 0.42), clamp(u_coverMix, 0.0, 1.0));
   }
 
@@ -123,19 +249,97 @@ void main() {
     : mix(0.20, 0.15, (gT - 0.5) * 2.0);
   color = mix(color, overlayRgb, overlayAlpha);
 
-  // Subtle vertical readability scrim matching share card
   float scrimA = mix(u_scrimTopAlpha, u_scrimBotAlpha, gT);
   color *= (1.0 - scrimA);
 
-  // IGN dither to prevent 8-bit MP4 gradient banding
+  // 2 procedural back snow layers (far dim/blurry + mid soft-round) behind lyrics
+  if (u_snowBackStrength > 0.01) {
+    float farFlake = snowLayer(uv, aspect, u_time, 18.0, 0.34, 0.055, 0.140, u_seed + 3.1);
+    float midFlake = snowLayer(uv, aspect, u_time, 11.5, 0.56, 0.068, 0.088, u_seed + 19.7);
+    vec3 snowTint = vec3(1.0, 0.97, 0.92);
+    float backSnow = clamp((farFlake * 0.28 + midFlake * 0.44) * u_snowBackStrength, 0.0, 0.65);
+    color = mix(color, snowTint, backSnow);
+  }
+
   float d = (ignDither(gl_FragCoord.xy) - 0.5) / 255.0;
   gl_FragColor = vec4(clamp(color + d, 0.0, 1.0), 1.0);
 }
 """
 
     /**
-     * Simple bilinear blit shader used when soft Fluid effects render into a 0.5x FBO on low-RAM
-     * devices and are scaled back to full output resolution.
+     * Transparent overlay shader for live preview ([ShareForegroundEglView]).
+     * Outputs premultiplied RGBA directly over the lyrics layer.
+     */
+    const val SHARE_FOREGROUND_OVERLAY_SHADER = """
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+
+uniform vec2 u_resolution;
+uniform float u_time;
+uniform float u_lightsEnabled;
+uniform float u_snowStrength;
+uniform float u_seed;
+
+varying vec2 vTexSamplingCoord;
+
+float ignDither(vec2 p) {
+  return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+$SNOW_HELPER_GLSL
+$FOREGROUND_HELPER_GLSL
+
+void main() {
+  vec2 uvTopDown = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+  vec4 fg = computeSeasonalForeground(uvTopDown, u_resolution, u_time, u_lightsEnabled, u_snowStrength, u_seed);
+  float d = (ignDither(gl_FragCoord.xy) - 0.5) / 255.0;
+  gl_FragColor = vec4(clamp(fg.rgb + d * fg.a, 0.0, fg.a), fg.a);
+}
+"""
+
+    /**
+     * Export shader compositing the exact same [computeSeasonalForeground] pass over Media3's
+     * `uTexSampler` frame using premultiplied alpha + IGN dithering.
+     */
+    const val SHARE_FOREGROUND_COMPOSITE_SHADER = """
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+
+uniform sampler2D uTexSampler;
+uniform vec2 u_resolution;
+uniform float u_time;
+uniform float u_lightsEnabled;
+uniform float u_snowStrength;
+uniform float u_seed;
+
+varying vec2 vTexSamplingCoord;
+
+float ignDither(vec2 p) {
+  return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+$SNOW_HELPER_GLSL
+$FOREGROUND_HELPER_GLSL
+
+void main() {
+  vec4 back = texture2D(uTexSampler, vTexSamplingCoord);
+  vec2 uvTopDown = vec2(vTexSamplingCoord.x, 1.0 - vTexSamplingCoord.y);
+  vec4 fg = computeSeasonalForeground(uvTopDown, u_resolution, u_time, u_lightsEnabled, u_snowStrength, u_seed);
+  vec3 comp = fg.rgb + back.rgb * (1.0 - fg.a);
+  float d = (ignDither(gl_FragCoord.xy) - 0.5) / 255.0;
+  gl_FragColor = vec4(clamp(comp + d, 0.0, 1.0), 1.0);
+}
+"""
+
+    /**
+     * Simple bilinear blit shader used when soft Fluid + back-snow effects render into a 0.5x FBO
+     * on low-RAM devices and are scaled back to full output resolution.
      */
     const val SHARE_BLIT_FRAGMENT_SHADER = """
 #ifdef GL_FRAGMENT_PRECISION_HIGH

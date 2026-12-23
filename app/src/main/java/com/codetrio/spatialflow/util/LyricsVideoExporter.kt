@@ -78,11 +78,12 @@ import com.codetrio.spatialflow.ui.explore.resizeCDN
 import com.codetrio.spatialflow.ui.player.share.export.BackdropBlurPassEffect
 import com.codetrio.spatialflow.ui.player.share.export.LyricsOverlayEffect
 import com.codetrio.spatialflow.ui.player.share.export.RenderedVideoFrame
+import com.codetrio.spatialflow.ui.player.share.export.SeasonalForegroundEffect
 import com.codetrio.spatialflow.ui.player.share.export.ShareFluidBackgroundEffect
 import com.codetrio.spatialflow.ui.player.share.export.VideoFrameRenderer
 import com.codetrio.spatialflow.ui.player.share.export.isLowRamOrThermallyThrottled
 import com.codetrio.spatialflow.ui.player.share.theme.SeasonalShadersGlsl
-import com.codetrio.spatialflow.ui.player.share.theme.ShareFluidUniforms
+import com.codetrio.spatialflow.ui.player.share.theme.ShareSeasonalTheme
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -644,19 +645,8 @@ object LyricsVideoExporter {
         val hasCanvasVideo = !canvasUrl.isNullOrBlank()
         val useGlFluid = !hasCanvasVideo && options.theme == LyricsShareTheme.FLUID
         val useLowResEffects = isLowRamOrThermallyThrottled(context)
-        val fluidUniforms = ShareFluidUniforms(
-            bg = initialPalette.darkMuted,
-            color1 = initialPalette.vibrant,
-            color2 = initialPalette.accent,
-            color3 = initialPalette.dominant,
-            overlayTop = initialPalette.vibrant,
-            overlayMid = initialPalette.accent,
-            overlayBot = initialPalette.darkMuted,
-            coverMix = 1.0f,
-            coverDim = 1.0f,
-            scrimTopAlpha = 0.08f,
-            scrimBotAlpha = 0.34f,
-        )
+        val seasonalTheme = ShareSeasonalTheme.fromId(options.seasonalThemeId)
+        val fluidUniforms = seasonalTheme.resolveFluidUniforms(initialPalette)
 
         val frames = withContext(Dispatchers.Main) {
             VideoFrameRenderer(offscreenHost, width, height) {
@@ -700,7 +690,18 @@ object LyricsVideoExporter {
                 onProgress = onProgress
             ).also { feederRef = it }
 
-            val overlayEffects = listOf(LyricsOverlayEffect(exporter::frameAt))
+            val overlayEffects = buildList {
+                add(LyricsOverlayEffect(exporter::frameAt))
+                if (seasonalTheme.hasForegroundEffects) {
+                    add(
+                        SeasonalForegroundEffect(
+                            lightsEnabled = seasonalTheme.stringLightsEnabled,
+                            snowStrength = seasonalTheme.snowFrontStrength,
+                            seed = seasonalTheme.seed,
+                        )
+                    )
+                }
+            }
             val carrierEffects = buildList {
                 add(Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_STRETCH_TO_FIT))
                 if (useGlFluid) {

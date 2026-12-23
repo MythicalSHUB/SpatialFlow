@@ -1,0 +1,67 @@
+package com.codetrio.spatialflow.ui.player.share.theme
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Calendar
+
+class ShareSeasonalThemeTest {
+
+    private fun calendarFor(year: Int, month1Based: Int, day: Int): Calendar =
+        Calendar.getInstance().apply {
+            clear()
+            set(year, month1Based - 1, day, 12, 0, 0)
+        }
+
+    @Test
+    fun christmasWindow_wrapsAcrossYearBoundary_dec1ToJan6() {
+        val window = ShareSeasonalTheme.CHRISTMAS_DATE_WINDOW
+        assertFalse(window.isActiveOn(calendarFor(2026, 11, 30)))
+        assertTrue(window.isActiveOn(calendarFor(2026, 12, 1)))
+        assertTrue(window.isActiveOn(calendarFor(2026, 12, 23)))
+        assertTrue(window.isActiveOn(calendarFor(2026, 12, 31)))
+        assertTrue(window.isActiveOn(calendarFor(2027, 1, 1)))
+        assertTrue(window.isActiveOn(calendarFor(2027, 1, 6)))
+        assertFalse(window.isActiveOn(calendarFor(2027, 1, 7)))
+        assertFalse(window.isActiveOn(calendarFor(2027, 7, 15)))
+    }
+
+    @Test
+    fun nonWrappingWindow_worksForFutureThemesLikeValentines() {
+        val valentines = SeasonalDateWindow(startMonth = 2, startDay = 1, endMonth = 2, endDay = 15)
+        assertFalse(valentines.isActiveOn(calendarFor(2027, 1, 31)))
+        assertTrue(valentines.isActiveOn(calendarFor(2027, 2, 1)))
+        assertTrue(valentines.isActiveOn(calendarFor(2027, 2, 14)))
+        assertTrue(valentines.isActiveOn(calendarFor(2027, 2, 15)))
+        assertFalse(valentines.isActiveOn(calendarFor(2027, 2, 16)))
+    }
+
+    @Test
+    fun availableThemes_includesChristmasOnlyInsideWindow() {
+        assertTrue(ShareSeasonalTheme.availableThemes(calendarFor(2026, 12, 23)).contains(ShareSeasonalTheme.Christmas))
+        assertTrue(ShareSeasonalTheme.availableThemes(calendarFor(2027, 1, 6)).contains(ShareSeasonalTheme.Christmas))
+        assertFalse(ShareSeasonalTheme.availableThemes(calendarFor(2027, 1, 7)).contains(ShareSeasonalTheme.Christmas))
+        assertEquals(ShareSeasonalTheme.None, ShareSeasonalTheme.fromId("unknown_theme"))
+    }
+
+    @Test
+    fun christmasFluid_stronglyDimsCover_soRedGreenGoldShowClearly() {
+        val palette = ShareSeasonalTheme.Christmas.fluidPalette!!
+        assertTrue(palette.coverMix < 0.5f)
+        assertTrue(palette.coverDim < 0.6f)
+        assertTrue(ShareSeasonalTheme.Christmas.snowBackStrength > ShareSeasonalTheme.Christmas.snowFrontStrength)
+        assertTrue(ShareSeasonalTheme.Christmas.snowFrontStrength <= 0.4f)
+    }
+
+    @Test
+    fun greetingFadeAlpha_hidesWhenBlank_andRampsSmoothlyAtClipEnd() {
+        val endMs = 15_000L
+        assertEquals(0f, ShareSeasonalTheme.greetingFadeAlpha(14_900L, endMs, 2.8f, ""), 0.0001f)
+        assertEquals(0f, ShareSeasonalTheme.greetingFadeAlpha(14_900L, endMs, 2.8f, "   "), 0.0001f)
+        assertEquals(0f, ShareSeasonalTheme.greetingFadeAlpha(10_000L, endMs, 2.8f, "Merry Christmas!"), 0.0001f)
+        val mid = ShareSeasonalTheme.greetingFadeAlpha(13_100L, endMs, 2.8f, "Merry Christmas!")
+        assertTrue("Expected mid fade in (0, 1), got $mid", mid > 0f && mid < 1f)
+        assertEquals(1f, ShareSeasonalTheme.greetingFadeAlpha(endMs, endMs, 2.8f, "Merry Christmas!"), 0.0001f)
+    }
+}

@@ -92,7 +92,9 @@ import com.codetrio.spatialflow.ui.player.share.dimmedLyricColorOf
 import com.codetrio.spatialflow.ui.player.share.rememberVideoLyricSweepState
 import com.codetrio.spatialflow.ui.player.share.theme.SeasonalShadersGlsl
 import com.codetrio.spatialflow.ui.player.share.theme.ShareFluidEglView
-import com.codetrio.spatialflow.ui.player.share.theme.ShareFluidUniforms
+import com.codetrio.spatialflow.ui.player.share.theme.ShareForegroundEglView
+import com.codetrio.spatialflow.ui.player.share.theme.ShareSeasonalTheme
+import com.codetrio.spatialflow.ui.player.share.theme.seasonalActiveLineFx
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexLyricsActive
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexLyricsBackground
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexLyricsSub
@@ -267,22 +269,18 @@ fun LyricsVideoCard(
         val badgeGap = (6f * unit).dp
         val badgeFontSize = (14f * unit).sp
 
-        // Background Layer: single shared GLSL ES 2.0 Fluid shader for both preview & export
-        val fluidUniforms = remember(extractedColors) {
-            ShareFluidUniforms(
-                bg = extractedColors.darkMuted,
-                color1 = extractedColors.vibrant,
-                color2 = extractedColors.accent,
-                color3 = extractedColors.dominant,
-                overlayTop = extractedColors.vibrant,
-                overlayMid = extractedColors.accent,
-                overlayBot = extractedColors.darkMuted,
-                coverMix = 1.0f,
-                coverDim = 1.0f,
-                scrimTopAlpha = 0.08f,
-                scrimBotAlpha = 0.34f,
-            )
+        // Background Layer: single shared GLSL ES 2.0 Fluid shader + optional seasonal palette/snow
+        val seasonalTheme = remember(options.seasonalThemeId) {
+            ShareSeasonalTheme.fromId(options.seasonalThemeId)
         }
+        val fluidUniforms = remember(extractedColors, seasonalTheme) {
+            seasonalTheme.resolveFluidUniforms(extractedColors)
+        }
+        val trimmedGreeting = remember(options.greetingText, seasonalTheme) {
+            if (seasonalTheme != ShareSeasonalTheme.None) options.greetingText.trim() else ""
+        }
+        val greetingSize = (13.5f * unit).sp
+        val greetingGapDp = (10f * unit).dp
 
         if (transparentBackground) {
             if (!renderBackgroundInGl) {
@@ -459,19 +457,36 @@ fun LyricsVideoCard(
                                 val lit = remember(text, lineLitInk) {
                                     AnnotatedString(text, spanStyle = SpanStyle(color = lineLitInk))
                                 }
+                                val fxModifier = if (seasonalTheme.activeLineGlowColor != null || seasonalTheme.sparkleEnabled) {
+                                    Modifier.seasonalActiveLineFx(
+                                        glowColor = seasonalTheme.activeLineGlowColor,
+                                        sparkleEnabled = seasonalTheme.sparkleEnabled,
+                                        lineStartMs = line.startTimeMs,
+                                        lineIndex = idx,
+                                        seed = seasonalTheme.seed,
+                                        activeStrengthProvider = { sweepLine?.activeZoom?.floatValue ?: 0f },
+                                        positionMsProvider = posMsProvider,
+                                    )
+                                } else {
+                                    Modifier
+                                }
                                 if (sweepLine != null) {
                                     VideoLyricSweepText(
                                         line = sweepLine,
                                         unlitText = unlit,
                                         litText = lit,
                                         style = lineStyle,
-                                        modifier = Modifier.fillMaxWidth()
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(fxModifier)
                                     )
                                 } else {
                                     Text(
                                         text = text,
                                         style = lineStyle,
-                                        modifier = Modifier.fillMaxWidth()
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(fxModifier)
                                     )
                                 }
 
@@ -527,10 +542,38 @@ fun LyricsVideoCard(
                             letterSpacing = (-0.4f * unit).sp
                         )
                     }
+                },
+                {
+                    // 4. Optional seasonal greeting (hidden when empty; fades in over last seconds)
+                    if (trimmedGreeting.isNotEmpty()) {
+                        Text(
+                            text = trimmedGreeting,
+                            fontFamily = GoogleSansFlexLyricsActive,
+                            color = seasonalTheme.activeLineGlowColor ?: Color.White,
+                            fontSize = greetingSize,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.2f * unit).sp,
+                            textAlign = composeTextAlign,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    alpha = ShareSeasonalTheme.greetingFadeAlpha(
+                                        posMs = posMsProvider(),
+                                        clipEndMs = clipWindow.endMs,
+                                        fadeInSec = seasonalTheme.greetingFadeInSec,
+                                        greetingText = trimmedGreeting,
+                                    )
+                                }
+                        )
+                    } else {
+                        Spacer(Modifier.size(0.dp))
+                    }
                 }
             ),
             modifier = Modifier.fillMaxSize()
-        ) { (headerPart, wordsPart, markPart), constraints ->
+        ) { (headerPart, wordsPart, markPart, greetingPart), constraints ->
             val side = sideDp.roundToPx()
             val contentW = (constraints.maxWidth - 2 * side).coerceAtLeast(1)
             val loose = Constraints(maxWidth = contentW)
@@ -538,19 +581,41 @@ fun LyricsVideoCard(
             val header = headerPart.first().measure(loose)
             val words = wordsPart.first().measure(loose)
             val mark = markPart.first().measure(loose)
+            val greeting = greetingPart.first().measure(loose)
 
             val markTop = constraints.maxHeight - markBottomDp.roundToPx() - mark.height
+            val hasGreeting = trimmedGreeting.isNotEmpty() && greeting.height > 0
+            val greetingTop = if (hasGreeting) {
+                markTop - greetingGapDp.roundToPx() - greeting.height
+            } else {
+                markTop
+            }
             val gap = headerGapDp.roundToPx()
             val areaTop = topDp.roundToPx()
-            val areaBottom = markTop - markGapDp.roundToPx()
+            val areaBottom = greetingTop - markGapDp.roundToPx()
             val block = header.height + gap + words.height
             val top = areaTop + ((areaBottom - areaTop - block) / 2).coerceAtLeast(0)
 
             layout(constraints.maxWidth, constraints.maxHeight) {
                 header.place(side, top)
                 words.place(side, top + header.height + gap)
+                if (hasGreeting) {
+                    greeting.place(side, greetingTop)
+                }
                 mark.place(side, markTop)
             }
+        }
+
+        // Foreground seasonal overlay (top-edge twinkling string lights + sparse faint front snow)
+        if (!renderBackgroundInGl && seasonalTheme.hasForegroundEffects) {
+            ShareForegroundEglView(
+                lightsEnabled = seasonalTheme.stringLightsEnabled,
+                snowStrength = seasonalTheme.snowFrontStrength,
+                seed = seasonalTheme.seed,
+                timeSecondsProvider = clipTimeSecProvider,
+                isActive = isPreviewActive,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
     }
