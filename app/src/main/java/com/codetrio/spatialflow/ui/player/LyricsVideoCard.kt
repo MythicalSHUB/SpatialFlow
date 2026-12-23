@@ -956,11 +956,12 @@ private fun SharePreviewVideoBackground(
         }
     }
 
-    var targetSurface by remember { mutableStateOf<Surface?>(null) }
-    DisposableEffect(player, targetSurface) {
-        player.setVideoSurface(targetSurface)
+    var playerReleased by remember(player) { mutableStateOf(false) }
+    DisposableEffect(player) {
         onDispose {
-            if (targetSurface != null) player.clearVideoSurface(targetSurface)
+            playerReleased = true
+            player.clearVideoSurface()
+            player.release()
         }
     }
 
@@ -972,7 +973,11 @@ private fun SharePreviewVideoBackground(
         snowBackStrength = snowBackStrength,
         seed = seed,
         timeSecondsProvider = timeSecondsProvider,
-        onVideoSurfaceChanged = { targetSurface = it },
+        onVideoSurfaceChanged = { surface ->
+            if (!playerReleased) {
+                if (surface == null) player.clearVideoSurface() else player.setVideoSurface(surface)
+            }
+        },
         isActive = isActive,
         modifier = modifier,
     )
@@ -981,6 +986,8 @@ private fun SharePreviewVideoBackground(
 /**
  * Muted looping Canvas preview player reusing [CanvasPlayerResources] (cache + headers + HLS/MP4
  * auto-detection + fallback URL) wired into [ShareVideoOesEglView] so Canvas previews match export.
+ * Reuses a single [ExoPlayer] across primary -> fallback switches and detaches its video `Surface`
+ * synchronously on teardown so MediaCodec never renders to an abandoned `BufferQueue`.
  */
 @AndroidXOptIn(UnstableApi::class)
 @Composable
@@ -1003,33 +1010,38 @@ private fun SharePreviewCanvasBackground(
     val dataSourceFactory = remember(context) {
         CanvasPlayerResources.getDataSourceFactory(context)
     }
-    val player = remember(activeUrl, dataSourceFactory) {
+    val player = remember(dataSourceFactory) {
         ExoPlayer.Builder(context.applicationContext)
             .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(dataSourceFactory))
             .build()
             .apply {
                 volume = 0f
                 repeatMode = Player.REPEAT_MODE_ONE
-                val normalized = activeUrl.trim()
-                val lower = normalized.lowercase(Locale.ROOT)
-                val mimeType = when {
-                    ShareVideoBackgroundPolicy.isHlsCanvasUrl(normalized) -> MimeTypes.APPLICATION_M3U8
-                    lower.contains(".mp4") || lower.contains("canvaz") || lower.contains("canvas") ||
-                        lower.contains("hf.space") || lower.contains("video") || lower.contains("stream") -> MimeTypes.VIDEO_MP4
-                    else -> null
-                }
-                val itemBuilder = MediaItem.Builder().setUri(normalized)
-                if (mimeType != null) itemBuilder.setMimeType(mimeType)
-                setMediaItem(itemBuilder.build())
-                prepare()
             }
+    }
+
+    LaunchedEffect(player, activeUrl) {
+        val normalized = activeUrl.trim()
+        val lower = normalized.lowercase(Locale.ROOT)
+        val mimeType = when {
+            ShareVideoBackgroundPolicy.isHlsCanvasUrl(normalized) -> MimeTypes.APPLICATION_M3U8
+            lower.contains(".mp4") || lower.contains("canvaz") || lower.contains("canvas") ||
+                lower.contains("hf.space") || lower.contains("video") || lower.contains("stream") -> MimeTypes.VIDEO_MP4
+            else -> null
+        }
+        val itemBuilder = MediaItem.Builder().setUri(normalized)
+        if (mimeType != null) itemBuilder.setMimeType(mimeType)
+        player.stop()
+        player.setMediaItem(itemBuilder.build())
+        player.prepare()
+        player.playWhenReady = isActive
     }
 
     LaunchedEffect(player, isActive) {
         player.playWhenReady = isActive
     }
 
-    DisposableEffect(player, fallbackUrl, onDecodeFailed) {
+    DisposableEffect(player, activeUrl, fallbackUrl, onDecodeFailed) {
         val listener = object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
@@ -1049,15 +1061,15 @@ private fun SharePreviewCanvasBackground(
         player.addListener(listener)
         onDispose {
             player.removeListener(listener)
-            player.release()
         }
     }
 
-    var targetSurface by remember { mutableStateOf<Surface?>(null) }
-    DisposableEffect(player, targetSurface) {
-        player.setVideoSurface(targetSurface)
+    var canvasPlayerReleased by remember(player) { mutableStateOf(false) }
+    DisposableEffect(player) {
         onDispose {
-            if (targetSurface != null) player.clearVideoSurface(targetSurface)
+            canvasPlayerReleased = true
+            player.clearVideoSurface()
+            player.release()
         }
     }
 
@@ -1069,7 +1081,11 @@ private fun SharePreviewCanvasBackground(
         snowBackStrength = snowBackStrength,
         seed = seed,
         timeSecondsProvider = timeSecondsProvider,
-        onVideoSurfaceChanged = { targetSurface = it },
+        onVideoSurfaceChanged = { surface ->
+            if (!canvasPlayerReleased) {
+                if (surface == null) player.clearVideoSurface() else player.setVideoSurface(surface)
+            }
+        },
         isActive = isActive,
         modifier = modifier,
     )

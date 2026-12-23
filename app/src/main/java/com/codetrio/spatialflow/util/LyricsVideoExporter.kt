@@ -463,7 +463,7 @@ object LyricsVideoExporter {
         val entryPoint = EntryPointAccessors.fromApplication(context.applicationContext, MediaEntryPoint::class.java)
         val songMediaId = song?.videoId ?: song?.id?.toString() ?: "song_audio"
         val ytVideoMediaId = "yt_bg_${song?.videoId ?: "none"}"
-        val (rawCanvasUrl, _) = if (options.theme == LyricsShareTheme.FLUID) {
+        val (rawCanvasUrl, rawFallbackCanvasUrl) = if (options.theme == LyricsShareTheme.FLUID) {
             ShareVideoBackgroundPolicy.resolveCanvasUrls(canvasArtwork)
         } else {
             null to null
@@ -490,12 +490,8 @@ object LyricsVideoExporter {
                     userForcedOffset = forceVideoBackground,
                 )
             } else null
-            val canvasUri = if (ytBg == null && !rawCanvasUrl.isNullOrBlank()) {
-                if (ShareVideoBackgroundPolicy.isHlsCanvasUrl(rawCanvasUrl)) {
-                    rawCanvasUrl
-                } else {
-                    ensureCachedCanvasUri(context, rawCanvasUrl)
-                }
+            val canvasUri = if (ytBg == null) {
+                resolveReachableCanvasUri(context, rawCanvasUrl, rawFallbackCanvasUrl)
             } else null
             Triple(coverAssets, canvasUri, ytBg)
         }
@@ -1301,7 +1297,25 @@ object LyricsVideoExporter {
         }
     }
 
-    private fun ensureCachedCanvasUri(context: Context, rawUrl: String): String {
+    private fun resolveReachableCanvasUri(
+        context: Context,
+        primaryUrl: String?,
+        fallbackUrl: String?,
+    ): String? {
+        val candidates = listOfNotNull(primaryUrl, fallbackUrl)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        for (url in candidates) {
+            if (ShareVideoBackgroundPolicy.isHlsCanvasUrl(url)) return url
+            val cached = ensureCachedCanvasUri(context, url)
+            if (!cached.isNullOrBlank()) return cached
+            Log.w(Tag, "Skipping unreachable Canvas URL: $url")
+        }
+        return null
+    }
+
+    private fun ensureCachedCanvasUri(context: Context, rawUrl: String): String? {
         if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")) return rawUrl
         val hash = MessageDigest.getInstance("SHA-256")
             .digest(rawUrl.toByteArray())
@@ -1318,6 +1332,12 @@ object LyricsVideoExporter {
                 readTimeout = 15000
                 instanceFollowRedirects = true
             }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                Log.w(Tag, "Canvas HTTP $code for $rawUrl")
+                conn.disconnect()
+                return@runCatching null
+            }
             conn.inputStream.use { input ->
                 tmp.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
             }
@@ -1325,12 +1345,12 @@ object LyricsVideoExporter {
                 Uri.fromFile(cached).toString()
             } else {
                 tmp.delete()
-                rawUrl
+                null
             }
         }.getOrElse {
             tmp.delete()
-            Log.w(Tag, "Canvas pre-cache failed, streaming directly: ${it.message}")
-            rawUrl
+            Log.w(Tag, "Canvas pre-cache failed for $rawUrl: ${it.message}")
+            null
         }
     }
 

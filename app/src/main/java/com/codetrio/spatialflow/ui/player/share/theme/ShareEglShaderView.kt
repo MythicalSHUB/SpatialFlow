@@ -996,9 +996,22 @@ private class ShareVideoOesEglRenderer(
 
     fun shutdown() {
         running.set(false)
-        mainHandler.post { surfaceCallback(null) }
         val h = glHandler
         val t = glThread
+        // Clear player video surface synchronously on main thread BEFORE abandoning SurfaceTexture
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            surfaceCallback(null)
+        } else {
+            val detached = java.util.concurrent.CountDownLatch(1)
+            mainHandler.post {
+                try {
+                    surfaceCallback(null)
+                } finally {
+                    detached.countDown()
+                }
+            }
+            runCatching { detached.await(150, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        }
         if (h != null) {
             h.post {
                 destroyed = true
@@ -1063,7 +1076,8 @@ private class ShareVideoOesEglRenderer(
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
         running.set(false)
-        mainHandler.post { surfaceCallback(null) }
+        // onSurfaceTextureDestroyed runs on main thread — detach ExoPlayer synchronously BEFORE releasing GL surface
+        surfaceCallback(null)
         glHandler?.post {
             surfaceReady = false
             Choreographer.getInstance().removeFrameCallback(frameCallback)
