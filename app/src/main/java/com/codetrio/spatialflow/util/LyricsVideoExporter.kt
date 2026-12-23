@@ -296,6 +296,7 @@ fun computeLyricsVideoClipWindow(
 object LyricsVideoExporter {
 
     private const val Tag = "LyricsVideoExporter"
+    private const val ExportFps = 60
     private const val WarmUpFrames = 3
     private const val ReferenceDpWidth = 360f
     private const val FadeInMs = 250L
@@ -400,13 +401,13 @@ object LyricsVideoExporter {
 
         fun is4kSupported(ratio: LyricsShareAspectRatio): Boolean {
             val (w, h) = dimensionsFor(LyricsVideoQuality.UHD_4K, ratio)
-            return canEncode(w, h, 30, requireHardware = true)
+            return canEncode(w, h, ExportFps, requireHardware = true)
         }
 
         fun bitrateFor(quality: LyricsVideoQuality, durationMs: Long): Int {
             val base = when (quality) {
-                LyricsVideoQuality.UHD_4K -> 32_000_000
-                LyricsVideoQuality.FHD_1080P -> 10_000_000
+                LyricsVideoQuality.UHD_4K -> 48_000_000
+                LyricsVideoQuality.FHD_1080P -> 16_000_000
             }
             val factor = when {
                 durationMs <= 60_000L -> 1f
@@ -453,7 +454,7 @@ object LyricsVideoExporter {
 
         val clipWindow = computeLyricsVideoClipWindow(sortedLines, allLyrics, song?.duration ?: 0L)
         val effectiveQuality = resolveEffectiveQuality(context, options.videoQuality, clipWindow.durationMs)
-        val fps = 30
+        val fps = ExportFps
         val entryPoint = EntryPointAccessors.fromApplication(context.applicationContext, MediaEntryPoint::class.java)
         val songMediaId = song?.videoId ?: song?.id?.toString() ?: "song_audio"
         val (rawCanvasUrl, rawFallbackCanvasUrl) = if (options.theme == LyricsShareTheme.FLUID) {

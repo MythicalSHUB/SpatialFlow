@@ -12,9 +12,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -23,13 +20,20 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 internal val ShareMuted = Color(0xFF9A9AA0)
@@ -94,37 +98,90 @@ internal fun CoroutineScope.shake(offset: Animatable<Float, AnimationVector1D>) 
 }
 
 /**
- * squishes under the finger and springs back with a little overshoot.
+ * Squishes under the finger and springs back with a little overshoot.
+ * Implemented directly as a [Modifier.Node] (zero `@Composable` modifier overhead, full node reuse).
  */
-@Composable
 fun Modifier.pressBounce(
     interactionSource: InteractionSource,
     pressedScale: Float = 0.88f,
-): Modifier {
-    val scale = remember { Animatable(1f) }
-    LaunchedEffect(interactionSource, pressedScale) {
-        var pressed = 0
-        interactionSource.interactions.collect { interaction ->
-            when (interaction) {
-                is PressInteraction.Press -> {
-                    pressed++
-                    launch { scale.animateTo(pressedScale, spring(dampingRatio = 1f, stiffness = 1600f)) }
-                }
-                is PressInteraction.Release, is PressInteraction.Cancel -> {
-                    pressed = (pressed - 1).coerceAtLeast(0)
-                    if (pressed == 0) {
-                        launch {
-                            if (scale.value > pressedScale + 0.03f) scale.animateTo(pressedScale, tween(70))
-                            scale.animateTo(1f, spring(dampingRatio = 0.38f, stiffness = 520f))
+): Modifier = this then PressBounceElement(interactionSource, pressedScale)
+
+private data class PressBounceElement(
+    val interactionSource: InteractionSource,
+    val pressedScale: Float,
+) : ModifierNodeElement<PressBounceNode>() {
+    override fun create() = PressBounceNode(interactionSource, pressedScale)
+
+    override fun update(node: PressBounceNode) {
+        node.updateParams(interactionSource, pressedScale)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "pressBounce"
+        properties["pressedScale"] = pressedScale
+    }
+}
+
+private class PressBounceNode(
+    private var interactionSource: InteractionSource,
+    private var pressedScale: Float,
+) : LayoutModifierNode, Modifier.Node() {
+    private val scale = Animatable(1f)
+    private var collectJob: Job? = null
+
+    override fun onAttach() {
+        startCollecting()
+    }
+
+    override fun onDetach() {
+        collectJob?.cancel()
+        collectJob = null
+    }
+
+    fun updateParams(nextSource: InteractionSource, nextPressedScale: Float) {
+        val sourceChanged = nextSource !== interactionSource
+        interactionSource = nextSource
+        pressedScale = nextPressedScale
+        if (sourceChanged && isAttached) {
+            startCollecting()
+        }
+    }
+
+    private fun startCollecting() {
+        collectJob?.cancel()
+        val source = interactionSource
+        collectJob = coroutineScope.launch {
+            var pressed = 0
+            source.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> {
+                        pressed++
+                        launch { scale.animateTo(pressedScale, spring(dampingRatio = 1f, stiffness = 1600f)) }
+                    }
+                    is PressInteraction.Release, is PressInteraction.Cancel -> {
+                        pressed = (pressed - 1).coerceAtLeast(0)
+                        if (pressed == 0) {
+                            launch {
+                                val target = pressedScale
+                                if (scale.value > target + 0.03f) scale.animateTo(target, tween(70))
+                                scale.animateTo(1f, spring(dampingRatio = 0.38f, stiffness = 520f))
+                            }
                         }
                     }
                 }
             }
         }
     }
-    return graphicsLayer {
-        scaleX = scale.value
-        scaleY = scale.value
+
+    override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            placeable.placeWithLayer(0, 0) {
+                val s = scale.value
+                scaleX = s
+                scaleY = s
+            }
+        }
     }
 }
 

@@ -207,8 +207,9 @@ private class ShareFluidEglRenderer(
 
     private var surfaceWidth = 1
     private var surfaceHeight = 1
-    private var renderWidth = 1
-    private var renderHeight = 1
+    private var renderWidth = 0
+    private var renderHeight = 0
+    private var lastFrameNanos = 0L
 
     // Cached uniform / attribute locations (looked up once on init)
     private var locPos = -1
@@ -246,13 +247,18 @@ private class ShareFluidEglRenderer(
             position(0)
         }
 
-    private val frameCallback = Choreographer.FrameCallback {
+    private val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
         frameScheduled = false
         if (!surfaceReady || destroyed) return@FrameCallback
-        if (running.get() || dirty.compareAndSet(true, false)) {
+        val isRun = running.get()
+        // Cap Fluid preview to ~60fps on 120Hz displays when low-RAM/throttled
+        val skipForThrottle = isRun && lowResProvider() &&
+            lastFrameNanos != 0L && (frameTimeNanos - lastFrameNanos) < 15_000_000L
+        if (!skipForThrottle && (isRun || dirty.compareAndSet(true, false))) {
+            lastFrameNanos = frameTimeNanos
             drawSingleFrame()
         }
-        if (running.get()) {
+        if (isRun) {
             scheduleNextFrame()
         }
     }
@@ -362,9 +368,13 @@ private class ShareFluidEglRenderer(
 
     private fun applyBufferScale(surface: SurfaceTexture) {
         val scale = if (lowResProvider()) 0.5f else 1.0f
-        renderWidth = (surfaceWidth * scale).toInt().coerceAtLeast(1)
-        renderHeight = (surfaceHeight * scale).toInt().coerceAtLeast(1)
-        surface.setDefaultBufferSize(renderWidth, renderHeight)
+        val targetW = (surfaceWidth * scale).toInt().coerceAtLeast(1)
+        val targetH = (surfaceHeight * scale).toInt().coerceAtLeast(1)
+        if (targetW != renderWidth || targetH != renderHeight) {
+            renderWidth = targetW
+            renderHeight = targetH
+            surface.setDefaultBufferSize(renderWidth, renderHeight)
+        }
     }
 
     private fun scheduleNextFrame() {
@@ -996,7 +1006,8 @@ private class ShareVideoOesEglRenderer(
     private val frameCallback = Choreographer.FrameCallback {
         frameScheduled = false
         if (!surfaceReady || destroyed) return@FrameCallback
-        if (running.get() || dirty.compareAndSet(true, false) || hasNewVideoFrame) {
+        val needsSnowTick = running.get() && snowProvider() > 0.01f
+        if (needsSnowTick || dirty.compareAndSet(true, false) || hasNewVideoFrame) {
             drawSingleFrame()
         }
         if (running.get()) scheduleNextFrame()

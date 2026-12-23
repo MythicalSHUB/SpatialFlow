@@ -461,13 +461,21 @@ fun LyricsVideoCard(
         }
 
         val viewportDensity = LocalDensity.current
+        val densityPx = viewportDensity.density
         val lineTopsHolder = remember(sortedLines.size) { FloatArray(sortedLines.size) }
         val measuredHeightsHolder = remember(sortedLines.size) { IntArray(sortedLines.size) }
         val scrollBoundsHolder = remember { FloatArray(3) } // [0] = anchorOffsetPx, [1] = maxScrollPx, [2] = isScrolling (0/1)
-        val discreteActiveIdx by remember(timeline) {
-            derivedStateOf { timeline.activeIndexAt(posMsProvider()) }
-        }
         val scratchStates = remember(sortedLines.size) { Array(sortedLines.size) { FloatArray(3) } }
+        val cachedStatePosMs = remember(sortedLines.size, timeline) { LongArray(sortedLines.size) { Long.MIN_VALUE } }
+        val bgHeightScratch = remember(sortedLines.size) { Array(sortedLines.size) { FloatArray(2) } }
+        fun ensureLineState(idx: Int, posMs: Long): FloatArray {
+            val out = scratchStates[idx]
+            if (cachedStatePosMs[idx] != posMs) {
+                timeline.evaluateLineStateAt(idx, posMs, out)
+                cachedStatePosMs[idx] = posMs
+            }
+            return out
+        }
 
         // SongHeader + Clipped Edge-Faded Shared Lyrics Stage + Optional Greeting + Always-On Watermark
         Layout(
@@ -578,7 +586,6 @@ fun LyricsVideoCard(
                                 sortedLines.forEachIndexed { idx, line ->
                                     androidx.compose.runtime.key(line.startTimeMs, idx) {
                                         val p = parsedParts[idx]
-                                        val lineState = scratchStates[idx]
                                         val isVisuallyActive by remember(timeline, idx, lineSweepEnds[idx], line.startTimeMs) {
                                             derivedStateOf {
                                                 val pos = posMsProvider()
@@ -595,8 +602,31 @@ fun LyricsVideoCard(
                                         }
                                         val blurDpQuantized by remember(timeline, idx) {
                                             derivedStateOf {
-                                                timeline.evaluateLineStateAt(idx, posMsProvider(), lineState)
-                                                (lineState[2] * 10f).roundToInt() / 10f
+                                                val s = ensureLineState(idx, posMsProvider())
+                                                (s[2] * 4f).roundToInt() * 0.25f
+                                            }
+                                        }
+                                        val bgHeightFractionState = remember(timeline, idx, p.bgStartMs, p.bgEndMs, p.isStandaloneBackground) {
+                                            derivedStateOf {
+                                                if (p.bracketContent == null) {
+                                                    0f
+                                                } else if (p.isStandaloneBackground) {
+                                                    1f
+                                                } else {
+                                                    val pos = posMsProvider()
+                                                    val showStart = p.bgStartMs - LyricsMotionSpec.BG_LEAD_IN_MS
+                                                    val hideStart = p.bgEndMs + LyricsMotionSpec.BG_TAIL_OUT_MS
+                                                    when {
+                                                        pos <= showStart -> 0f
+                                                        pos >= showStart + 800L && pos < hideStart -> 1f
+                                                        pos >= hideStart + 500L -> 0f
+                                                        else -> {
+                                                            val out = bgHeightScratch[idx]
+                                                            timeline.bgVocalStateAt(pos, p.bgStartMs, p.bgEndMs, false, out)
+                                                            out[1].coerceIn(0f, 1f)
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                         val align = lineAlignments.getOrElse(idx) { TextAlign.Start }
@@ -613,8 +643,8 @@ fun LyricsVideoCard(
                                                 lineIndex = idx,
                                                 seed = seasonalTheme.seed,
                                                 activeStrengthProvider = {
-                                                    timeline.evaluateLineStateAt(idx, posMsProvider(), lineState)
-                                                    ((lineState[0] - LyricsMotionSpec.ALPHA_FUTURE_OTHER) /
+                                                    val s = ensureLineState(idx, posMsProvider())
+                                                    ((s[0] - LyricsMotionSpec.ALPHA_FUTURE_OTHER) /
                                                         (LyricsMotionSpec.ALPHA_ACTIVE - LyricsMotionSpec.ALPHA_FUTURE_OTHER)).coerceIn(0f, 1f)
                                                 },
                                                 positionMsProvider = posMsProvider,
@@ -636,13 +666,12 @@ fun LyricsVideoCard(
                                             bgVocalStateProvider = { out ->
                                                 timeline.bgVocalStateAt(posMsProvider(), p.bgStartMs, p.bgEndMs, p.isStandaloneBackground, out)
                                             },
+                                            bgVocalHeightProvider = { bgHeightFractionState.value },
                                             alphaProvider = {
-                                                timeline.evaluateLineStateAt(idx, posMsProvider(), lineState)
-                                                lineState[0]
+                                                ensureLineState(idx, posMsProvider())[0]
                                             },
                                             scaleProvider = {
-                                                timeline.evaluateLineStateAt(idx, posMsProvider(), lineState)
-                                                lineState[1]
+                                                ensureLineState(idx, posMsProvider())[1]
                                             },
                                             translationYProvider = {
                                                 timeline.staggerLagPxAt(
@@ -672,7 +701,18 @@ fun LyricsVideoCard(
                                     }
                                 }
                             },
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    translationY = if (scrollBoundsHolder[2] > 0.5f) {
+                                        -timeline.scrollOffsetPxAt(
+                                            posMs = posMsProvider(),
+                                            lineTopsPx = lineTopsHolder,
+                                            anchorOffsetPx = scrollBoundsHolder[0],
+                                            maxScrollPx = scrollBoundsHolder[1],
+                                        )
+                                    } else 0f
+                                },
                         ) { measurables, constraints ->
                             val viewportW = constraints.maxWidth.coerceAtLeast(1)
                             val viewportH = constraints.maxHeight.coerceAtLeast(1)
@@ -683,16 +723,19 @@ fun LyricsVideoCard(
                                 minHeight = 0,
                                 maxHeight = Constraints.Infinity,
                             )
-                            val placeables = measurables.map { it.measure(childConstraints) }
-                            for (i in placeables.indices) {
-                                measuredHeightsHolder[i] = placeables[i].height
+                            val placeables = ArrayList<androidx.compose.ui.layout.Placeable>(measurables.size)
+                            for (i in measurables.indices) {
+                                val p = measurables[i].measure(childConstraints)
+                                placeables.add(p)
+                                measuredHeightsHolder[i] = p.height
                             }
-                            val spacerOtherPx = (LyricsMotionSpec.SPACER_OTHER_DP * unit).dp.toPx()
-                            val spacerAdjPx = (LyricsMotionSpec.SPACER_ADJACENT_DP * unit).dp.toPx()
-                            val tailSpacerPx = (REF_TAIL_SPACER_DP * unit).dp.toPx()
+                            val activeIdx = timeline.activeIndexAt(posMsProvider())
+                            val spacerOtherPx = LyricsMotionSpec.SPACER_OTHER_DP * unit * densityPx
+                            val spacerAdjPx = LyricsMotionSpec.SPACER_ADJACENT_DP * unit * densityPx
+                            val tailSpacerPx = REF_TAIL_SPACER_DP * unit * densityPx
                             val rawLyricsHeightPx = computeUnboundedLineTops(
                                 heightsPx = measuredHeightsHolder,
-                                activeIndex = discreteActiveIdx,
+                                activeIndex = activeIdx,
                                 spacerOtherPx = spacerOtherPx,
                                 spacerAdjacentPx = spacerAdjPx,
                                 tailSpacerPx = 0f,
@@ -700,13 +743,13 @@ fun LyricsVideoCard(
                                 headSpacerPx = 0f,
                             )
                             val fitsWithoutScroll = rawLyricsHeightPx <= viewportH.toFloat()
-                            val headSpacerPx = if (fitsWithoutScroll) 0f else (REF_HEAD_SPACER_DP * unit).dp.toPx()
+                            val headSpacerPx = if (fitsWithoutScroll) 0f else (REF_HEAD_SPACER_DP * unit * densityPx)
                             val totalContentPx = if (fitsWithoutScroll) {
                                 rawLyricsHeightPx
                             } else {
                                 computeUnboundedLineTops(
                                     heightsPx = measuredHeightsHolder,
-                                    activeIndex = discreteActiveIdx,
+                                    activeIndex = activeIdx,
                                     spacerOtherPx = spacerOtherPx,
                                     spacerAdjacentPx = spacerAdjPx,
                                     tailSpacerPx = tailSpacerPx,
@@ -719,7 +762,7 @@ fun LyricsVideoCard(
                             } else {
                                 maxOf(
                                     viewportH * 0.20f,
-                                    headSpacerPx + (16f * unit).dp.toPx(),
+                                    headSpacerPx + (16f * unit * densityPx),
                                 )
                             }
                             val maxScrollPx = if (fitsWithoutScroll) {
@@ -737,20 +780,10 @@ fun LyricsVideoCard(
 
                             layout(viewportW, viewportH) {
                                 for (i in placeables.indices) {
-                                    placeables[i].placeWithLayer(
+                                    placeables[i].placeRelative(
                                         0,
                                         (lineTopsHolder[i] + verticalCenterOffsetPx).roundToInt(),
-                                    ) {
-                                        val scrollPx = if (scrollBoundsHolder[2] > 0.5f) {
-                                            timeline.scrollOffsetPxAt(
-                                                posMs = posMsProvider(),
-                                                lineTopsPx = lineTopsHolder,
-                                                anchorOffsetPx = scrollBoundsHolder[0],
-                                                maxScrollPx = scrollBoundsHolder[1],
-                                            )
-                                        } else 0f
-                                        translationY = -scrollPx
-                                    }
+                                    )
                                 }
                             }
                         }
@@ -956,10 +989,10 @@ private fun SharePreviewCanvasBackground(
         }
     }
 
-    var canvasPlayerReleased by remember(player) { mutableStateOf(false) }
+    val canvasPlayerReleased = remember(player) { java.util.concurrent.atomic.AtomicBoolean(false) }
     DisposableEffect(player) {
         onDispose {
-            canvasPlayerReleased = true
+            canvasPlayerReleased.set(true)
             player.clearVideoSurface()
             player.release()
         }
@@ -975,7 +1008,7 @@ private fun SharePreviewCanvasBackground(
         seed = seed,
         timeSecondsProvider = timeSecondsProvider,
         onVideoSurfaceChanged = { surface ->
-            if (!canvasPlayerReleased) {
+            if (!canvasPlayerReleased.get()) {
                 if (surface == null) player.clearVideoSurface() else player.setVideoSurface(surface)
             }
         },
@@ -1076,7 +1109,7 @@ fun LyricsVideoExportDialog(
     ExpressiveMediaExportDialog(
         progress = progress,
         stageText = stageText,
-        subtitle = "${options.videoQuality.label} • 9:16 • 30 fps",
+        subtitle = "${options.videoQuality.label} • 9:16 • 60 fps",
         onCancel = onCancel
     )
 }

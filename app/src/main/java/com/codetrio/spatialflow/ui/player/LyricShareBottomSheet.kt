@@ -79,35 +79,34 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Gradient
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TextFields
-import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.ToggleButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.codetrio.spatialflow.ui.player.share.theme.ShareBackdropSource
 import com.codetrio.spatialflow.ui.player.share.theme.ShareVideoBackgroundPolicy
 import androidx.compose.material3.TextButton
@@ -131,7 +130,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -250,10 +251,18 @@ fun LyricShareBottomSheet(
     val unselectedRowContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.22f)
     val unselectedRowTextColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
     SideEffect {
-        session.targetRowContainerColor = targetRowContainerColor
-        session.unselectedRowContainerColor = unselectedRowContainerColor
-        session.targetRowTextColor = Color.White
-        session.unselectedRowTextColor = unselectedRowTextColor
+        if (session.targetRowContainerColor != targetRowContainerColor) {
+            session.targetRowContainerColor = targetRowContainerColor
+        }
+        if (session.unselectedRowContainerColor != unselectedRowContainerColor) {
+            session.unselectedRowContainerColor = unselectedRowContainerColor
+        }
+        if (session.targetRowTextColor != Color.White) {
+            session.targetRowTextColor = Color.White
+        }
+        if (session.unselectedRowTextColor != unselectedRowTextColor) {
+            session.unselectedRowTextColor = unselectedRowTextColor
+        }
     }
 
     val selectedLines = remember(session.range, selectableLyrics) {
@@ -288,9 +297,9 @@ fun LyricShareBottomSheet(
             )
         )
     }
-    var customFonts by remember { mutableStateOf<List<FontManager.CustomFontItem>>(emptyList()) }
-    LaunchedEffect(Unit) {
-        customFonts = FontManager.getCustomFontsAsync(context)
+    var customFontsRefresh by remember { mutableIntStateOf(0) }
+    val customFonts by produceState(initialValue = emptyList<FontManager.CustomFontItem>(), context, customFontsRefresh) {
+        value = withContext(Dispatchers.IO) { FontManager.getCustomFontsAsync(context) }
     }
     val fontImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -299,7 +308,7 @@ fun LyricShareBottomSheet(
             coroutineScope.launch {
                 val res = FontManager.importCustomFontAsync(context, uri)
                 res.onSuccess { item ->
-                    customFonts = FontManager.getCustomFontsAsync(context)
+                    customFontsRefresh++
                     val newKey = "custom_${item.id}"
                     sharePrefs.edit().putString("share_lyrics_font_key", newKey).apply()
                     shareOptions = shareOptions.copy(fontKey = newKey)
@@ -487,11 +496,13 @@ fun LyricShareBottomSheet(
                     )
             )
 
+            val sheetMaxHeightDp = maxHeight * sheetHeightFraction
+
             // Bottom Sheet Container
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = (parentHeight * sheetHeightFraction / LocalView.current.resources.displayMetrics.density).dp)
+                    .heightIn(max = sheetMaxHeightDp)
                     .align(Alignment.BottomCenter)
                     .graphicsLayer {
                         translationY = sheetOffset * sheetHeightPx
@@ -669,6 +680,7 @@ fun LyricShareBottomSheet(
                                         trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                                     )
 
+                                    val pickerItemShape = remember { RoundedCornerShape(16.dp) }
                                     LazyColumn(
                                         state = session.choreography.listState,
                                         modifier = Modifier
@@ -681,73 +693,17 @@ fun LyricShareBottomSheet(
                                             key = { idx, line -> line.startTimeMs * 31L + idx },
                                             contentType = { _, _ -> "lyric_share_item" }
                                         ) { index, line ->
-                                            val isSelected = session.isPicked(index)
-                                            val shakeAnim = remember { Animatable(0f) }
-                                            val interactionSource = remember { MutableInteractionSource() }
-
-                                            val fill = remember { Animatable(if (isSelected) 1f else 0f) }
-                                            LaunchedEffect(isSelected) {
-                                                delay((abs(index - session.sweepFrom) * SweepStepMs).coerceAtMost(280L))
-                                                fill.animateTo(if (isSelected) 1f else 0f, spring(dampingRatio = 0.8f, stiffness = 500f))
-                                            }
-
-                                            val blocked = !isSelected && !session.canPick(index)
-                                            val blockedAlpha by animateFloatAsState(
-                                                targetValue = if (blocked) 0.38f else 1f,
-                                                animationSpec = tween(220),
-                                                label = "lineBlockedAlpha"
+                                            LyricPickerRow(
+                                                index = index,
+                                                text = line.content,
+                                                itemShape = pickerItemShape,
+                                                session = session,
+                                                haptic = haptic,
+                                                coroutineScope = coroutineScope,
+                                                isSelectedProvider = { session.isPicked(index) },
+                                                isBlockedProvider = { !session.isPicked(index) && !session.canPick(index) },
+                                                lineCountProvider = { selectedLines.size },
                                             )
-
-                                            val itemShape = RoundedCornerShape(16.dp)
-
-                                            val bubbleColor = androidx.compose.ui.graphics.lerp(
-                                                session.unselectedRowContainerColor,
-                                                session.targetRowContainerColor,
-                                                fill.value
-                                            )
-
-                                            val textColor = androidx.compose.ui.graphics.lerp(
-                                                session.unselectedRowTextColor,
-                                                session.targetRowTextColor,
-                                                fill.value
-                                            )
-
-                                            Box(
-                                                modifier = Modifier
-                                                    .pressBounce(interactionSource, pressedScale = 0.97f)
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 48.dp)
-                                                    .graphicsLayer {
-                                                        alpha = blockedAlpha
-                                                        translationX = shakeAnim.value
-                                                        with(session.choreography) { applyRowArrival(index) }
-                                                    }
-                                                    .then(if (index == session.held) Modifier.onPlaced { session.flightTarget = it } else Modifier)
-                                                    .clip(itemShape)
-                                                    .background(bubbleColor)
-                                                    .clickable(interactionSource = interactionSource, indication = null) {
-                                                        if (session.toggle(index)) {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        } else {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            coroutineScope.shake(shakeAnim)
-                                                            if (selectedLines.size >= 12) {
-                                                                SnackbarController.showMessage("Maximum 12 lines reached")
-                                                            } else {
-                                                                SnackbarController.showMessage("Character limit reached (450 max)")
-                                                            }
-                                                        }
-                                                    }
-                                                    .padding(horizontal = 16.dp, vertical = 13.dp),
-                                                contentAlignment = Alignment.CenterStart
-                                            ) {
-                                                Text(
-                                                    text = line.content,
-                                                    style = MaterialTheme.typography.bodyLarge,
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                    color = textColor
-                                                )
-                                            }
                                         }
                                     }
 
@@ -942,9 +898,7 @@ fun LyricShareBottomSheet(
                                 val activeSeasonalTheme = remember(shareOptions.seasonalThemeId) {
                                     ShareSeasonalTheme.fromId(shareOptions.seasonalThemeId)
                                 }
-                                val previewHeightDp = (
-                                    (parentHeight * sheetHeightFraction / LocalView.current.resources.displayMetrics.density) * 0.36f
-                                ).coerceIn(220f, 300f).dp
+                                val previewHeightDp = (sheetMaxHeightDp * 0.36f).coerceIn(220.dp, 300.dp)
                                 val previewAspect = if (isVideoMode) {
                                     9f / 16f
                                 } else {
@@ -1074,24 +1028,6 @@ fun LyricShareBottomSheet(
                                                             options = shareOptions,
                                                             modifier = Modifier.fillMaxSize()
                                                         )
-                                                    }
-                                                }
-
-                                                // Compact live metadata strip under preview (never covers lyrics)
-                                                Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    if (isVideoMode) {
-                                                        StudioMetaPill(Icons.Rounded.Timer, "${clipSec}s")
-                                                        StudioMetaPill(Icons.Rounded.HighQuality, shareOptions.videoQuality.label)
-                                                        StudioMetaPill(Icons.Rounded.GraphicEq, "Synced")
-                                                    } else {
-                                                        StudioMetaPill(Icons.Rounded.AspectRatio, ratioLabel)
-                                                        StudioMetaPill(Icons.Rounded.AutoAwesome, bgLabel)
-                                                    }
-                                                    if (activeSeasonalTheme != ShareSeasonalTheme.None) {
-                                                        StudioMetaPill(Icons.Rounded.AcUnit, activeSeasonalTheme.label, highlight = true)
                                                     }
                                                 }
                                             }
@@ -1425,6 +1361,122 @@ fun LyricShareBottomSheet(
 
 private enum class ShareSheetStep { PICK_LYRICS, CHOOSE_FORMAT, CUSTOMIZE }
 
+@Composable
+private fun LyricPickerRow(
+    index: Int,
+    text: String,
+    itemShape: RoundedCornerShape,
+    session: LyricsShareSession,
+    haptic: androidx.compose.ui.hapticfeedback.HapticFeedback,
+    coroutineScope: kotlinx.coroutines.CoroutineScope,
+    isSelectedProvider: () -> Boolean,
+    isBlockedProvider: () -> Boolean,
+    lineCountProvider: () -> Int,
+) {
+    val isSelected = isSelectedProvider()
+    val blocked = isBlockedProvider()
+    val shakeAnim = remember { Animatable(0f) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val fill = remember { Animatable(if (isSelected) 1f else 0f) }
+    LaunchedEffect(isSelected) {
+        delay((abs(index - session.sweepFrom) * SweepStepMs).coerceAtMost(280L))
+        fill.animateTo(if (isSelected) 1f else 0f, spring(dampingRatio = 0.8f, stiffness = 500f))
+    }
+    val blockedAlpha by animateFloatAsState(
+        targetValue = if (blocked) 0.38f else 1f,
+        animationSpec = tween(220),
+        label = "lineBlockedAlpha"
+    )
+    val textColor = androidx.compose.ui.graphics.lerp(
+        session.unselectedRowTextColor,
+        session.targetRowTextColor,
+        fill.value
+    )
+
+    Box(
+        modifier = Modifier
+            .pressBounce(interactionSource, pressedScale = 0.97f)
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .graphicsLayer {
+                alpha = blockedAlpha
+                translationX = shakeAnim.value
+                with(session.choreography) { applyRowArrival(index) }
+            }
+            .then(if (index == session.held) Modifier.onPlaced { session.flightTarget = it } else Modifier)
+            .clip(itemShape)
+            .drawBehind {
+                drawRect(
+                    androidx.compose.ui.graphics.lerp(
+                        session.unselectedRowContainerColor,
+                        session.targetRowContainerColor,
+                        fill.value
+                    )
+                )
+            }
+            .clickable(interactionSource = interactionSource, indication = null) {
+                if (session.toggle(index)) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                } else {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    coroutineScope.shake(shakeAnim)
+                    if (lineCountProvider() >= 12) {
+                        SnackbarController.showMessage("Maximum 12 lines reached")
+                    } else {
+                        SnackbarController.showMessage("Character limit reached (450 max)")
+                    }
+                }
+            }
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+            color = textColor
+        )
+    }
+}
+
+@Composable
+private fun BackdropSegmentButton(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    shapes: androidx.compose.material3.ToggleButtonShapes,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    ToggleButton(
+        checked = selected,
+        onCheckedChange = { onClick() },
+        shapes = shapes,
+        colors = ToggleButtonDefaults.toggleButtonColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+            checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        ),
+        modifier = modifier
+            .height(54.dp)
+            .zIndex(if (selected) 1f else 0f),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
 private enum class StudioTab(val label: String, val icon: ImageVector) {
     BACKDROP("Backdrop", Icons.Rounded.Wallpaper),
     TYPE("Type", Icons.Rounded.TextFields),
@@ -1465,50 +1517,6 @@ private fun StudioStepIndicator(
 }
 
 @Composable
-private fun StudioMetaPill(
-    icon: ImageVector,
-    label: String,
-    highlight: Boolean = false,
-) {
-    Surface(
-        shape = CircleShape,
-        color = if (highlight) {
-            MaterialTheme.colorScheme.tertiaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)
-        },
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (highlight) {
-                    MaterialTheme.colorScheme.onTertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.primary
-                },
-                modifier = Modifier.size(13.dp),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = if (highlight) {
-                    MaterialTheme.colorScheme.onTertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-@Composable
 private fun StudioBackdropTab(
     isVideoMode: Boolean,
     hasCanvasArtwork: Boolean,
@@ -1531,66 +1539,42 @@ private fun StudioBackdropTab(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Connected Expressive Backdrop Selector (Fluid / Canvas [if available] / Solid)
+        // Connected Expressive Backdrop Selector (zero Pair allocations)
         val showCanvas = isVideoMode && hasCanvasArtwork
-        val options = buildList {
-            add("Fluid" to Icons.Rounded.AutoAwesome)
-            if (showCanvas) add("Canvas" to Icons.Rounded.Movie)
-            add("Solid" to Icons.Rounded.Gradient)
-        }
-        val activeIndex = when {
-            isSolid -> options.lastIndex
-            showCanvas && backdropChoice == ShareBackdropSource.CANVAS -> 1
-            else -> 0
-        }
+        val isFluidSelected = !isSolid && (!showCanvas || backdropChoice != ShareBackdropSource.CANVAS)
+        val isCanvasSelected = !isSolid && showCanvas && backdropChoice == ShareBackdropSource.CANVAS
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            options.forEachIndexed { index, (label, icon) ->
-                val selected = activeIndex == index
-                val shapes = when (index) {
-                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                    options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                }
-                ToggleButton(
-                    checked = selected,
-                    onCheckedChange = {
-                        when (label) {
-                            "Fluid" -> onSelectFluid()
-                            "Canvas" -> onSelectCanvas()
-                            else -> onSelectSolid()
-                        }
-                    },
-                    shapes = shapes,
-                    colors = ToggleButtonDefaults.toggleButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    ),
-                    modifier = Modifier
-                        .weight(if (selected) 1.15f else 0.95f)
-                        .height(54.dp)
-                        .zIndex(if (selected) 1f else 0f),
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
+            BackdropSegmentButton(
+                label = "Fluid",
+                icon = Icons.Rounded.AutoAwesome,
+                selected = isFluidSelected,
+                shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
+                onClick = onSelectFluid,
+                modifier = Modifier.weight(if (isFluidSelected) 1.15f else 0.95f),
+            )
+            if (showCanvas) {
+                BackdropSegmentButton(
+                    label = "Canvas",
+                    icon = Icons.Rounded.Movie,
+                    selected = isCanvasSelected,
+                    shapes = ButtonGroupDefaults.connectedMiddleButtonShapes(),
+                    onClick = onSelectCanvas,
+                    modifier = Modifier.weight(if (isCanvasSelected) 1.15f else 0.95f),
+                )
             }
+            BackdropSegmentButton(
+                label = "Solid",
+                icon = Icons.Rounded.Gradient,
+                selected = isSolid,
+                shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                onClick = onSelectSolid,
+                modifier = Modifier.weight(if (isSolid) 1.15f else 0.95f),
+            )
         }
 
         // Real-time Canvas Adjustments (Brightness + 4-level Dual-Kawase Blur)

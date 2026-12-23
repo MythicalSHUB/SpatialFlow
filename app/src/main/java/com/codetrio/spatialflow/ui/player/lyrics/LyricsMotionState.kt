@@ -1,5 +1,6 @@
 package com.codetrio.spatialflow.ui.player.lyrics
 
+import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -561,6 +562,19 @@ internal class LyricsMotionTimeline(
 ) {
     private val eventTimes: LongArray
     private val eventActiveIndices: IntArray
+    private val bgScratch = FloatArray(2)
+
+    // Incremental O(1)-step cursor cache per row for staggerLagPxAt (exact parity on forward playback/export;
+    // falls back to full deterministic replay on backward seek or layout change).
+    private val staggerLastPosMs = LongArray(lines.size) { Long.MIN_VALUE }
+    private val staggerHash = IntArray(lines.size)
+    private val staggerEventIdx = IntArray(lines.size)
+    private val staggerLag = FloatArray(lines.size)
+    private val staggerVel = FloatArray(lines.size)
+    private val staggerLastScroll = FloatArray(lines.size)
+    private val staggerFromScroll = FloatArray(lines.size)
+    private val staggerTargetScroll = FloatArray(lines.size)
+    private val staggerTransStartMs = LongArray(lines.size)
 
     init {
         val times = ArrayList<Long>(lines.size)
@@ -632,11 +646,24 @@ internal class LyricsMotionTimeline(
         return fromScroll + (targetScroll - fromScroll) * eased
     }
 
+    private fun computeLayoutHash(lineTopsPx: FloatArray, anchorOffsetPx: Float, maxScrollPx: Float): Int {
+        var h = anchorOffsetPx.toRawBits()
+        h = 31 * h + maxScrollPx.toRawBits()
+        h = 31 * h + lineTopsPx.size
+        if (lineTopsPx.isNotEmpty()) {
+            h = 31 * h + lineTopsPx[0].toRawBits()
+            h = 31 * h + lineTopsPx[lineTopsPx.lastIndex].toRawBits()
+            if (lineTopsPx.size > 2) h = 31 * h + lineTopsPx[lineTopsPx.size / 2].toRawBits()
+        }
+        return h
+    }
+
     /**
      * Computes deterministic critically-damped stagger lag (px) for [rowIndex] below the active
      * anchor row using the exact recurrence from native `LyricsStagger.kt`.
-     * Starts strictly at `0f` at `ageMs = 0` and accumulates scroll deltas smoothly over the
-     * `780ms` scroll (zero frame-0 teleport; seamless across interrupted rapid-rap transitions).
+     * Uses an incremental per-row cursor cache during forward playback/export (`O(1)` per frame
+     * instead of replaying from event 1), while falling back to full replay on backward seek or
+     * layout change — preserving exact determinism for every timestamp.
      */
     fun staggerLagPxAt(
         posMs: Long,
@@ -651,33 +678,70 @@ internal class LyricsMotionTimeline(
         fun targetFor(activeIdx: Int): Float =
             (lineTopsPx.getOrElse(activeIdx) { 0f } - anchorOffsetPx).coerceIn(0f, maxScrollPx.coerceAtLeast(0f))
 
+        val canCache = rowIndex in staggerLastPosMs.indices
+        val hash = if (canCache) computeLayoutHash(lineTopsPx, anchorOffsetPx, maxScrollPx) else 0
+        if (canCache && staggerLastPosMs[rowIndex] == posMs && staggerHash[rowIndex] == hash) {
+            return staggerLag[rowIndex]
+        }
+
+        val resume = canCache &&
+            staggerLastPosMs[rowIndex] != Long.MIN_VALUE &&
+            posMs > staggerLastPosMs[rowIndex] &&
+            staggerHash[rowIndex] == hash
+
+        var startEvent = 1
         var fromScroll = targetFor(eventActiveIndices[0])
         var targetScroll = fromScroll
         var transitionStartMs = eventTimes[0]
         var lag = 0f
         var v = 0f
+        var resumeFromMs = 0L
+        var resumeScroll = 0f
+        var hasResumePoint = false
 
-        for (e in 1 until eventTimes.size) {
+        if (resume) {
+            startEvent = staggerEventIdx[rowIndex]
+            fromScroll = staggerFromScroll[rowIndex]
+            targetScroll = staggerTargetScroll[rowIndex]
+            transitionStartMs = staggerTransStartMs[rowIndex]
+            lag = staggerLag[rowIndex]
+            v = staggerVel[rowIndex]
+            resumeFromMs = staggerLastPosMs[rowIndex]
+            resumeScroll = staggerLastScroll[rowIndex]
+            hasResumePoint = true
+        }
+
+        val scrollSpanMs = LyricsMotionSpec.SCROLL_DURATION_MS.toFloat()
+        var lastEventRan = startEvent
+        var lastScrollOut = resumeScroll
+
+        for (e in startEvent until eventTimes.size) {
             val t = eventTimes[e]
             if (t >= posMs) break
 
-            val prevP = ((t - transitionStartMs).toFloat() / LyricsMotionSpec.SCROLL_DURATION_MS).coerceIn(0f, 1f)
-            val prevCur = fromScroll + (targetScroll - fromScroll) * LyricsMotionSpec.ScrollEasing.transform(prevP)
             val anchorIdx = eventActiveIndices[e]
-            val nextTarget = targetFor(anchorIdx)
+            var elapsedMs: Float
+            var lastScroll: Float
 
-            fromScroll = prevCur
-            targetScroll = nextTarget
-            transitionStartMs = t
+            if (hasResumePoint && e == startEvent) {
+                hasResumePoint = false
+                elapsedMs = (resumeFromMs - transitionStartMs).toFloat().coerceAtLeast(0f)
+                lastScroll = resumeScroll
+            } else {
+                val prevP = ((t - transitionStartMs).toFloat() / LyricsMotionSpec.SCROLL_DURATION_MS).coerceIn(0f, 1f)
+                val prevCur = fromScroll + (targetScroll - fromScroll) * LyricsMotionSpec.ScrollEasing.transform(prevP)
+                val nextTarget = targetFor(anchorIdx)
+                fromScroll = prevCur
+                targetScroll = nextTarget
+                transitionStartMs = t
+                elapsedMs = 0f
+                lastScroll = prevCur
+            }
 
             val endMs = if (e + 1 < eventTimes.size) minOf(eventTimes[e + 1], posMs) else posMs
-            val spanMs = (endMs - t).toFloat()
-            val scrollSpanMs = LyricsMotionSpec.SCROLL_DURATION_MS.toFloat()
+            val spanMs = (endMs - transitionStartMs).toFloat()
             val k = (rowIndex - anchorIdx).coerceIn(1, LyricsMotionSpec.STAGGER_MAX_ROWS)
             val omega = 1000f / (LyricsMotionSpec.STAGGER_LAG_PER_ROW_MS * k)
-
-            var elapsedMs = 0f
-            var lastScroll = prevCur
 
             while (elapsedMs < spanMs) {
                 val stillScrolling = elapsedMs < scrollSpanMs && rowIndex > anchorIdx
@@ -714,6 +778,21 @@ internal class LyricsMotionTimeline(
                 }
                 elapsedMs = stepEndMs
             }
+
+            lastEventRan = e
+            lastScrollOut = lastScroll
+        }
+
+        if (canCache) {
+            staggerLastPosMs[rowIndex] = posMs
+            staggerHash[rowIndex] = hash
+            staggerEventIdx[rowIndex] = lastEventRan
+            staggerLag[rowIndex] = lag
+            staggerVel[rowIndex] = v
+            staggerLastScroll[rowIndex] = lastScrollOut
+            staggerFromScroll[rowIndex] = fromScroll
+            staggerTargetScroll[rowIndex] = targetScroll
+            staggerTransStartMs[rowIndex] = transitionStartMs
         }
         return lag
     }
@@ -854,9 +933,8 @@ internal class LyricsMotionTimeline(
      * Deterministic BG vocal appear/disappear fade progress (0f..1f) matching native timing & durations.
      */
     fun bgVocalProgressAt(posMs: Long, bgStartMs: Long, bgEndMs: Long, isStandalone: Boolean): Float {
-        val out = FloatArray(2)
-        bgVocalStateAt(posMs, bgStartMs, bgEndMs, isStandalone, out)
-        return out[0]
+        bgVocalStateAt(posMs, bgStartMs, bgEndMs, isStandalone, bgScratch)
+        return bgScratch[0]
     }
 }
 
@@ -957,7 +1035,13 @@ internal fun KaraokeLineSweepText(
                                 if (rtl) left = maxOf(toX, left) else right = minOf(toX, right)
                             }
                             if (right > left) {
-                                sungPath.addRect(Rect(left, layout.getLineTop(l), right, layout.getLineBottom(l)))
+                                val lTop = layout.getLineTop(l)
+                                val lBot = layout.getLineBottom(l)
+                                sungPath.moveTo(left, lTop)
+                                sungPath.lineTo(right, lTop)
+                                sungPath.lineTo(right, lBot)
+                                sungPath.lineTo(left, lBot)
+                                sungPath.close()
                             }
                         }
 
@@ -1000,6 +1084,7 @@ internal fun SharedShareLyricsLineRow(
     isVisuallyActive: Boolean,
     isBracketActive: Boolean,
     bgVocalStateProvider: (FloatArray) -> Unit,
+    bgVocalHeightProvider: (() -> Float)? = null,
     alphaProvider: () -> Float,
     scaleProvider: () -> Float,
     translationYProvider: () -> Float,
@@ -1085,7 +1170,7 @@ internal fun SharedShareLyricsLineRow(
                 bottom = padVert.dp,
             )
             .then(
-                if (blurDp > 0.05f) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurDp > 0.05f) {
                     Modifier.blur(blurDp.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
                 } else {
                     Modifier
@@ -1129,8 +1214,12 @@ internal fun SharedShareLyricsLineRow(
                     .clipToBounds()
                     .layout { measurable, constraints ->
                         val placeable = measurable.measure(constraints)
-                        bgVocalStateProvider(bgStateScratch)
-                        val heightFraction = bgStateScratch[1].coerceIn(0f, 1f)
+                        val heightFraction = if (bgVocalHeightProvider != null) {
+                            bgVocalHeightProvider().coerceIn(0f, 1f)
+                        } else {
+                            bgVocalStateProvider(bgStateScratch)
+                            bgStateScratch[1].coerceIn(0f, 1f)
+                        }
                         val visibleHeight = (placeable.height * heightFraction).roundToInt().coerceAtLeast(0)
                         layout(placeable.width, visibleHeight) {
                             if (heightFraction > 0.001f) {

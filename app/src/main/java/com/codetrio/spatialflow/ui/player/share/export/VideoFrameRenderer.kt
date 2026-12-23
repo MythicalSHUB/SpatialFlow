@@ -99,8 +99,9 @@ internal class VideoFrameRenderer(
             frameNanos += (frameMs * 1_000_000.0).toLong()
             Snapshot.sendApplyNotifications()
             if (!clock.hasAwaiters) {
+                val maxTurns = if (gpuFrames >= 1 || softwareFrameCount >= 1) 1 else MAX_SETTLE_YIELDS
                 var turns = 0
-                while (!clock.hasAwaiters && turns < MAX_SETTLE_YIELDS) {
+                while (!clock.hasAwaiters && turns < maxTurns) {
                     nextTurn()
                     turns++
                 }
