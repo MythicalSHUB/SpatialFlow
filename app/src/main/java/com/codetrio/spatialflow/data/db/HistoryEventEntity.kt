@@ -21,5 +21,8 @@ data class HistoryEventEntity(
     val thumbnailUrl: String?,   // local path or web URL
     val timestamp: Long,         // epoch milliseconds
     val hourOfDay: Int,          // 0..23 (for analytics charts!)
-    val isExplicit: Boolean = false
+    val isExplicit: Boolean = false,
+    val albumId: String? = null,
+    val albumName: String? = null,
+    val artistId: String? = null
 )

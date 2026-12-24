@@ -15,11 +15,12 @@ import java.io.InterruptedIOException
 import kotlin.math.min
 
 /**
- * Bounded-range DataSource that splits continuous HTTP media streams into bounded Range chunks.
+ * Bounded-range DataSource that splits GoogleVideo HTTP media streams into bounded Range chunks
+ * while passing direct lossless/CDN streams (e.g. workers.dev, Qobuz, Tidal, JioSaavn) through
+ * over a single continuous HTTP/2 connection with 1-shot premature-EOF Range recovery.
  *
  * Uses InnerTubeX client-aligned chunk sizes (512 KB for ANDROID_VR/TVHTML5, 1 MB for other
- * GoogleVideo clients, 2 MB for lossless CDNs) and discovers unknown content lengths via
- * Content-Range on the first 206 response before falling back to passthrough.
+ * GoogleVideo clients) and discovers unknown content lengths via Content-Range on the first 206.
  */
 @OptIn(UnstableApi::class)
 class ChunkedRangeDataSource(
@@ -34,6 +35,9 @@ class ChunkedRangeDataSource(
         const val DEFAULT_CHUNK_SIZE: Long = 1024 * 1024L    // 1 MB for GoogleVideo
         const val LARGE_CDN_CHUNK_SIZE: Long = 2 * 1024 * 1024L // 2 MB for Lossless/FLAC CDNs
 
+        internal fun shouldUseChunkedRange(host: String): Boolean =
+            host.contains("googlevideo.com", ignoreCase = true)
+
         internal fun resolveChunkSize(uri: Uri, defaultChunkBytes: Long): Long {
             val host = uri.host.orEmpty()
             val client = runCatching { uri.getQueryParameter("c") }.getOrNull()
@@ -41,7 +45,7 @@ class ChunkedRangeDataSource(
         }
 
         internal fun resolveChunkSize(host: String, clientParam: String?, defaultChunkBytes: Long): Long {
-            if (!host.contains("googlevideo.com", ignoreCase = true)) {
+            if (!shouldUseChunkedRange(host)) {
                 return maxOf(defaultChunkBytes, LARGE_CDN_CHUNK_SIZE)
             }
             val client = clientParam.orEmpty().uppercase()
@@ -96,6 +100,8 @@ class ChunkedRangeDataSource(
     private var chunkRemaining: Long = 0L
     private var activeChunkBytes: Long = defaultChunkBytes
     private var passthrough: Boolean = false
+    private var passthroughCanRetry: Boolean = false
+    private var passthroughRetried: Boolean = false
     private var isChunkOpen: Boolean = false
     private var opened: Boolean = false
     private var chunkIndex: Int = 0
@@ -107,6 +113,8 @@ class ChunkedRangeDataSource(
         this.isChunkOpen = false
         this.chunkIndex = 0
         this.refreshedInSession = false
+        this.passthroughCanRetry = false
+        this.passthroughRetried = false
         transferInitializing(dataSpec)
 
         val uriStr = dataSpec.uri.toString()
@@ -118,6 +126,39 @@ class ChunkedRangeDataSource(
             opened = true
             transferStarted(dataSpec)
             return len
+        }
+
+        val host = dataSpec.uri.host.orEmpty()
+        if (!shouldUseChunkedRange(host)) {
+            passthrough = true
+            passthroughCanRetry = true
+            val t0 = System.nanoTime() / 1_000_000L
+            try {
+                val len = try {
+                    upstream.open(dataSpec)
+                } catch (e: HttpDataSource.InvalidResponseCodeException) {
+                    val refreshed = tryRefreshExpiredSpec(baseSpec ?: dataSpec, e) ?: throw e
+                    upstream.open(refreshed)
+                }
+                bytesRemaining = when {
+                    len >= 0L -> len
+                    else -> dataSpec.length
+                }
+                isChunkOpen = true
+                StreamingDiagnostics.onChunkEvent(
+                    "PASSTHROUGH", (baseSpec ?: dataSpec).uri.host.orEmpty(), currentPosition, len,
+                    (System.nanoTime() / 1_000_000L) - t0, "continuous"
+                )
+                opened = true
+                transferStarted(dataSpec)
+                return len
+            } catch (e: Exception) {
+                if (e !is InterruptedIOException) {
+                    Log.w(TAG, "Passthrough open failed for ${host.ifBlank { "unknown" }}: ${e.message}")
+                }
+                closeQuietly()
+                throw e
+            }
         }
 
         activeChunkBytes = resolveChunkSize(dataSpec.uri, defaultChunkBytes)
@@ -283,7 +324,41 @@ class ChunkedRangeDataSource(
             val t0 = System.nanoTime()
             val n = upstream.read(buffer, offset, length)
             StreamingDiagnostics.onReadSample(n, System.nanoTime() - t0)
-            if (n > 0) bytesTransferred(n)
+            if (n > 0) {
+                currentPosition += n
+                if (bytesRemaining > 0L) bytesRemaining -= n
+                bytesTransferred(n)
+                return n
+            }
+            if (n == C.RESULT_END_OF_INPUT && passthroughCanRetry && bytesRemaining > 0L && !passthroughRetried) {
+                passthroughRetried = true
+                val base = baseSpec ?: return C.RESULT_END_OF_INPUT
+                StreamingDiagnostics.onChunkEvent(
+                    "PASSTHROUGH_EOF", base.uri.host.orEmpty(), currentPosition, bytesRemaining, 0L, "retrying range"
+                )
+                closeQuietly()
+                val retrySpec = base.buildUpon()
+                    .setPosition(currentPosition)
+                    .setLength(bytesRemaining)
+                    .build()
+                val reopenedLen = upstream.open(retrySpec)
+                isChunkOpen = true
+                if (reopenedLen > 0L && bytesRemaining > 0L) {
+                    bytesRemaining = min(bytesRemaining, reopenedLen)
+                }
+                val retryT0 = System.nanoTime()
+                val retryRead = upstream.read(buffer, offset, length)
+                StreamingDiagnostics.onReadSample(retryRead, System.nanoTime() - retryT0)
+                if (retryRead == C.RESULT_END_OF_INPUT) {
+                    throw IOException("Premature passthrough EOF at $currentPosition (remaining=$bytesRemaining)")
+                }
+                if (retryRead > 0) {
+                    currentPosition += retryRead
+                    if (bytesRemaining > 0L) bytesRemaining -= retryRead
+                    bytesTransferred(retryRead)
+                }
+                return retryRead
+            }
             return n
         }
 
@@ -353,6 +428,8 @@ class ChunkedRangeDataSource(
         bytesRemaining = C.LENGTH_UNSET.toLong()
         chunkRemaining = 0L
         passthrough = false
+        passthroughCanRetry = false
+        passthroughRetried = false
         refreshedInSession = false
         if (opened) {
             opened = false

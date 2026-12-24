@@ -754,7 +754,7 @@ private fun FormatStatusPill(
 ) {
     val cleanFormat = remember(playbackFormat) {
         playbackFormat
-            .replace(Regex("(?i)^(Tidal|Qobuz|Deezer|JioSaavn|Muzo|MLS|Kouzu|YouTube|Source Pool|Local Device Storage|Addon[^•]*)\\s*•?\\s*"), "")
+            .replace(Regex("(?i)^(Tidal|Qobuz|Deezer|JioSaavn|Muzo|Kouzu|YouTube|Source Pool|Local Device Storage|Addon[^•]*)\\s*•?\\s*"), "")
             .trim()
     }
 

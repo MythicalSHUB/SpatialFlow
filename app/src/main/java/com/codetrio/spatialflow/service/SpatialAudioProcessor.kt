@@ -4,6 +4,8 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.codetrio.spatialflow.audio.dsp.PcmSampleCodec
+import com.codetrio.spatialflow.audio.dsp.TpdfDither
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -49,6 +51,8 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
 
     private var sampleRate: Int = 0
     private var channelCount: Int = 0
+    private var encoding: Int = C.ENCODING_PCM_16BIT
+    private val dither = TpdfDither(seed = 0x3D59_11B7)
 
     private var delayLeft = FloatArray(0)
     private var delayRight = FloatArray(0)
@@ -62,7 +66,7 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
     fun configure(sampleRate: Int, channelCount: Int) {
         this.sampleRate = sampleRate
         this.channelCount = channelCount
-        if (channelCount != 2 || sampleRate <= 0) {
+        if (channelCount !in 1..2 || sampleRate <= 0) {
             delayLeft = FloatArray(0)
             delayRight = FloatArray(0)
             delayIndex = 0
@@ -86,13 +90,13 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        // Spatial widening strictly applies to 2-channel stereo 16-bit PCM.
-        // Returning NOT_SET cleanly bypasses mono voice notes or multichannel surround tracks without errors.
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || inputAudioFormat.channelCount != 2) {
+        // Supports 16/24/32-bit int and Float32 PCM (Mono or Stereo) so Hi-Res tracks never silently drop 3D Spatial.
+        if (!PcmSampleCodec.isSupportedEncoding(inputAudioFormat.encoding) || inputAudioFormat.channelCount !in 1..2) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
+        encoding = inputAudioFormat.encoding
         configure(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
-        return inputAudioFormat
+        return AudioProcessor.AudioFormat(inputAudioFormat.sampleRate, 2, inputAudioFormat.encoding)
     }
 
     override fun onFlush() {
@@ -117,16 +121,32 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
-        val frameCount = inputBuffer.remaining() / BYTES_PER_FRAME
+        val inEnc = inputAudioFormat.encoding
+        val inCh = inputAudioFormat.channelCount
+        val bytesPerSample = PcmSampleCodec.bytesPerSample(inEnc)
+        val inputFrameSize = bytesPerSample * inCh
+        if (inputFrameSize <= 0) return
+        val frameCount = inputBuffer.remaining() / inputFrameSize
         if (frameCount == 0) return
-        val outputBuffer = replaceOutputBuffer(frameCount * BYTES_PER_FRAME)
+        val outputBuffer = replaceOutputBuffer(frameCount * bytesPerSample * 2)
+
+        inputBuffer.order(ByteOrder.nativeOrder())
+        outputBuffer.order(ByteOrder.nativeOrder())
 
         if (!enabled) {
             if (wasEnabled) {
                 onFlush()
                 wasEnabled = false
             }
-            outputBuffer.put(inputBuffer)
+            if (inCh == 2) {
+                outputBuffer.put(inputBuffer)
+            } else {
+                for (i in 0 until frameCount) {
+                    val sample = PcmSampleCodec.readFloat(inputBuffer, inEnc)
+                    PcmSampleCodec.writeFloat(outputBuffer, inEnc, sample)
+                    PcmSampleCodec.writeFloat(outputBuffer, inEnc, sample)
+                }
+            }
             outputBuffer.flip()
             return
         }
@@ -135,12 +155,17 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
             wasEnabled = true
         }
 
-        inputBuffer.order(ByteOrder.nativeOrder())
-        outputBuffer.order(ByteOrder.nativeOrder())
-
         val delaySize = delayLeft.size
         if (delaySize == 0) {
-            outputBuffer.put(inputBuffer)
+            if (inCh == 2) {
+                outputBuffer.put(inputBuffer)
+            } else {
+                for (i in 0 until frameCount) {
+                    val sample = PcmSampleCodec.readFloat(inputBuffer, inEnc)
+                    PcmSampleCodec.writeFloat(outputBuffer, inEnc, sample)
+                    PcmSampleCodec.writeFloat(outputBuffer, inEnc, sample)
+                }
+            }
             outputBuffer.flip()
             return
         }
@@ -154,11 +179,11 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
         val lpCoeff = lowpassCoeff
         val atkCoeff = limiterAttackCoeff
         val relCoeff = limiterReleaseCoeff
-        val invScale = 1.0f / 32768.0f
+        val applyDither = inEnc == C.ENCODING_PCM_16BIT
 
         for (i in 0 until frameCount) {
-            val left = inputBuffer.short.toFloat() * invScale
-            val right = inputBuffer.short.toFloat() * invScale
+            val left = PcmSampleCodec.readFloat(inputBuffer, inEnc)
+            val right = if (inCh == 2) PcmSampleCodec.readFloat(inputBuffer, inEnc) else left
 
             // Mid/Side stereo soundstage expansion
             val mid = (left + right) * 0.5f
@@ -193,11 +218,13 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
             val limL = softLimit(preL * limiterGain)
             val limR = softLimit(preR * limiterGain)
 
-            val outL = (limL * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-            val outR = (limR * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-
-            outputBuffer.putShort(outL)
-            outputBuffer.putShort(outR)
+            if (applyDither) {
+                PcmSampleCodec.writeFloat(outputBuffer, inEnc, limL, dither.nextLsb().toFloat())
+                PcmSampleCodec.writeFloat(outputBuffer, inEnc, limR, dither.nextLsb().toFloat())
+            } else {
+                PcmSampleCodec.writeFloat(outputBuffer, inEnc, limL)
+                PcmSampleCodec.writeFloat(outputBuffer, inEnc, limR)
+            }
         }
 
         delayIndex = dIdx
@@ -219,7 +246,6 @@ class SpatialAudioProcessor : BaseAudioProcessor() {
     }
 
     private companion object {
-        const val BYTES_PER_FRAME = 4 // stereo, 16-bit
         const val DELAY_MS = 15
         const val LIMITER_THRESHOLD = 0.90f
         const val SOFT_KNEE_START = 0.92f

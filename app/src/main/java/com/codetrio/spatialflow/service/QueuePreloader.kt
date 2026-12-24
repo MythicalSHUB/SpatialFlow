@@ -122,7 +122,7 @@ class QueuePreloader(
 
             val upcomingVideoIds = targets.mapNotNull { it.videoId?.takeIf { id -> id.isNotBlank() } }
             if (upcomingVideoIds.isNotEmpty()) {
-                com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.queueMlsTracks(upcomingVideoIds)
+                com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.enqueueCatalogTracks(upcomingVideoIds)
             }
 
             targets.distinctBy { it.id }.forEach { song ->

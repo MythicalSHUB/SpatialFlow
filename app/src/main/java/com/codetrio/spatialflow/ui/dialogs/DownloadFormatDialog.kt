@@ -43,7 +43,7 @@ fun DownloadFormatDialog(
     onFormatSelected: (String) -> Unit, // "OPUS" or "MP3"
     onDismiss: () -> Unit
 ) {
-    var selectedFormat by remember { mutableStateOf("OPUS") }
+    var selectedFormat by remember { mutableStateOf("MP3") }
 
     AlertDialog(
         onDismissRequest = onDismiss,

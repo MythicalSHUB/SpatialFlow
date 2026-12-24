@@ -367,7 +367,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            val forceHighRefreshRate by prefs.observeKey("force_high_refresh_rate", false)
+            val forceHighRefreshRate by prefs.observeKey("force_high_refresh_rate", true)
             val supportedHighestFps = com.codetrio.spatialflow.util.rememberSupportedHighestFps()
             val isHighRefreshRateSupported = supportedHighestFps > 60.5f
 
@@ -439,7 +439,6 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 val hideNavLabels by prefs.observeKey("hide_nav_labels", false)
-                val dynamicNavStyle by prefs.observeKey("dynamic_nav_style", false)
                 val allInOneLiquidGlass by prefs.observeKey("all_in_one_liquid_glass", false)
                 val isBlurEnabled by prefs.observeKey("navigation_blur", true)
                 val navBarBlurOption by prefs.observeKey("nav_bar_blur_option", "blur")
@@ -610,7 +609,7 @@ class MainActivity : AppCompatActivity() {
                             }
 
                             val navBarTransition = updateTransition(
-                                targetState = dynamicNavStyle,
+                                targetState = hideNavLabels,
                                 label = "NavBarStyle"
                             )
                             val navBarHeight by navBarTransition.animateDp(
@@ -1040,8 +1039,59 @@ class MainActivity : AppCompatActivity() {
                                             }
                                         )
                                     }
-                                    composableWithBlur("effects") {
-                                        EffectsScreenEntryPoint(viewmodel = playerViewModel)
+                                    composableWithBlur(com.codetrio.spatialflow.ui.effects.EffectsRoutes.HUB) {
+                                        com.codetrio.spatialflow.ui.effects.EffectsHubRoute(
+                                            viewModel = playerViewModel,
+                                            onNavigateToRoute = { route -> currentNavController.navigate(route) },
+                                            onOpenAudioSettings = {
+                                                currentNavController.navigate(com.codetrio.spatialflow.ui.SettingsRoute.LosslessSettings.route)
+                                            }
+                                        )
+                                    }
+                                    composableWithBlur(com.codetrio.spatialflow.ui.effects.EffectsRoutes.EQUALIZER) {
+                                        com.codetrio.spatialflow.ui.effects.EqualizerDetailRoute(
+                                            viewModel = playerViewModel,
+                                            onNavigateUp = { currentNavController.navigateUp() },
+                                            onOpenAudioSettings = {
+                                                currentNavController.navigate(com.codetrio.spatialflow.ui.SettingsRoute.LosslessSettings.route)
+                                            }
+                                        )
+                                    }
+                                    composableWithBlur(com.codetrio.spatialflow.ui.effects.EffectsRoutes.ENHANCERS) {
+                                        com.codetrio.spatialflow.ui.effects.EnhancersDetailRoute(
+                                            viewModel = playerViewModel,
+                                            onNavigateUp = { currentNavController.navigateUp() },
+                                            onOpenAudioSettings = {
+                                                currentNavController.navigate(com.codetrio.spatialflow.ui.SettingsRoute.LosslessSettings.route)
+                                            }
+                                        )
+                                    }
+                                    composableWithBlur(com.codetrio.spatialflow.ui.effects.EffectsRoutes.SPATIAL) {
+                                        com.codetrio.spatialflow.ui.effects.SpatialDetailRoute(
+                                            viewModel = playerViewModel,
+                                            onNavigateUp = { currentNavController.navigateUp() },
+                                            onOpenAudioSettings = {
+                                                currentNavController.navigate(com.codetrio.spatialflow.ui.SettingsRoute.LosslessSettings.route)
+                                            }
+                                        )
+                                    }
+                                    composableWithBlur(com.codetrio.spatialflow.ui.effects.EffectsRoutes.DYNAMICS) {
+                                        com.codetrio.spatialflow.ui.effects.DynamicsDetailRoute(
+                                            viewModel = playerViewModel,
+                                            onNavigateUp = { currentNavController.navigateUp() },
+                                            onOpenAudioSettings = {
+                                                currentNavController.navigate(com.codetrio.spatialflow.ui.SettingsRoute.LosslessSettings.route)
+                                            }
+                                        )
+                                    }
+                                    composableWithBlur(com.codetrio.spatialflow.ui.effects.EffectsRoutes.PLAYBACK) {
+                                        com.codetrio.spatialflow.ui.effects.PlaybackFxDetailRoute(
+                                            viewModel = playerViewModel,
+                                            onNavigateUp = { currentNavController.navigateUp() },
+                                            onOpenAudioSettings = {
+                                                currentNavController.navigate(com.codetrio.spatialflow.ui.SettingsRoute.LosslessSettings.route)
+                                            }
+                                        )
                                     }
                                     settingsGraph(currentNavController)
                                     composableWithBlur("tag_editor") {

@@ -1359,7 +1359,7 @@ fun PlayerBottomSheetCompose(
                     val canvasArtwork by viewModel.canvasArtwork.collectAsStateWithLifecycle()
                     val isForegroundCanvasReady by viewModel.isForegroundCanvasReady.collectAsStateWithLifecycle()
                     val showAnimatedArt by prefs.observeKey("show_animated_art", true)
-                    val artworkDisplayStyle by prefs.observeKey("artwork_display_style", "canvas_only")
+                    val artworkDisplayStyle by prefs.observeKey("artwork_display_style", "always_immersive")
                     val isCanvasAllowed = remember(context) { com.codetrio.spatialflow.util.QualityModeSelector.isCanvasVideoAllowed(context) }
                     val playerTheme by prefs.observeKey("player_theme", "fluid")
                     val isStaticTheme = playerTheme == "static"

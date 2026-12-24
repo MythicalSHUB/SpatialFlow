@@ -45,8 +45,8 @@ android {
         applicationId "com.codetrio.spatialflow"
         minSdk 25
         targetSdk 36
-        versionCode 12
-        versionName "1.8.3.1"
+        versionCode 13
+        versionName "1.8.4"
 
         def gatewayUrl = (localProps.getProperty('COMMUNITY_GATEWAY_URL') ?: System.getenv("COMMUNITY_GATEWAY_URL") ?: "").trim()
         def handshakeSalt = (localProps.getProperty('APP_HANDSHAKE_SALT') ?: System.getenv("APP_HANDSHAKE_SALT") ?: "").trim()

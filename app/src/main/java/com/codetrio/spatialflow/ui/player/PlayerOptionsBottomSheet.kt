@@ -412,7 +412,7 @@ fun PlayerOptionsBottomSheet(
                         authoritativeProvider.contains("Tidal", ignoreCase = true) -> "HTTPS Progressive / DASH (Tidal Audio CDN)"
                         authoritativeProvider.contains("Deezer", ignoreCase = true) -> "HTTPS Direct Stream (Deezer CDN / Blowfish CBC)"
                         authoritativeProvider.contains("Qobuz", ignoreCase = true) -> "HTTPS Progressive Stream (Akamai Edge CDN)"
-                        authoritativeProvider.contains("Muzo", ignoreCase = true) || authoritativeProvider.contains("MLS", ignoreCase = true) || authoritativeProvider.contains("Kouzu", ignoreCase = true) -> "HTTPS Progressive Stream (Muzo Cloudflare CDN)"
+                        authoritativeProvider.contains("Muzo", ignoreCase = true) || authoritativeProvider.contains("Kouzu", ignoreCase = true) -> "HTTPS Progressive Stream (Muzo Cloudflare CDN)"
                         authoritativeProvider.contains("NewPipe", ignoreCase = true) -> "HTTPS Chunked Stream (Googlevideo CDN • NewPipe Extractor)"
                         authoritativeProvider.contains("InnerTube", ignoreCase = true) || authoritativeProvider.contains("YouTube", ignoreCase = true) -> "HTTPS Chunked Stream (Googlevideo CDN • Native InnerTube)"
                         authoritativeProvider.contains("Addon", ignoreCase = true) -> "HTTPS Custom Addon Stream (Direct / Proxy CDN)"
@@ -436,7 +436,7 @@ fun PlayerOptionsBottomSheet(
                         }
                         activeUri.contains("muzo", ignoreCase = true) ||
                         com.codetrio.spatialflow.data.muzo.MuzoAccountManager.isMuzoMediaUrl(activeUri) -> {
-                            sourceProvider = "Muzo Lossless (Studio FLAC • High Fidelity)"
+                            sourceProvider = "Muzo Data (Lossless FLAC • Edge CDN)"
                             streamProtocol = "HTTPS Progressive Stream (Muzo Cloudflare CDN)"
                         }
                         activeUri.contains("saavncdn.com", ignoreCase = true) ||

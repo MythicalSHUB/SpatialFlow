@@ -24,9 +24,12 @@ import com.codetrio.spatialflow.data.muzocloud.MuzoPublicUser
 import com.codetrio.spatialflow.data.muzocloud.MuzoRealtimeClient
 import com.codetrio.spatialflow.data.muzocloud.MuzoUserDataBundle
 import com.codetrio.spatialflow.data.muzocloud.MuzoWorkos
+import com.codetrio.spatialflow.data.muzocloud.MuzoWorldChatMessage
 import com.codetrio.spatialflow.data.muzocloud.RealtimeChatEvent
+import com.codetrio.spatialflow.data.muzocloud.RealtimeWorldChatEvent
 import com.codetrio.spatialflow.data.muzocloud.WorkosCallbackResult
 import com.codetrio.spatialflow.data.muzocloud.WorkosPanelState
+import com.codetrio.spatialflow.data.muzocloud.WorldChatMemoryInfo
 import com.codetrio.spatialflow.data.muzocloud.WsConnectionState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -116,6 +119,39 @@ class MuzoCloudViewModel(application: Application) : AndroidViewModel(applicatio
     private val _editingMessage = MutableStateFlow<MuzoChatMessage?>(null)
     val editingMessage: StateFlow<MuzoChatMessage?> = _editingMessage.asStateFlow()
 
+    // Strictly in-memory ephemeral World Chat state (zero persistence, zero notifications)
+    private val _isWorldChatOpen = MutableStateFlow(false)
+    val isWorldChatOpen: StateFlow<Boolean> = _isWorldChatOpen.asStateFlow()
+
+    private val _worldChatMessages = MutableStateFlow<List<MuzoWorldChatMessage>>(emptyList())
+    val worldChatMessages: StateFlow<List<MuzoWorldChatMessage>> = _worldChatMessages.asStateFlow()
+
+    private val _worldChatMessageCount = MutableStateFlow(0)
+    val worldChatMessageCount: StateFlow<Int> = _worldChatMessageCount.asStateFlow()
+
+    private fun setWorldChatMessages(list: List<MuzoWorldChatMessage>) {
+        _worldChatMessages.value = list
+        _worldChatMessageCount.value = list.size
+    }
+
+    private val _worldChatMeta = MutableStateFlow<WorldChatMemoryInfo?>(null)
+    val worldChatMeta: StateFlow<WorldChatMemoryInfo?> = _worldChatMeta.asStateFlow()
+
+    private val _worldChatReplyingTo = MutableStateFlow<MuzoWorldChatMessage?>(null)
+    val worldChatReplyingTo: StateFlow<MuzoWorldChatMessage?> = _worldChatReplyingTo.asStateFlow()
+
+    private val _isLoadingWorldChat = MutableStateFlow(false)
+    val isLoadingWorldChat: StateFlow<Boolean> = _isLoadingWorldChat.asStateFlow()
+
+    private val _isUploadingChatMedia = MutableStateFlow(false)
+    val isUploadingChatMedia: StateFlow<Boolean> = _isUploadingChatMedia.asStateFlow()
+
+    private val _worldChatCooldownUntilMs = MutableStateFlow(0L)
+    val worldChatCooldownUntilMs: StateFlow<Long> = _worldChatCooldownUntilMs.asStateFlow()
+
+    private val _worldChatNoticeBanner = MutableStateFlow<String?>(null)
+    val worldChatNoticeBanner: StateFlow<String?> = _worldChatNoticeBanner.asStateFlow()
+
     init {
         viewModelScope.launch {
             MuzoCloudClient.ensureInitialized(getApplication())
@@ -127,6 +163,11 @@ class MuzoCloudViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             MuzoRealtimeClient.chatEvents.collect { event ->
                 handleRealtimeEvent(event)
+            }
+        }
+        viewModelScope.launch {
+            MuzoRealtimeClient.worldChatEvents.collect { event ->
+                handleWorldChatRealtimeEvent(event)
             }
         }
     }
@@ -525,6 +566,204 @@ class MuzoCloudViewModel(application: Application) : AndroidViewModel(applicatio
         _activeChatFriend.value = null
         _replyingTo.value = null
         _editingMessage.value = null
+        clearWorldChatMemoryState()
+    }
+
+    override fun onCleared() {
+        clearWorldChatMemoryState()
+        super.onCleared()
+    }
+
+    private fun clearWorldChatMemoryState() {
+        _isWorldChatOpen.value = false
+        setWorldChatMessages(emptyList())
+        _worldChatMeta.value = null
+        _worldChatReplyingTo.value = null
+        _worldChatNoticeBanner.value = null
+        _worldChatCooldownUntilMs.value = 0L
+        ChatMediaHelper.clearDecodedMediaCache()
+    }
+
+    // -------------------------------------------------------------------------
+    // World Chat (Ephemeral, In-Memory, Zero Notifications)
+    // -------------------------------------------------------------------------
+
+    fun openWorldChat() {
+        _activeChatFriend.value = null
+        _isWorldChatOpen.value = true
+        MuzoRealtimeClient.connectIfAuthenticated()
+        refreshWorldChat()
+    }
+
+    fun closeWorldChat() {
+        _isWorldChatOpen.value = false
+        _worldChatReplyingTo.value = null
+    }
+
+    fun refreshWorldChat(onError: (String) -> Unit = {}) {
+        if (!MuzoCloudClient.isLoggedIn.value) return
+        viewModelScope.launch {
+            _isLoadingWorldChat.value = true
+            MuzoCloudClient.getWorldChatHistory()
+                .onSuccess { resp ->
+                    val merged = withContext(Dispatchers.Default) {
+                        ChatMediaHelper.mergeWorldChatMessages(
+                            existing = emptyList(),
+                            incoming = resp.messages
+                        )
+                    }
+                    setWorldChatMessages(merged)
+                    _worldChatMeta.value = WorldChatMemoryInfo(
+                        ttlHours = resp.ttlHours,
+                        expiresAt = resp.expiresAt,
+                        memoryBytes = resp.memoryBytes,
+                        maxMemoryBytes = resp.maxMemoryBytes
+                    )
+                }
+                .onFailure { onError(it.message ?: "Could not load World Chat") }
+            _isLoadingWorldChat.value = false
+        }
+    }
+
+    fun startWorldChatReply(message: MuzoWorldChatMessage) {
+        _worldChatReplyingTo.value = message
+    }
+
+    fun clearWorldChatReply() {
+        _worldChatReplyingTo.value = null
+    }
+
+    fun dismissWorldChatNotice() {
+        _worldChatNoticeBanner.value = null
+    }
+
+    fun sendWorldChat(
+        rawText: String,
+        stagedMedia: StagedChatMedia?,
+        onSent: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val now = System.currentTimeMillis()
+        if (now < _worldChatCooldownUntilMs.value) {
+            onError("Slow down a moment before sending again.")
+            return
+        }
+        val text = rawText.trim().take(ChatMediaHelper.WORLD_CHAT_MAX_TEXT)
+        if (text.isEmpty() && stagedMedia == null) return
+
+        val reply = _worldChatReplyingTo.value
+        viewModelScope.launch {
+            var uploadedUrl: String? = null
+            var uploadedType: String? = null
+
+            if (stagedMedia != null) {
+                _isUploadingChatMedia.value = true
+                val prepared = ChatMediaHelper.readChatMediaFromUri(
+                    context = getApplication(),
+                    uri = stagedMedia.uri,
+                    mimeHint = stagedMedia.mimeType
+                )
+                val uploadRes = prepared.fold(
+                    onSuccess = { media ->
+                        MuzoCloudClient.uploadChatMedia(media.bytes, media.fileName, media.mimeType)
+                    },
+                    onFailure = { Result.failure(it) }
+                )
+                _isUploadingChatMedia.value = false
+
+                uploadRes.onSuccess { res ->
+                    uploadedUrl = res.url
+                    uploadedType = res.mediaType
+                }.onFailure { err ->
+                    onError(err.message ?: "Media upload failed")
+                    return@launch
+                }
+            }
+
+            _worldChatReplyingTo.value = null
+            MuzoCloudClient.sendWorldChatMessage(
+                text = text.ifEmpty { null },
+                mediaUrl = uploadedUrl,
+                mediaType = uploadedType,
+                replyToId = reply?.id
+            ).onSuccess { sent ->
+                _worldChatCooldownUntilMs.value = System.currentTimeMillis() + ChatMediaHelper.WORLD_CHAT_RATE_LIMIT_MS
+                setWorldChatMessages(
+                    ChatMediaHelper.mergeWorldChatMessages(
+                        existing = _worldChatMessages.value,
+                        incoming = listOf(sent)
+                    )
+                )
+                onSent()
+            }.onFailure { err ->
+                onError(err.message ?: "Could not send message")
+            }
+        }
+    }
+
+    fun toggleWorldChatReaction(
+        messageId: String,
+        rawEmoji: String,
+        onError: (String) -> Unit = {}
+    ) {
+        val myId = currentUser.value?.id ?: 0L
+        if (myId <= 0L) return
+        val emoji = ChatMediaHelper.trimEmojiCodePoints(rawEmoji)
+        val previous = _worldChatMessages.value
+
+        setWorldChatMessages(
+            previous.map { msg ->
+                if (msg.id == messageId) {
+                    msg.copy(reactions = ChatMediaHelper.applyReactionToggle(msg.reactions, myId, emoji))
+                } else msg
+            }
+        )
+
+        viewModelScope.launch {
+            MuzoCloudClient.toggleWorldChatReaction(messageId, emoji)
+                .onSuccess { resp ->
+                    setWorldChatMessages(
+                        _worldChatMessages.value.map { msg ->
+                            if (msg.id == resp.messageId) msg.copy(reactions = resp.reactions) else msg
+                        }
+                    )
+                }
+                .onFailure { err ->
+                    setWorldChatMessages(previous)
+                    onError(err.message ?: "Could not update reaction")
+                }
+        }
+    }
+
+    private fun handleWorldChatRealtimeEvent(event: RealtimeWorldChatEvent) {
+        when (event) {
+            is RealtimeWorldChatEvent.MessageAdded -> {
+                setWorldChatMessages(
+                    ChatMediaHelper.mergeWorldChatMessages(
+                        existing = _worldChatMessages.value,
+                        incoming = listOf(event.message)
+                    )
+                )
+            }
+            is RealtimeWorldChatEvent.ReactionUpdated -> {
+                setWorldChatMessages(
+                    _worldChatMessages.value.map { msg ->
+                        if (msg.id == event.messageId) msg.copy(reactions = event.reactions) else msg
+                    }
+                )
+            }
+            is RealtimeWorldChatEvent.MediaCleared -> {
+                setWorldChatMessages(ChatMediaHelper.clearWorldChatMedia(_worldChatMessages.value))
+                ChatMediaHelper.clearDecodedMediaCache()
+                _worldChatNoticeBanner.value = "Old media was cleared to free server memory."
+            }
+            is RealtimeWorldChatEvent.ChatCleared -> {
+                setWorldChatMessages(emptyList())
+                ChatMediaHelper.clearDecodedMediaCache()
+                _worldChatReplyingTo.value = null
+                _worldChatNoticeBanner.value = "World Chat was cleared to stay within memory limits."
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -602,29 +841,83 @@ class MuzoCloudViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sendChatText(friendId: Long, rawText: String, onError: (String) -> Unit = {}) {
+        sendChatWithMedia(friendId, rawText, stagedMedia = null, onError = onError)
+    }
+
+    fun sendChatWithMedia(
+        friendId: Long,
+        rawText: String,
+        stagedMedia: StagedChatMedia?,
+        onSent: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
         val text = rawText.trim()
-        if (text.isEmpty() || text.length > 2000) return
+        if ((text.isEmpty() && stagedMedia == null) || text.length > 2000) return
         val editing = _editingMessage.value
-        if (editing != null) {
+        if (editing != null && stagedMedia == null) {
             _editingMessage.value = null
             viewModelScope.launch {
                 val res = MuzoRealtimeClient.editChatMessage(editing.id, text)
                     .recoverCatching { MuzoCloudClient.editMessage(friendId, editing.id, text).getOrThrow() }
-                res.onSuccess { updated -> upsertMessage(friendId, updated) }
-                    .onFailure { onError(it.message ?: "Could not edit message") }
+                res.onSuccess { updated ->
+                    upsertMessage(friendId, updated)
+                    onSent()
+                }.onFailure { onError(it.message ?: "Could not edit message") }
             }
             return
         }
 
         val reply = _replyingTo.value
-        _replyingTo.value = null
         val clientId = "sf-${UUID.randomUUID().toString().take(12)}"
 
         viewModelScope.launch {
-            val res = MuzoRealtimeClient.sendChatMessage(friendId, text, clientId, reply?.id)
-                .recoverCatching { MuzoCloudClient.sendMessage(friendId, text, clientId, reply?.id).getOrThrow() }
-            res.onSuccess { sent -> upsertMessage(friendId, sent) }
-                .onFailure { onError(it.message ?: "Could not send message") }
+            var uploadedUrl: String? = null
+            var uploadedType: String? = null
+            if (stagedMedia != null) {
+                _isUploadingChatMedia.value = true
+                val prepared = ChatMediaHelper.readChatMediaFromUri(
+                    context = getApplication(),
+                    uri = stagedMedia.uri,
+                    mimeHint = stagedMedia.mimeType
+                )
+                val uploadRes = prepared.fold(
+                    onSuccess = { media ->
+                        MuzoCloudClient.uploadChatMedia(media.bytes, media.fileName, media.mimeType)
+                    },
+                    onFailure = { Result.failure(it) }
+                )
+                _isUploadingChatMedia.value = false
+                uploadRes.onSuccess { res ->
+                    uploadedUrl = res.url
+                    uploadedType = res.mediaType
+                }.onFailure { err ->
+                    onError(err.message ?: "Media upload failed")
+                    return@launch
+                }
+            }
+
+            _replyingTo.value = null
+            val res = MuzoRealtimeClient.sendChatMessage(
+                toUserId = friendId,
+                text = text,
+                clientId = clientId,
+                replyToId = reply?.id,
+                mediaUrl = uploadedUrl,
+                mediaType = uploadedType
+            ).recoverCatching {
+                MuzoCloudClient.sendMessage(
+                    friendId = friendId,
+                    text = text,
+                    clientId = clientId,
+                    replyToId = reply?.id,
+                    mediaUrl = uploadedUrl,
+                    mediaType = uploadedType
+                ).getOrThrow()
+            }
+            res.onSuccess { sent ->
+                upsertMessage(friendId, sent)
+                onSent()
+            }.onFailure { onError(it.message ?: "Could not send message") }
         }
     }
 

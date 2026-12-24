@@ -56,7 +56,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Lightweight RenderNode backdrop state for progressive top fade blur (adapted from Mochy-Music GlassKit).
+ * Lightweight RenderNode backdrop state for progressive top fade blur.
  * Typed as [Any?] to avoid NoClassDefFoundError on Android < 10 (API < 29).
  */
 @Stable

@@ -479,7 +479,7 @@ private fun NowPlayingSectionContent(
             add {
                 val context = LocalContext.current
                 val prefs = remember(context) { context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE) }
-                val communityCanvasEnabled by prefs.observeKey("community_playlist_canvas", true)
+                val communityCanvasEnabled by prefs.observeKey("community_playlist_canvas", false)
                 val haptic = LocalHapticFeedback.current
                 ListItem(
                     onClick = {
@@ -647,7 +647,6 @@ private fun NowPlayingSectionContent(
 private fun ScopedNavigationBarSection(viewModel: SettingsViewModel) {
     val navStyle by viewModel.navStyle.collectAsStateWithLifecycle()
     val slideNavOnScroll by viewModel.slideNavOnScroll.collectAsStateWithLifecycle()
-    val dynamicNavStyle by viewModel.dynamicNavStyle.collectAsStateWithLifecycle()
     val hideNavLabels by viewModel.hideNavLabels.collectAsStateWithLifecycle()
 
     NavigationBarSectionContent(
@@ -655,8 +654,6 @@ private fun ScopedNavigationBarSection(viewModel: SettingsViewModel) {
         onNavStyleChange = { viewModel.setNavStyle(it) },
         slideNavOnScroll = slideNavOnScroll,
         onSlideNavOnScrollChange = { viewModel.setSlideNavOnScroll(it) },
-        dynamicNavStyle = dynamicNavStyle,
-        onDynamicNavStyleChange = { viewModel.setDynamicNavStyle(it) },
         hideNavLabels = hideNavLabels,
         onHideNavLabelsChange = { viewModel.setHideNavLabels(it) }
     )
@@ -668,8 +665,6 @@ private fun NavigationBarSectionContent(
     onNavStyleChange: (String) -> Unit,
     slideNavOnScroll: Boolean,
     onSlideNavOnScrollChange: (Boolean) -> Unit,
-    dynamicNavStyle: Boolean,
-    onDynamicNavStyleChange: (Boolean) -> Unit,
     hideNavLabels: Boolean,
     onHideNavLabelsChange: (Boolean) -> Unit
 ) {
@@ -726,13 +721,6 @@ private fun NavigationBarSectionContent(
                 }
             }
             add { SlideNavOnScrollRow(checked = slideNavOnScroll, onToggle = onSlideNavOnScrollChange) }
-            add {
-                ExpressiveDockedNavBarRow(
-                    checked = if (navStyle == "floating") false else dynamicNavStyle,
-                    enabled = navStyle != "floating",
-                    onToggle = onDynamicNavStyleChange
-                )
-            }
             add {
                 HideNavLabelsRow(
                     checked = if (navStyle == "floating") false else hideNavLabels,
@@ -899,8 +887,6 @@ fun AppearanceScreen(
     onNavBarBlurOptionChange: (String) -> Unit,
     slideNavOnScroll: Boolean,
     onSlideNavOnScrollChange: (Boolean) -> Unit,
-    dynamicNavStyle: Boolean,
-    onDynamicNavStyleChange: (Boolean) -> Unit,
     hideNavLabels: Boolean,
     onHideNavLabelsChange: (Boolean) -> Unit,
     navigationBlur: Boolean,
@@ -922,7 +908,7 @@ fun AppearanceScreen(
     onSolidStateSelect: () -> Unit = {},
     showAnimatedArt: Boolean,
     onShowAnimatedArtChange: (Boolean) -> Unit,
-    artworkDisplayStyle: String = "canvas_only",
+    artworkDisplayStyle: String = "always_immersive",
     onArtworkDisplayStyleChange: (String) -> Unit = {},
     canvasProviderOrder: List<String> = listOf("spotify", "apple_music"),
     onCanvasProviderOrderChange: (List<String>) -> Unit = {}
@@ -977,8 +963,6 @@ fun AppearanceScreen(
                     onNavStyleChange = onNavStyleChange,
                     slideNavOnScroll = slideNavOnScroll,
                     onSlideNavOnScrollChange = onSlideNavOnScrollChange,
-                    dynamicNavStyle = dynamicNavStyle,
-                    onDynamicNavStyleChange = onDynamicNavStyleChange,
                     hideNavLabels = hideNavLabels,
                     onHideNavLabelsChange = onHideNavLabelsChange
                 )
@@ -1169,55 +1153,6 @@ fun ThemeSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?) {
     )
 }
 
-/**
- * Toggles compact 64dp Material 3 Expressive proportions for the docked bottom navigation bar.
- */
-@Composable
-fun ExpressiveDockedNavBarRow(checked: Boolean, enabled: Boolean = true, onToggle: (Boolean) -> Unit) {
-    val haptic = LocalHapticFeedback.current
-    ListItem(
-        onClick = {
-            if (enabled) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onToggle(!checked)
-            }
-        },
-        leadingContent = {
-            Icon(
-                imageVector = Icons.Rounded.Tune,
-                contentDescription = null,
-                tint = if (enabled && checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.38f),
-                modifier = Modifier.size(24.dp)
-            )
-        },
-        content = {
-            Column {
-                Text(
-                    text = "Expressive Docked Nav Bar",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                )
-                Text(
-                    text = if (!enabled) "Only applies in Docked Navigation Bar mode" else "Compact 64dp docked bar with enlarged icons and sharper corners",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-                )
-            }
-        },
-        trailingContent = {
-            Switch(
-                checked = checked,
-                onCheckedChange = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggle(it)
-                },
-                enabled = enabled
-            )
-        },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-    )
-}
-
 @Composable
 fun HideNavLabelsRow(checked: Boolean, enabled: Boolean = true, onToggle: (Boolean) -> Unit) {
     ListItem(
@@ -1230,7 +1165,7 @@ fun HideNavLabelsRow(checked: Boolean, enabled: Boolean = true, onToggle: (Boole
                     color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                 )
                 Text(
-                    text = if (!enabled) "Always disabled in Floating Navbar mode" else "Remove text labels from the bottom navigation bar",
+                    text = if (!enabled) "Always disabled in Floating Navbar mode" else "Hide labels and automatically switch docked bar to compact Expressive style",
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
                 )

@@ -133,7 +133,7 @@ fun AppleMusicBackground(
     // ── SharedPreferences Settings Observers ───────────────────────────────────
     val kenBurnsEnabled by prefs.observeKey("now_playing_background_effect", false)
     val showAnimatedArt by prefs.observeKey("show_animated_art", true)
-    val artworkDisplayStyle by prefs.observeKey("artwork_display_style", "canvas_only")
+    val artworkDisplayStyle by prefs.observeKey("artwork_display_style", "always_immersive")
     val playerTheme by prefs.observeKey("player_theme", "fluid")
     val isStatic = playerTheme == "static"
     val filmGrainEnabled by prefs.observeKey("lyrics_film_grain_enabled", true)

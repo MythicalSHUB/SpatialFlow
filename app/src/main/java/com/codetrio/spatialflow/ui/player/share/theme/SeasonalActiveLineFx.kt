@@ -14,8 +14,8 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-private const val SPARKLE_COUNT = 6
-private const val SPARKLE_LIFETIME_SEC = 1.4f
+private const val SPARKLE_COUNT = 4
+private const val SPARKLE_LIFETIME_SEC = 1.15f
 private const val GLOW_UNIT_RADIUS = 100f
 
 /**
@@ -135,14 +135,14 @@ private class SeasonalActiveLineFxNode(
 
         val activeStrength = activeStrengthProvider().coerceIn(0f, 1f)
 
-        // 1. Cheap unclipped elliptical radial glow behind the active line (zero rectangular box edge)
+        // 1. Tight soft elliptical glow contained to the active line (never leaks onto neighbors)
         val gColor = glowColor
         if (gColor != null && activeStrength > 0.01f) {
             if (cachedGlowBrush == null || cachedGlowColor != gColor) {
                 cachedGlowColor = gColor
                 cachedGlowBrush = Brush.radialGradient(
-                    0.0f to gColor.copy(alpha = 0.22f),
-                    0.50f to gColor.copy(alpha = 0.07f),
+                    0.0f to gColor.copy(alpha = 0.14f),
+                    0.50f to gColor.copy(alpha = 0.04f),
                     1.0f to Color.Transparent,
                     center = Offset.Zero,
                     radius = GLOW_UNIT_RADIUS,
@@ -151,8 +151,8 @@ private class SeasonalActiveLineFxNode(
             cachedGlowBrush?.let { brush ->
                 val cx = w * alignXFraction
                 val cy = h * 0.5f
-                val rx = maxOf(w * 0.62f, h * 1.4f)
-                val ry = h * 1.55f
+                val rx = w * 0.46f
+                val ry = h * 0.62f
                 withTransform({
                     translate(left = cx, top = cy)
                     scale(
@@ -173,14 +173,14 @@ private class SeasonalActiveLineFxNode(
 
         drawContent()
 
-        // 2. Fixed-seed 4-point star sparkles appearing smoothly at line start
-        if (sparkleEnabled && gColor != null) {
+        // 2. Fixed-seed 4-point star sparkles gated to active lines & contained inside line bounds
+        if (sparkleEnabled && gColor != null && activeStrength > 0.05f) {
             val elapsedSec = ((positionMsProvider() - lineStartMs) / 1000f)
             if (elapsedSec in 0f..SPARKLE_LIFETIME_SEC) {
                 val baseHash = (lineIndex + 1) * 19.31f + seed * 7.13f
-                val maxStarR = (h * 0.16f).coerceIn(3f, 14f)
+                val maxStarR = (h * 0.11f).coerceIn(2.5f, 9f)
                 for (i in 0 until SPARKLE_COUNT) {
-                    val delaySec = i * 0.07f
+                    val delaySec = i * 0.08f
                     val localT = (elapsedSec - delaySec) / (SPARKLE_LIFETIME_SEC - delaySec).coerceAtLeast(0.4f)
                     if (localT <= 0f || localT >= 1f) continue
 
@@ -188,18 +188,18 @@ private class SeasonalActiveLineFxNode(
                     val r2 = pseudoRand(baseHash + i * 11.3f)
                     val r3 = pseudoRand(baseHash + i * 23.9f)
 
-                    val startX = w * (0.04f + 0.88f * r1)
-                    val startY = h * (0.12f + 0.76f * r2)
+                    val startX = w * (0.08f + 0.80f * r1)
+                    val startY = h * (0.22f + 0.56f * r2)
                     val driftAngle = r3 * (2f * PI.toFloat())
-                    val driftDist = h * 0.28f * localT
+                    val driftDist = h * 0.12f * localT
                     val cx = startX + cos(driftAngle) * driftDist
-                    val cy = startY + sin(driftAngle) * driftDist - h * 0.14f * localT
+                    val cy = startY + sin(driftAngle) * driftDist - h * 0.04f * localT
 
                     // Smooth pop-in & twinkle fade-out
                     val env = sin(localT * PI.toFloat())
-                    val starR = maxStarR * (0.55f + 0.55f * r3) * (0.35f + 0.65f * env)
+                    val starR = maxStarR * (0.55f + 0.45f * r3) * (0.35f + 0.65f * env)
                     val innerR = starR * 0.28f
-                    val alpha = (env * 0.90f).coerceIn(0f, 1f)
+                    val alpha = (env * 0.72f * activeStrength).coerceIn(0f, 1f)
 
                     sparklePath.rewind()
                     sparklePath.moveTo(cx, cy - starR)

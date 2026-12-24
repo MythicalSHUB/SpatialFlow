@@ -375,7 +375,7 @@ object YouTubeMusic {
                                     losslessResult.providerName.contains("Qobuz") -> "Source Pool (Qobuz Studio FLAC • Akamai CDN)"
                                     losslessResult.providerName.contains("Deezer") -> "Deezer Hi-Fi (Lossless FLAC • Direct CDN)"
                                     losslessResult.providerName.contains("Muzo Data") -> "Muzo Data (24-bit Studio FLAC • Edge CDN)"
-                                    losslessResult.providerName.contains("Muzo") || losslessResult.providerName.contains("MLS") -> "Muzo Lossless (Studio FLAC • High Fidelity)"
+                                    losslessResult.providerName.contains("Muzo") -> "Muzo Data (Studio FLAC • High Fidelity)"
                                     losslessResult.providerName.contains("JioSaavn") -> "JioSaavn Hi-Fi (320 kbps AAC • Direct CDN)"
                                     losslessResult.providerName.startsWith("Addon:") -> "${losslessResult.providerName.removePrefix("Addon:").trim()} (Lossless Addon)"
                                     else -> losslessResult.providerName

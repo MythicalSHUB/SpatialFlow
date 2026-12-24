@@ -78,6 +78,7 @@ import com.codetrio.spatialflow.ui.spotify.SpotifyExploreConnectCard
 import com.codetrio.spatialflow.ui.spotify.SpotifyHomeSectionRow
 import com.codetrio.spatialflow.viewmodel.AccountViewModel
 import com.codetrio.spatialflow.viewmodel.ExploreViewModel
+import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import com.codetrio.spatialflow.viewmodel.SpotifyAuthState
 import com.codetrio.spatialflow.viewmodel.SpotifyViewModel
 
@@ -114,7 +115,8 @@ fun ExploreHome(
     currentMood: String? = null,
     onMoodFilterClick: (String?) -> Unit = {},
     onClearSearch: () -> Unit = {},
-    onItemLongClick: ((SearchItem) -> Unit)? = null
+    onItemLongClick: ((SearchItem) -> Unit)? = null,
+    playerSharedViewModel: PlayerSharedViewModel? = null
 ) {
     // 1. ISOLATED LOCAL STATEFLOW COLLECTIONS
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
@@ -177,7 +179,8 @@ fun ExploreHome(
         currentMood = currentMood,
         onMoodFilterClick = onMoodFilterClick,
         onClearSearch = remember(viewModel) { { viewModel.clearSearch() } },
-        onItemLongClick = onItemLongClick
+        onItemLongClick = onItemLongClick,
+        playerSharedViewModel = playerSharedViewModel
     )
 }
 
@@ -222,7 +225,8 @@ fun ExploreHomeContent(
     onMoodFilterClick: (String?) -> Unit = {},
     onClearSearch: () -> Unit = {},
     onItemLongClick: ((SearchItem) -> Unit)? = null,
-    currentSongIdProvider: (() -> String?)? = null
+    currentSongIdProvider: (() -> String?)? = null,
+    playerSharedViewModel: PlayerSharedViewModel? = null
 ) {
     val pullToRefreshState = rememberPullToRefreshState()
     val spotifyAuthState by spotifyViewModel?.authState?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(null) }
@@ -270,6 +274,13 @@ fun ExploreHomeContent(
                             onMoodClick = onMoodFilterClick,
                             onClearSearch = onClearSearch
                         )
+                    }
+
+                    // Hardcoded temporary 2026 Recap slot directly below search bar (flag in RecapExploreBanner2026.kt)
+                    if (ENABLE_RECAP_2026_BANNER) {
+                        item(key = "recap-2026-banner", contentType = "recap_banner") {
+                            RecapExploreBanner2026Slot(playerSharedViewModel = playerSharedViewModel)
+                        }
                     }
 
                     item(key = "greeting-banner", contentType = "greeting") {

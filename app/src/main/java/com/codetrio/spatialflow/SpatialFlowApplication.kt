@@ -3,9 +3,11 @@ package com.codetrio.spatialflow
 import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
 import android.util.Log
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.content.edit
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -29,6 +31,9 @@ import javax.inject.Inject
 class SpatialFlowApplication : Application(), ImageLoaderFactory {
 
     companion object {
+        private const val KEY_DEFAULTS_MIGRATION_VERSION = "defaults_migration_version"
+        private const val CURRENT_DEFAULTS_MIGRATION_VERSION = 1
+
         lateinit var instance: SpatialFlowApplication
             private set
     }
@@ -95,6 +100,10 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
 
         super.onCreate()
         instance = this
+
+        val prefs = getSharedPreferences("AppSettings", MODE_PRIVATE)
+        applyUpdateDefaultsMigration(prefs)
+
         com.codetrio.spatialflow.data.network.NetworkHub.init(this)
 
         // Early safe Google Cast / Media3 Cast initialization (minSdk 25+ & GMS-safe)
@@ -122,7 +131,6 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
         // FFmpeg loads lazily on first export/transcode rather than spawning a native process at cold start
         
         // Initialize global theme mode
-        val prefs = getSharedPreferences("AppSettings", MODE_PRIVATE)
         val isDarkMode = prefs.getBoolean("dark_mode", true)
         AppCompatDelegate.setDefaultNightMode(
             if (isDarkMode) AppCompatDelegate.MODE_NIGHT_YES 
@@ -155,6 +163,11 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
             try {
                 com.codetrio.spatialflow.data.cache.CacheAutoTrimWorker.schedulePeriodicTrim(this@SpatialFlowApplication)
                 val appPrefs = getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
+                com.codetrio.spatialflow.data.backup.AutoBackupWorker.schedule(
+                    context = this@SpatialFlowApplication,
+                    enabled = appPrefs.getBoolean("auto_backup_enabled", true),
+                    freq = appPrefs.getString("auto_backup_freq", "weekly") ?: "weekly"
+                )
                 if (appPrefs.getBoolean("smart_trim_on_startup", true)) {
                     localCacheDataSource.autoTrimIfNeeded()
                 } else {
@@ -172,6 +185,23 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
             } catch (e: Throwable) {
                 Log.w("SpatialFlowApp", "Failed to pre-warm source pool accounts: ${e.message}")
             }
+        }
+    }
+
+    private fun applyUpdateDefaultsMigration(prefs: SharedPreferences) {
+        if (prefs.getInt(KEY_DEFAULTS_MIGRATION_VERSION, 0) >= CURRENT_DEFAULTS_MIGRATION_VERSION) return
+        prefs.edit {
+            putBoolean("volume_normalization_enabled", true)
+            putFloat("target_lufs", -11f) // "Loud" preset
+            putBoolean("dolby_atmos_enabled", false)
+            putString("download_audio_format", "FLAC")
+            putString("download_audio_quality", "High")
+            putBoolean("community_playlist_canvas", false)
+            putBoolean("force_high_refresh_rate", true)
+            putString("artwork_display_style", "always_immersive")
+            putBoolean("auto_backup_enabled", true)
+            putString("auto_backup_freq", "weekly")
+            putInt(KEY_DEFAULTS_MIGRATION_VERSION, CURRENT_DEFAULTS_MIGRATION_VERSION)
         }
     }
 

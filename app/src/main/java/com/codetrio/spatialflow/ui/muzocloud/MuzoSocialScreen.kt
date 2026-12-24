@@ -6,6 +6,7 @@
 package com.codetrio.spatialflow.ui.muzocloud
 
 import com.codetrio.spatialflow.ui.components.ExpressiveButtonTokens
+import com.codetrio.spatialflow.ui.components.SegmentedRow
 import androidx.compose.material3.IconButtonDefaults
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -123,6 +124,7 @@ import com.codetrio.spatialflow.ui.settings.getSettingsSegmentedShape
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexBody
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexLabel
 import com.codetrio.spatialflow.ui.theme.GoogleSansFlexTitle
+import com.codetrio.spatialflow.ui.theme.SpatialShapes
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -136,6 +138,7 @@ fun MuzoSocialScreen(
 ) {
     val isLoggedIn by viewModel.isLoggedIn.collectAsStateWithLifecycle()
     val activeChatFriend by viewModel.activeChatFriend.collectAsStateWithLifecycle()
+    val isWorldChatOpen by viewModel.isWorldChatOpen.collectAsStateWithLifecycle()
     val selectedProfile by viewModel.selectedProfile.collectAsStateWithLifecycle()
     val friends by viewModel.friends.collectAsStateWithLifecycle()
 
@@ -207,7 +210,9 @@ fun MuzoSocialScreen(
         )
     }
 
-    if (openFriend != null) {
+    if (isWorldChatOpen) {
+        WorldChatHost(viewModel = viewModel)
+    } else if (openFriend != null) {
         MuzoSocialChatHost(
             friend = openFriend,
             viewModel = viewModel
@@ -447,6 +452,7 @@ private fun MuzoSocialChatHost(
     }.collectAsStateWithLifecycle(initialValue = viewModel.seenByFriend.value[friend.id] ?: 0L)
     val replyingTo by viewModel.replyingTo.collectAsStateWithLifecycle()
     val editingMessage by viewModel.editingMessage.collectAsStateWithLifecycle()
+    val isUploadingMedia by viewModel.isUploadingChatMedia.collectAsStateWithLifecycle()
     val userData by viewModel.userData.collectAsStateWithLifecycle()
 
     val recentSongs = remember(userData) {
@@ -459,6 +465,7 @@ private fun MuzoSocialChatHost(
         messages = messages,
         hasMore = hasMore,
         isLoading = isLoadingChat,
+        isUploadingMedia = isUploadingMedia,
         presence = presence,
         isTyping = isTyping,
         seenUpTo = seenUpTo,
@@ -473,6 +480,15 @@ private fun MuzoSocialChatHost(
         onInputChanged = { viewModel.onChatInputChanged(friend.id, it) },
         onSend = { text ->
             viewModel.sendChatText(friend.id, text) { SnackbarController.showMessage(it) }
+        },
+        onSendWithMedia = { text, staged, onSent ->
+            viewModel.sendChatWithMedia(
+                friendId = friend.id,
+                rawText = text,
+                stagedMedia = staged,
+                onSent = onSent,
+                onError = { SnackbarController.showMessage(it) }
+            )
         },
         onStartReply = { viewModel.startReply(it) },
         onClearReply = { viewModel.clearReply() },
@@ -928,6 +944,8 @@ private fun MuzoFriendsListContent(
     val friendPresence by viewModel.friendPresence.collectAsStateWithLifecycle()
     val unreadCounts by viewModel.unreadCounts.collectAsStateWithLifecycle()
     val typingByFriend by viewModel.typingByFriend.collectAsStateWithLifecycle()
+    val wsState by viewModel.wsConnectionState.collectAsStateWithLifecycle()
+    val worldChatCount by viewModel.worldChatMessageCount.collectAsStateWithLifecycle()
 
     val convByFriend = remember(conversations) { conversations.associateBy { it.friendId } }
     val sortedFriends = remember(friends, pinnedFriendIds) {
@@ -960,6 +978,58 @@ private fun MuzoFriendsListContent(
                 .fillMaxWidth(),
             contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 120.dp)
         ) {
+            item(key = "world_chat_entry", contentType = "world_chat_entry") {
+                SegmentedRow(
+                    title = {
+                        Text(
+                            text = "World Chat",
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    subtitle = {
+                        Text(
+                            text = if (worldChatCount > 0) "Public • $worldChatCount live • 24h ephemeral" else "Public • 24h ephemeral • In-memory",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Box(contentAlignment = Alignment.BottomEnd) {
+                            Icon(
+                                imageVector = Icons.Rounded.Public,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = when (wsState) {
+                                    WsConnectionState.CONNECTED -> Color(0xFF22C55E)
+                                    WsConnectionState.CONNECTING -> MaterialTheme.colorScheme.tertiary
+                                    WsConnectionState.DISCONNECTED -> Color(0xFF9CA3AF)
+                                },
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .border(1.5.dp, MaterialTheme.colorScheme.primaryContainer, CircleShape)
+                            ) {}
+                        }
+                    },
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Chat,
+                            contentDescription = "Open World Chat",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    },
+                    leadingBackground = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    shape = SpatialShapes.Large,
+                    onClick = { viewModel.openWorldChat() },
+                    modifier = Modifier.padding(top = 8.dp, bottom = 8.dp)
+                )
+            }
+
             if (requests.incoming.isNotEmpty()) {
                 item(key = "friend_requests_header", contentType = "section_header") {
                     SettingsHeader("Friend Requests")

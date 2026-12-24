@@ -95,6 +95,10 @@ DESIGN_SKILL.md
 # Developer & Gateway Tools
 tools/
 
+# Extracted reference video frame dumps (docs/reference-analysis.md is committed)
+docs/reference/frames/
+docs/reference/ref.mp4
+
 # Private modules (fetched in CI from MythicalSHUB/SpatialFlow-Private)
 app/src/main/java/com/codetrio/spatialflow/data/muzo/
 app/src/main/java/com/codetrio/spatialflow/data/muzocloud/

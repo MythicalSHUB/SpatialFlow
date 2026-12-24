@@ -163,6 +163,7 @@ import com.codetrio.spatialflow.data.muzocloud.MuzoPublicUser
 import com.codetrio.spatialflow.model.SongItem
 import com.codetrio.spatialflow.service.AudioPlaybackService
 import com.codetrio.spatialflow.ui.SnackbarController
+import com.codetrio.spatialflow.ui.components.damageBoundary
 import com.codetrio.spatialflow.ui.explore.ImageSemanticSize
 import com.codetrio.spatialflow.ui.explore.SpatialImage
 import com.codetrio.spatialflow.ui.settings.getSettingsSegmentedShape
@@ -219,6 +220,9 @@ data class SharedSongPayload(
         private val ytUrlRegex = Regex("""(?:music\.youtube\.com/watch\?v=|youtube\.com/watch\?v=|youtu\.be/)([A-Za-z0-9_-]{11})""")
 
         fun parse(text: String): SharedSongPayload? {
+            if (!text.contains("muzo:song?") && !text.contains("[song:") && !text.contains("youtu")) {
+                return null
+            }
             val trimmed = text.trim()
             muzoSongRegex.find(trimmed)?.let { m ->
                 val params = m.groupValues[1]
@@ -282,6 +286,7 @@ fun MuzoChatThreadScreen(
     messages: List<MuzoChatMessage>,
     hasMore: Boolean,
     isLoading: Boolean,
+    isUploadingMedia: Boolean = false,
     presence: MuzoPresence?,
     isTyping: Boolean,
     seenUpTo: Long,
@@ -293,6 +298,7 @@ fun MuzoChatThreadScreen(
     onLoadOlder: () -> Unit,
     onInputChanged: (String) -> Unit,
     onSend: (String) -> Unit,
+    onSendWithMedia: ((String, StagedChatMedia?, () -> Unit) -> Unit)? = null,
     onStartReply: (MuzoChatMessage) -> Unit,
     onClearReply: () -> Unit,
     onStartEdit: (MuzoChatMessage) -> Unit,
@@ -330,7 +336,12 @@ fun MuzoChatThreadScreen(
     )
 
     var draft by remember(friend.id) { mutableStateOf("") }
+    var stagedMedia by remember(friend.id) { mutableStateOf<StagedChatMedia?>(null) }
+    var lightboxMedia by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var showSongPicker by remember { mutableStateOf(false) }
+    val receiveContentModifier = rememberChatContentReceiverModifier { incoming ->
+        stagedMedia = incoming
+    }
 
     LaunchedEffect(editingMessage?.id) {
         if (editingMessage != null) {
@@ -495,6 +506,14 @@ fun MuzoChatThreadScreen(
             dismissButton = {
                 TextButton(onClick = { showRemoveFriendConfirm = false }, shapes = ExpressiveButtonTokens.shapes()) { Text("Cancel") }
             }
+        )
+    }
+
+    if (lightboxMedia != null) {
+        ChatMediaLightboxDialog(
+            mediaUrl = lightboxMedia!!.first,
+            mediaType = lightboxMedia!!.second,
+            onDismiss = { lightboxMedia = null }
         )
     }
 
@@ -759,7 +778,11 @@ fun MuzoChatThreadScreen(
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                         Text(
-                                            text = SharedSongPayload.previewText(bannerMsg.text),
+                                            text = ChatMediaHelper.collapseReplyPreview(
+                                                text = bannerMsg.text,
+                                                mediaUrl = bannerMsg.mediaUrl,
+                                                mediaType = bannerMsg.mediaType
+                                            ),
                                             style = MaterialTheme.typography.bodySmall,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -785,11 +808,32 @@ fun MuzoChatThreadScreen(
                         }
                     }
 
+                    AnimatedVisibility(
+                        visible = stagedMedia != null && editingMessage == null,
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        stagedMedia?.let { media ->
+                            ChatStagedMediaBar(
+                                stagedMedia = media,
+                                isUploading = isUploadingMedia,
+                                onRemove = { stagedMedia = null }
+                            )
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        if (onSendWithMedia != null && editingMessage == null) {
+                            ChatMediaAttachButton(
+                                enabled = !isUploadingMedia,
+                                onMediaPicked = { stagedMedia = it }
+                            )
+                        }
+
                         FilledTonalIconButton(
                             onClick = { showSongPicker = true },
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -834,7 +878,9 @@ fun MuzoChatThreadScreen(
                                     ),
                                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                     maxLines = 4,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(if (onSendWithMedia != null) receiveContentModifier else Modifier)
                                 )
                             }
                         }
@@ -842,16 +888,26 @@ fun MuzoChatThreadScreen(
                         FilledIconButton(
                             onClick = {
                                 val toSend = draft.trim()
-                                if (toSend.isNotEmpty()) {
+                                val pendingMedia = stagedMedia
+                                if (pendingMedia != null && onSendWithMedia != null && editingMessage == null) {
+                                    onSendWithMedia(toSend, pendingMedia) {
+                                        draft = ""
+                                        stagedMedia = null
+                                    }
+                                } else if (toSend.isNotEmpty()) {
                                     draft = ""
                                     onSend(toSend)
                                 }
                             },
-                            enabled = draft.isNotBlank(),
+                            enabled = (draft.isNotBlank() || (stagedMedia != null && editingMessage == null)) && !isUploadingMedia,
                             modifier = Modifier.size(48.dp),
                             shapes = ExpressiveButtonTokens.iconShapes()
                         ) {
-                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send")
+                            if (isUploadingMedia) {
+                                LoadingIndicator(modifier = Modifier.size(20.dp))
+                            } else {
+                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send")
+                            }
                         }
                     }
                 }
@@ -950,6 +1006,7 @@ fun MuzoChatThreadScreen(
                         onDeleteMessage(msg)
                         SnackbarController.showMessage("Message deleted")
                     },
+                    onOpenMedia = { url, type -> lightboxMedia = url to type },
                     onPlaySong = { songPayload ->
                         val vm = playerSharedVM
                         if (vm != null) {
@@ -1004,10 +1061,12 @@ fun MuzoChatThreadScreen(
     }
 }
 
-private fun countEmojiOnly(text: String): Int {
+private val emojiBreakIterator = ThreadLocal.withInitial { BreakIterator.getCharacterInstance() }
+
+internal fun countEmojiOnly(text: String): Int {
     val trimmed = text.trim()
     if (trimmed.isEmpty() || trimmed.length > 24) return 0
-    val it = BreakIterator.getCharacterInstance()
+    val it = emojiBreakIterator.get() ?: BreakIterator.getCharacterInstance()
     it.setText(trimmed)
     var start = it.first()
     var end = it.next()
@@ -1053,7 +1112,8 @@ private fun MuzoTypingDotsBubble() {
             bottomStart = 6.dp,
             bottomEnd = 20.dp
         ),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.damageBoundary()
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -1352,6 +1412,7 @@ private fun MuzoExpressiveChatBubble(
     onReply: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onOpenMedia: (String, String?) -> Unit = { _, _ -> },
     onPlaySong: (SharedSongPayload) -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -1368,8 +1429,9 @@ private fun MuzoExpressiveChatBubble(
         )
     }
 
+    val hasMedia = !message.deleted && !message.mediaUrl.isNullOrBlank()
     val songPayload = remember(message.text, message.deleted) {
-        if (message.deleted) null else SharedSongPayload.parse(message.text)
+        if (message.deleted || message.text.isBlank()) null else SharedSongPayload.parse(message.text)
     }
 
     Box(
@@ -1445,8 +1507,8 @@ private fun MuzoExpressiveChatBubble(
                 .offset { IntOffset(swipeOffset.value.roundToInt(), 0) },
             horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
         ) {
-            val emojiCount = remember(message.text, message.deleted, message.replyTo, songPayload, bigEmojiEnabled) {
-                if (bigEmojiEnabled && !message.deleted && message.replyTo == null && songPayload == null) {
+            val emojiCount = remember(message.text, message.deleted, message.replyTo, songPayload, hasMedia, bigEmojiEnabled) {
+                if (bigEmojiEnabled && !message.deleted && !hasMedia && message.replyTo == null && songPayload == null) {
                     countEmojiOnly(message.text)
                 } else 0
             }
@@ -1484,7 +1546,10 @@ private fun MuzoExpressiveChatBubble(
                         .combinedClickable(
                             enabled = !message.deleted,
                             onClick = {
-                                if (songPayload != null) onPlaySong(songPayload) else menuExpanded = true
+                                val mediaUrl = message.mediaUrl
+                                if (songPayload != null) onPlaySong(songPayload)
+                                else if (hasMedia && !mediaUrl.isNullOrBlank()) onOpenMedia(mediaUrl, message.mediaType)
+                                else menuExpanded = true
                             },
                             onLongClick = { menuExpanded = true }
                         )
@@ -1512,7 +1577,11 @@ private fun MuzoExpressiveChatBubble(
                                     ) {}
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (reply.deleted) "Original message deleted" else SharedSongPayload.previewText(reply.text),
+                                        text = if (reply.deleted) "Original message deleted" else ChatMediaHelper.collapseReplyPreview(
+                                            text = reply.text,
+                                            mediaUrl = reply.mediaUrl,
+                                            mediaType = reply.mediaType
+                                        ),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 2,
@@ -1531,61 +1600,33 @@ private fun MuzoExpressiveChatBubble(
                                 ),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        } else if (songPayload != null) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                SpatialImage(
-                                    model = songPayload.thumbnailUrl,
-                                    contentDescription = songPayload.title,
-                                    size = ImageSemanticSize.ThumbnailSmall,
-                                    shape = RoundedCornerShape(12.dp),
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(52.dp)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = songPayload.title,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = GoogleSansFlexTitle),
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isMine) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = songPayload.artist,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (isMine) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PlayArrow,
-                                            contentDescription = "Play in SpatialFlow",
-                                            tint = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
                         } else {
-                            Text(
-                                text = message.text,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = GoogleSansFlexBody),
-                                color = if (isMine) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
+                            val mediaUrl = message.mediaUrl
+                            if (hasMedia && !mediaUrl.isNullOrBlank()) {
+                                ChatMediaBubbleContent(
+                                    mediaUrl = mediaUrl,
+                                    mediaType = message.mediaType,
+                                    ephemeralOnly = false,
+                                    onClick = { onOpenMedia(mediaUrl, message.mediaType) },
+                                    modifier = Modifier.padding(bottom = if (message.text.isNotBlank() || songPayload != null) 6.dp else 0.dp)
+                                )
+                            }
+                            if (songPayload != null) {
+                                ChatSongCardContent(
+                                    songPayload = songPayload,
+                                    isMine = isMine
+                                )
+                            } else if (message.text.isNotBlank()) {
+                                Text(
+                                    text = message.text,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = GoogleSansFlexBody),
+                                    color = if (isMine) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1603,7 +1644,7 @@ private fun MuzoExpressiveChatBubble(
                             onReply()
                         }
                     )
-                    if (isMine && songPayload == null) {
+                    if (isMine && songPayload == null && (!hasMedia || message.text.isNotBlank())) {
                         DropdownMenuItem(
                             text = { Text("Edit") },
                             leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },

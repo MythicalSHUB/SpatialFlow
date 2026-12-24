@@ -145,9 +145,9 @@ sealed class ShareSeasonalTheme(
             scrimBotAlpha = 0.34f,
         ),
         videoTintColor = Color(0xFFFFC978),
-        videoTintStrength = 0.14f,
-        snowBackStrength = 1.0f,
-        snowFrontStrength = 0.35f, // Small and faint over lyrics/watermark
+        videoTintStrength = 0.08f,
+        snowBackStrength = 0.55f,
+        snowFrontStrength = 0.16f, // Subtle, airy foreground dusting over lyrics/watermark
         stringLightsEnabled = true,
         activeLineGlowColor = Color(0xFFFFD166),
         sparkleEnabled = true,

@@ -34,6 +34,16 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
+internal fun resolveDownloadContainerFormat(
+    isFlacSource: Boolean,
+    preferredFormat: String
+): String = when {
+    isFlacSource -> "flac"
+    preferredFormat.equals("MP3", ignoreCase = true) ||
+        preferredFormat.equals("FLAC", ignoreCase = true) -> "mp3"
+    else -> "opus"
+}
+
 object SongDownloader {
     private const val TAG = "SongDownloader"
     private const val CHANNEL_ID = "spatialflow_downloads"
@@ -244,7 +254,7 @@ object SongDownloader {
                         return@withPermit
                     }
 
-                    val preferredFormat = overrideFormat ?: prefs.getString("download_audio_format", "Opus") ?: "Opus"
+                    val preferredFormat = overrideFormat ?: prefs.getString("download_audio_format", "FLAC") ?: "FLAC"
                     val preferredQuality = prefs.getString("download_audio_quality", "High") ?: "High"
                     val offlineLyrics = prefs.getBoolean("offline_lyrics", true)
 
@@ -435,9 +445,13 @@ object SongDownloader {
                         }
                     }
 
-                    val isMp3 = !isFlacSource && preferredFormat.equals("MP3", ignoreCase = true)
-                    val isFlac = isFlacSource || preferredFormat.equals("FLAC", ignoreCase = true)
-                    val ext = if (isFlac) "flac" else if (isMp3) "mp3" else "opus"
+                    val resolvedContainer = resolveDownloadContainerFormat(
+                        isFlacSource = isFlacSource,
+                        preferredFormat = preferredFormat
+                    )
+                    val isFlac = resolvedContainer == "flac"
+                    val isMp3 = resolvedContainer == "mp3"
+                    val ext = resolvedContainer
                     val fileName = "$cleanTitleStr - $cleanArtistStr.$ext"
                     val targetSubFolder = customSubFolder ?: "SpatialFlow/Songs"
                     val outputFile = AudioFileManager.createOutputFile(context, fileName, targetSubFolder)
@@ -530,7 +544,7 @@ object SongDownloader {
                             val bitrate = when (preferredQuality.lowercase()) {
                                 "low" -> "96k"
                                 "medium" -> "160k"
-                                else -> "256k"
+                                else -> "320k"
                             }
                             FFmpegCommandBuilder.buildMp3PackageArgs(
                                 inputPath = tempDownloadFile.absolutePath,

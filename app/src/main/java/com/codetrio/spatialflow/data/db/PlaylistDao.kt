@@ -61,29 +61,83 @@ interface PlaylistDao {
     @Query("SELECT COUNT(*) FROM history_events WHERE timestamp >= :since")
     fun getTotalPlaysCountFlow(since: Long = 0L): Flow<Int>
 
+    @Query("SELECT COUNT(DISTINCT songId) FROM history_events WHERE timestamp >= :since")
+    fun getUniqueSongsCountFlow(since: Long = 0L): Flow<Int>
+
     @Query("SELECT COALESCE(SUM(duration), 0) FROM history_events WHERE timestamp >= :since")
     fun getTotalListeningDurationFlow(since: Long = 0L): Flow<Long>
 
-    @Query("SELECT songId, title, artist, thumbnailUrl, COUNT(*) AS count FROM history_events WHERE timestamp >= :since GROUP BY songId ORDER BY count DESC LIMIT :limit")
+    @Query("SELECT songId, title, artist, MAX(NULLIF(TRIM(thumbnailUrl), '')) AS thumbnailUrl, COUNT(*) AS count, COALESCE(SUM(duration), 0) AS totalMs FROM history_events WHERE timestamp >= :since GROUP BY songId ORDER BY count DESC LIMIT :limit")
     fun getTopSongsFlow(limit: Int = 10, since: Long = 0L): Flow<List<TopSongRow>>
 
-    @Query("SELECT artist, COUNT(*) AS count, MIN(thumbnailUrl) AS thumbnailUrl FROM history_events WHERE timestamp >= :since GROUP BY artist ORDER BY count DESC LIMIT :limit")
+    @Query("SELECT artist, COUNT(*) AS count, MAX(NULLIF(TRIM(thumbnailUrl), '')) AS thumbnailUrl, COALESCE(SUM(duration), 0) AS totalMs FROM history_events WHERE timestamp >= :since GROUP BY artist ORDER BY count DESC LIMIT :limit")
     fun getTopArtistsFlow(limit: Int = 5, since: Long = 0L): Flow<List<TopArtistRow>>
 
     @Query("SELECT hourOfDay FROM history_events WHERE timestamp >= :since GROUP BY hourOfDay ORDER BY COUNT(*) DESC LIMIT 1")
     fun getPeakHourFlow(since: Long = 0L): Flow<Int?>
+
+    // Bounded Recap event queries ([fromTimestamp, toTimestamp))
+    @Query(
+        """
+        SELECT songId, title, artist, albumId, albumName, artistId, thumbnailUrl, timestamp, duration AS playTimeMs
+        FROM history_events
+        WHERE timestamp >= :fromTimestamp AND timestamp < :toTimestamp
+        """
+    )
+    suspend fun recapEvents(fromTimestamp: Long, toTimestamp: Long): List<RecapEventRow>
+
+    @Query(
+        """
+        SELECT DISTINCT songId FROM history_events
+        WHERE timestamp < :beforeTimestamp AND songId IN (:songIds)
+        """
+    )
+    suspend fun songsPlayedBefore(songIds: List<String>, beforeTimestamp: Long): List<String>
+
+    @Query(
+        """
+        SELECT COALESCE(SUM(duration), 0) FROM history_events
+        WHERE timestamp >= :fromTimestamp AND timestamp < :toTimestamp
+        """
+    )
+    suspend fun listeningTotal(fromTimestamp: Long, toTimestamp: Long): Long
+
+    @Query("SELECT MIN(timestamp) FROM history_events")
+    suspend fun firstEventTimestamp(): Long?
+
+    @Query(
+        """
+        SELECT MIN(timestamp) FROM history_events
+        WHERE LOWER(TRIM(artist)) = :normalizedArtistName
+        """
+    )
+    suspend fun firstEventTimestampForArtist(normalizedArtistName: String): Long?
 }
+
+data class RecapEventRow(
+    val songId: String,
+    val title: String,
+    val artist: String,
+    val albumId: String?,
+    val albumName: String?,
+    val artistId: String?,
+    val thumbnailUrl: String?,
+    val timestamp: Long,
+    val playTimeMs: Long
+)
 
 data class TopSongRow(
     val songId: String,
     val title: String,
     val artist: String,
     val thumbnailUrl: String?,
-    val count: Int
+    val count: Int,
+    val totalMs: Long = 0L
 )
 
 data class TopArtistRow(
     val artist: String,
     val count: Int,
-    val thumbnailUrl: String?
+    val thumbnailUrl: String?,
+    val totalMs: Long = 0L
 )

@@ -12,7 +12,7 @@ import androidx.room.RoomDatabase
         HistoryEventEntity::class,
         LastFmScrobbleEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class MusicDatabase : RoomDatabase() {
@@ -31,7 +31,14 @@ abstract class MusicDatabase : RoomDatabase() {
                     MusicDatabase::class.java,
                     "spatialflow_music_database"
                 )
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6,
+                    MIGRATION_6_7,
+                    MIGRATION_7_8
+                )
                 .fallbackToDestructiveMigration(false)
                 .build()
                 INSTANCE = instance
@@ -77,6 +84,13 @@ abstract class MusicDatabase : RoomDatabase() {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_playlist_songs_playlistId ON playlist_songs(playlistId)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_playlist_songs_songId ON playlist_songs(songId)")
+            }
+        }
+        val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE history_events ADD COLUMN albumId TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE history_events ADD COLUMN albumName TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE history_events ADD COLUMN artistId TEXT DEFAULT NULL")
             }
         }
     }

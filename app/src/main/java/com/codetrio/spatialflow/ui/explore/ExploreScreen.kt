@@ -445,7 +445,8 @@ fun ExploreScreen(
                         }
                     },
                     onSearchItemTouchDown = onSearchItemTouchDown,
-                    onItemLongClick = onItemLongClick
+                    onItemLongClick = onItemLongClick,
+                    playerSharedViewModel = playerSharedViewModel
                 )
         }
 

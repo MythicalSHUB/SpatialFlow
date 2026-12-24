@@ -67,12 +67,12 @@ fun ReverbRoomVisualizer(
     var rotationPhase by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(enabled, speed) {
         if (enabled) {
-            val duration = (6000f / speed).toInt().coerceIn(1500, 15000)
-            val startTime = System.currentTimeMillis()
+            val durationNanos = ((6000f / speed).toLong().coerceIn(1500L, 15000L)) * 1_000_000L
+            val startNanos = withFrameNanos { it }
             while (true) {
-                withFrameNanos {
-                    val elapsed = (System.currentTimeMillis() - startTime) % duration
-                    rotationPhase = (elapsed.toFloat() / duration.toFloat()) * (2f * PI.toFloat())
+                withFrameNanos { nowNanos ->
+                    val elapsed = (nowNanos - startNanos) % durationNanos
+                    rotationPhase = (elapsed.toFloat() / durationNanos.toFloat()) * (2f * PI.toFloat())
                 }
             }
         } else {
@@ -443,12 +443,12 @@ fun LoudnessRingIndicator(
     var jitterPhase by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(enabled, gain) {
         if (enabled && gain > 8f) {
-            val duration = 150
-            val startTime = System.currentTimeMillis()
+            val durationNanos = 150_000_000L
+            val startNanos = withFrameNanos { it }
             while (true) {
-                withFrameNanos {
-                    val elapsed = (System.currentTimeMillis() - startTime) % duration
-                    jitterPhase = (elapsed.toFloat() / duration.toFloat()) * (2f * PI.toFloat())
+                withFrameNanos { nowNanos ->
+                    val elapsed = (nowNanos - startNanos) % durationNanos
+                    jitterPhase = (elapsed.toFloat() / durationNanos.toFloat()) * (2f * PI.toFloat())
                 }
             }
         } else {
@@ -679,12 +679,12 @@ fun BalanceChannelMeter(
     var waveOffsetFraction by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(enabled) {
         if (enabled) {
-            val duration = 1200
-            val startTime = System.currentTimeMillis()
+            val durationNanos = 1_200_000_000L
+            val startNanos = withFrameNanos { it }
             while (true) {
-                withFrameNanos {
-                    val elapsed = (System.currentTimeMillis() - startTime) % duration
-                    waveOffsetFraction = elapsed.toFloat() / duration.toFloat()
+                withFrameNanos { nowNanos ->
+                    val elapsed = (nowNanos - startNanos) % durationNanos
+                    waveOffsetFraction = elapsed.toFloat() / durationNanos.toFloat()
                 }
             }
         } else {
@@ -869,8 +869,8 @@ fun SpeedDialVisualizer(
     LaunchedEffect(enabled, speed) {
         if (enabled) {
             var lastTime = withFrameNanos { it }
-            val wobbleDuration = 600
-            val startTime = System.currentTimeMillis()
+            val startNanos = lastTime
+            val wobbleDurationNanos = 600_000_000L
             while (true) {
                 withFrameNanos { time ->
                     val deltaSeconds = (time - lastTime) / 1_000_000_000f
@@ -878,8 +878,8 @@ fun SpeedDialVisualizer(
                     val rate = (2f * PI.toFloat() / 1.8f) * speed
                     phase = (phase + rate * deltaSeconds) % (2f * PI.toFloat())
 
-                    val wobbleElapsed = (System.currentTimeMillis() - startTime) % wobbleDuration
-                    wobblePhase = (wobbleElapsed.toFloat() / wobbleDuration.toFloat()) * (2f * PI.toFloat())
+                    val wobbleElapsed = (time - startNanos) % wobbleDurationNanos
+                    wobblePhase = (wobbleElapsed.toFloat() / wobbleDurationNanos.toFloat()) * (2f * PI.toFloat())
                 }
             }
         } else {

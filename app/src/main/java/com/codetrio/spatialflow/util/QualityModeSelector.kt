@@ -112,11 +112,11 @@ object QualityModeSelector {
         val order = getLosslessPriorityOrder(context)
         val disabled = getDisabledLosslessProviders(context)
         val active = order.filter { !disabled.contains(it.id) }
-        return if (active.isNotEmpty()) active else listOf(com.codetrio.spatialflow.data.sourcepool.LosslessProvider.KOUZU)
+        return if (active.isNotEmpty()) active else listOf(com.codetrio.spatialflow.data.sourcepool.LosslessProvider.MUZO)
     }
 
     fun getLosslessProvider(context: Context): com.codetrio.spatialflow.data.sourcepool.LosslessProvider {
-        return getActiveLosslessPriorityPipeline(context).firstOrNull() ?: com.codetrio.spatialflow.data.sourcepool.LosslessProvider.KOUZU
+        return getActiveLosslessPriorityPipeline(context).firstOrNull() ?: com.codetrio.spatialflow.data.sourcepool.LosslessProvider.MUZO
     }
 
     fun setLosslessProvider(context: Context, provider: com.codetrio.spatialflow.data.sourcepool.LosslessProvider) {

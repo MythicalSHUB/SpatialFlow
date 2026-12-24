@@ -23,6 +23,11 @@ import com.codetrio.spatialflow.R
 import com.codetrio.spatialflow.data.db.HistoryEventEntity
 import com.codetrio.spatialflow.data.db.PlaylistDao
 import com.codetrio.spatialflow.data.db.PlaylistEntity
+import com.codetrio.spatialflow.data.db.PlaylistSongEntity
+import com.codetrio.spatialflow.data.db.RoomRecapLocalDataSource
+import com.codetrio.spatialflow.domain.recap.RecapAlbumStat
+import com.codetrio.spatialflow.domain.recap.RecapLocalDataSource
+import com.codetrio.spatialflow.domain.recap.StatsRange
 import com.codetrio.spatialflow.data.innertube.AccountManager
 import com.codetrio.spatialflow.data.innertube.InnerTubeBase
 import com.codetrio.spatialflow.data.innertube.SearchFilter
@@ -42,6 +47,18 @@ import com.codetrio.spatialflow.service.AudioPlaybackService
 import com.codetrio.spatialflow.util.FavoritesManager
 import com.codetrio.spatialflow.util.PlaybackStateManager
 import com.codetrio.spatialflow.util.PlayerHapticManager
+import com.codetrio.spatialflow.audio.dsp.AutoEqProfile
+import com.codetrio.spatialflow.audio.dsp.CrossfeedPreset
+import com.codetrio.spatialflow.audio.dsp.EffectsLockPolicy
+import com.codetrio.spatialflow.audio.dsp.EffectsPreferencesRepository
+import com.codetrio.spatialflow.audio.dsp.EffectsSettingsState
+import com.codetrio.spatialflow.audio.dsp.EqFilterType
+import com.codetrio.spatialflow.audio.dsp.EqMode
+import com.codetrio.spatialflow.audio.dsp.EqPreset
+import com.codetrio.spatialflow.audio.dsp.EqualizerDefaults
+import com.codetrio.spatialflow.audio.dsp.ParametricBand
+import com.codetrio.spatialflow.audio.dsp.ReplayGainMode
+import com.codetrio.spatialflow.audio.dsp.SmartVolumeStrength
 import com.codetrio.spatialflow.util.SongDownloader
 import com.codetrio.spatialflow.viewmodel.lyrics.PlayerLyricsStateController
 import com.google.gson.JsonElement
@@ -88,6 +105,9 @@ class PlayerSharedViewModel @Inject constructor(
 ) : AndroidViewModel(application) {
     
     private val appContext: Context get() = application.applicationContext
+    private val recapLocalDataSource: RecapLocalDataSource by lazy {
+        RoomRecapLocalDataSource(playlistDao)
+    }
 
     private val appSettings by lazy {
         appContext.getSharedPreferences("AppSettings", Context.MODE_PRIVATE)
@@ -139,13 +159,15 @@ class PlayerSharedViewModel @Inject constructor(
         val title: String,
         val artist: String,
         val thumbnailUrl: String?,
-        val count: Int
+        val count: Int,
+        val totalMinutes: Long = 0L
     )
 
     data class TopArtistStat(
         val artist: String,
         val count: Int,
-        val thumbnailUrl: String?
+        val thumbnailUrl: String?,
+        val totalMinutes: Long = 0L
     )
 
     data class ListeningPersonality(
@@ -174,7 +196,9 @@ class PlayerSharedViewModel @Inject constructor(
         val musicEra: MusicEra,
         val surpriseStat: String?,
         val listeningStreakDays: Int,
-        val longestSessionMinutes: Long
+        val longestSessionMinutes: Long,
+        val uniqueSongCount: Int = topSongs.size,
+        val topAlbums: List<RecapAlbumStat> = emptyList()
     )
 
     enum class RecapTimeRange(val label: String) {
@@ -208,139 +232,155 @@ class PlayerSharedViewModel @Inject constructor(
     private val _isRecapLoading = MutableStateFlow(true)
     val isRecapLoading: StateFlow<Boolean> = _isRecapLoading.asStateFlow()
 
-    // Reactive flow that live-aggregates history records directly via Room SQL with time filtering
+    // Reactive flow backed by bounded event aggregation (RoomRecapLocalDataSource)
     @OptIn(ExperimentalCoroutinesApi::class)
     val listeningRecapFlow = _recapTimeRange.flatMapLatest { timeRange ->
         _isRecapLoading.value = true
-        val since = when (timeRange) {
-            RecapTimeRange.WEEK -> System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
-            RecapTimeRange.MONTH -> System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000
-            RecapTimeRange.ALL_TIME -> 0L
+        val today = java.time.LocalDate.now()
+        val statsRange = when (timeRange) {
+            RecapTimeRange.WEEK -> StatsRange.Week(today)
+            RecapTimeRange.MONTH -> StatsRange.Month(today.year, today.monthValue)
+            RecapTimeRange.ALL_TIME -> StatsRange.AllTime
         }
+        val since = statsRange.startEpochMs()
 
+        // Lightweight count + duration trigger so new plays AND 30s duration updates refresh cleanly
         combine(
             playlistDao.getTotalPlaysCountFlow(since),
-            playlistDao.getTotalListeningDurationFlow(since),
-            playlistDao.getTopSongsFlow(10, since),
-            playlistDao.getTopArtistsFlow(5, since),
-            playlistDao.getPeakHourFlow(since)
-        ) { totalPlayCount, totalMs, topSongRows, topArtistRows, peakHourOpt ->
-            _isRecapLoading.value = false
-            if (totalPlayCount <= 0) return@combine null
+            playlistDao.getTotalListeningDurationFlow(since)
+        ) { count, totalMs -> count to totalMs }
+            .distinctUntilChanged()
+            .map { (count, _) ->
+                if (count <= 0) {
+                    _isRecapLoading.value = false
+                    return@map null
+                }
+                val result = recapLocalDataSource.loadStats(statsRange)
+                _isRecapLoading.value = false
+                val stats = when (result) {
+                    is Result.Success -> result.data
+                    is Result.Error -> {
+                        Log.w("PlayerSharedViewModel", "Failed to load recap stats: ${result.error}")
+                        return@map null
+                    }
+                }
+                if (stats.isEmpty) return@map null
 
-            val totalMinutes = totalMs / 1000 / 60
-            val topSongs = topSongRows.map { row ->
-                TopSongStat(
-                    songId = row.songId,
-                    title = row.title,
-                    artist = row.artist,
-                    thumbnailUrl = row.thumbnailUrl,
-                    count = row.count
+                val totalPlayCount = stats.plays
+                val totalMinutes = stats.totalMs / 60_000L
+                val topSongs = stats.topSongs.take(10).map { s ->
+                    TopSongStat(
+                        songId = s.songId,
+                        title = s.title,
+                        artist = s.artist,
+                        thumbnailUrl = s.thumbnailUrl,
+                        count = s.plays,
+                        totalMinutes = s.playTimeMs / 60_000L
+                    )
+                }
+                val topArtists = stats.topArtists.take(5).map { a ->
+                    TopArtistStat(
+                        artist = a.name,
+                        count = a.plays,
+                        thumbnailUrl = a.thumbnailUrl,
+                        totalMinutes = a.playTimeMs / 60_000L
+                    )
+                }
+
+                val peakHour = stats.peakHour
+                val (peakMood, peakMoodDescription) = when (peakHour) {
+                    in 5..11 -> "Morning Spark" to "You find your energy in morning melodies."
+                    in 12..16 -> "Afternoon Groove" to "Midday rhythms keep you focused and moving."
+                    in 17..21 -> "Evening Harmony" to "Winding down with perfect sunset soundtracks."
+                    else -> "Midnight Mystique" to "Late night is when your true music flow awakens."
+                }
+
+                val uniqueArtistCount = stats.artistCount
+                val topSongCount = topSongs.firstOrNull()?.count ?: 0
+                val personality = when {
+                    peakHour in 22..23 || peakHour in 0..4 -> ListeningPersonality(
+                        title = "THE NIGHT RIDER",
+                        subtitle = "Midnight Explorer",
+                        description = "When the world goes quiet, your audio dimension comes alive.",
+                        tag = "Night Owl"
+                    )
+                    topSongCount >= 5 && topSongCount > (totalPlayCount * 0.35) -> ListeningPersonality(
+                        title = "THE REPEAT MASTER",
+                        subtitle = "Loyal Listener",
+                        description = "When you discover a masterpiece, you keep it on infinite loop.",
+                        tag = "On Repeat"
+                    )
+                    uniqueArtistCount >= 4 -> ListeningPersonality(
+                        title = "THE EXPLORER",
+                        subtitle = "Sonic Wanderer",
+                        description = "You cross genres and frontiers, seeking unique vibrations.",
+                        tag = "Diverse Flow"
+                    )
+                    else -> ListeningPersonality(
+                        title = "THE HARMONIC SOUL",
+                        subtitle = "Pure Rhythm",
+                        description = "Balanced, intentional, and deeply in tune with every frequency.",
+                        tag = "Harmonic"
+                    )
+                }
+
+                val musicEra = when {
+                    peakHour in 21..23 || peakHour in 0..4 -> MusicEra(
+                        title = "PURPLE NEON NIGHTS",
+                        subtitle = "Late-Night Dimension",
+                        description = "Dreamy vocals, synthwaves, and atmospheric after-dark energy.",
+                        accentColor = 0xFF8E2DE2
+                    )
+                    peakHour in 17..20 -> MusicEra(
+                        title = "SUNSET HARMONY",
+                        subtitle = "Golden Hour Rhythms",
+                        description = "Warm resonance, cinematic chords, and winding down with style.",
+                        accentColor = 0xFFFF416C
+                    )
+                    peakHour in 5..11 -> MusicEra(
+                        title = "COSMIC FLOW",
+                        subtitle = "Sunrise Catalyst",
+                        description = "Uplifting melodies that jumpstart your day into high gear.",
+                        accentColor = 0xFFFF8008
+                    )
+                    else -> MusicEra(
+                        title = "DREAMWAVE HORIZON",
+                        subtitle = "Focus & Groove",
+                        description = "Immersive mid-day vibrations keeping you completely in the zone.",
+                        accentColor = 0xFF00C6FF
+                    )
+                }
+
+                val repeatInfo = stats.repeat
+                val surpriseStat = when {
+                    repeatInfo != null ->
+                        "You replayed \"${repeatInfo.song.title}\" ${repeatInfo.plays} times in one day!"
+                    topSongs.isNotEmpty() && topSongCount >= 3 ->
+                        "You replayed \"${topSongs.first().title}\" $topSongCount times!"
+                    peakHour in 21..23 || peakHour in 0..4 ->
+                        "Over 40% of your musical sessions took place after dark."
+                    uniqueArtistCount >= 3 ->
+                        "You explored songs across $uniqueArtistCount standout artists this period."
+                    else -> null
+                }
+
+                ListeningRecap(
+                    totalPlayCount = totalPlayCount,
+                    totalMinutes = totalMinutes,
+                    topSongs = topSongs,
+                    topArtists = topArtists,
+                    peakMood = peakMood,
+                    peakMoodDescription = peakMoodDescription,
+                    peakHour = peakHour,
+                    personality = personality,
+                    musicEra = musicEra,
+                    surpriseStat = surpriseStat,
+                    listeningStreakDays = stats.habits?.longestStreak ?: 0,
+                    longestSessionMinutes = (stats.habits?.longestSessionMs ?: 0L) / 60_000L,
+                    uniqueSongCount = stats.songCount,
+                    topAlbums = stats.topAlbums.take(5)
                 )
             }
-            val topArtists = topArtistRows.map { row ->
-                TopArtistStat(
-                    artist = row.artist,
-                    count = row.count,
-                    thumbnailUrl = row.thumbnailUrl
-                )
-            }
-
-            val peakHour = peakHourOpt ?: 12
-            val (peakMood, peakMoodDescription) = when (peakHour) {
-                in 5..11 -> "Morning Spark" to "You find your energy in morning melodies."
-                in 12..16 -> "Afternoon Groove" to "Midday rhythms keep you focused and moving."
-                in 17..21 -> "Evening Harmony" to "Winding down with perfect sunset soundtracks."
-                else -> "Midnight Mystique" to "Late night is when your true music flow awakens."
-            }
-
-            // Calculate Personality Archetype
-            val uniqueArtistCount = topArtists.size
-            val topSongCount = topSongs.firstOrNull()?.count ?: 0
-            val personality = when {
-                peakHour in 22..23 || peakHour in 0..4 -> ListeningPersonality(
-                    title = "THE NIGHT RIDER",
-                    subtitle = "Midnight Explorer",
-                    description = "When the world goes quiet, your audio dimension comes alive.",
-                    tag = "Night Owl"
-                )
-                topSongCount >= 5 && topSongCount > (totalPlayCount * 0.35) -> ListeningPersonality(
-                    title = "THE REPEAT MASTER",
-                    subtitle = "Loyal Listener",
-                    description = "When you discover a masterpiece, you keep it on infinite loop.",
-                    tag = "On Repeat"
-                )
-                uniqueArtistCount >= 4 -> ListeningPersonality(
-                    title = "THE EXPLORER",
-                    subtitle = "Sonic Wanderer",
-                    description = "You cross genres and frontiers, seeking unique vibrations.",
-                    tag = "Diverse Flow"
-                )
-                else -> ListeningPersonality(
-                    title = "THE HARMONIC SOUL",
-                    subtitle = "Pure Rhythm",
-                    description = "Balanced, intentional, and deeply in tune with every frequency.",
-                    tag = "Harmonic"
-                )
-            }
-
-            // Calculate Music Era
-            val musicEra = when {
-                peakHour in 21..23 || peakHour in 0..4 -> MusicEra(
-                    title = "PURPLE NEON NIGHTS",
-                    subtitle = "Late-Night Dimension",
-                    description = "Dreamy vocals, synthwaves, and atmospheric after-dark energy.",
-                    accentColor = 0xFF8E2DE2
-                )
-                peakHour in 17..20 -> MusicEra(
-                    title = "SUNSET HARMONY",
-                    subtitle = "Golden Hour Rhythms",
-                    description = "Warm resonance, cinematic chords, and winding down with style.",
-                    accentColor = 0xFFFF416C
-                )
-                peakHour in 5..11 -> MusicEra(
-                    title = "COSMIC FLOW",
-                    subtitle = "Sunrise Catalyst",
-                    description = "Uplifting melodies that jumpstart your day into high gear.",
-                    accentColor = 0xFFFF8008
-                )
-                else -> MusicEra(
-                    title = "DREAMWAVE HORIZON",
-                    subtitle = "Focus & Groove",
-                    description = "Immersive mid-day vibrations keeping you completely in the zone.",
-                    accentColor = 0xFF00C6FF
-                )
-            }
-
-            // Calculate Surprise Statistic
-            val surpriseStat = when {
-                topSongs.isNotEmpty() && (topSongs.firstOrNull()?.count ?: 0) >= 3 ->
-                    "You replayed \"${topSongs.first().title}\" ${topSongs.first().count} times!"
-                peakHour in 21..23 || peakHour in 0..4 ->
-                    "Over 40% of your musical sessions took place after dark."
-                topArtists.size >= 3 ->
-                    "You explored songs across ${topArtists.size} standout artists this period."
-                else -> null
-            }
-
-            val estimatedStreak = (totalPlayCount / 4).coerceIn(1, 14)
-            val longestSession = (totalMinutes * 0.4).toLong().coerceIn(10L, 180L)
-
-            ListeningRecap(
-                totalPlayCount = totalPlayCount,
-                totalMinutes = totalMinutes,
-                topSongs = topSongs,
-                topArtists = topArtists,
-                peakMood = peakMood,
-                peakMoodDescription = peakMoodDescription,
-                peakHour = peakHour,
-                personality = personality,
-                musicEra = musicEra,
-                surpriseStat = surpriseStat,
-                listeningStreakDays = estimatedStreak,
-                longestSessionMinutes = longestSession
-            )
-        }
     }.stateIn(
         viewModelScope,
         SharingStarted.Lazily,
@@ -414,6 +454,65 @@ class PlayerSharedViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Suspends and resolves the artist's actual YouTube Music profile portrait (never
+     * falling back to unrelated song/album covers) so Recap artist scenes show real artist art.
+     */
+    suspend fun fetchArtistProfileImage(artistName: String): String? {
+        if (artistName.isBlank()) return null
+        artistProfileCache.get(artistName)?.let { cached ->
+            withContext(Dispatchers.Main.immediate) {
+                if (artistProfileMap[artistName] != cached) {
+                    artistProfileMap[artistName] = cached
+                }
+            }
+            return cached
+        }
+        return try {
+            withContext(Dispatchers.IO) {
+                val cleanName = artistName
+                    .split(",", "&", " feat.", " ft.", " Feat.", " Ft.", " / ")
+                    .firstOrNull()?.trim()
+                    .takeIf { !it.isNullOrBlank() } ?: artistName
+
+                var url: String? = null
+                YouTubeMusic.search(cleanName, SearchFilter.ARTISTS).onSuccess { searchResult ->
+                    val topArtistItem = searchResult.items.firstOrNull { it is SearchItem.Artist } as? SearchItem.Artist
+                        ?: (searchResult.items.firstOrNull { it is SearchItem.TopResult } as? SearchItem.TopResult)?.artist?.let { SearchItem.Artist(it) }
+                    url = topArtistItem?.artist?.thumbnailUrl
+                        ?: searchResult.items.firstNotNullOfOrNull { item ->
+                            when (item) {
+                                is SearchItem.Artist -> item.artist.thumbnailUrl
+                                is SearchItem.TopResult -> item.artist?.thumbnailUrl
+                                else -> null
+                            }
+                        }
+                }
+                if (url.isNullOrBlank()) {
+                    YouTubeMusic.search(cleanName).onSuccess { searchResult ->
+                        url = searchResult.items.firstNotNullOfOrNull { item ->
+                            when (item) {
+                                is SearchItem.Artist -> item.artist.thumbnailUrl
+                                is SearchItem.TopResult -> item.artist?.thumbnailUrl
+                                else -> null
+                            }
+                        }
+                    }
+                }
+                if (!url.isNullOrBlank()) {
+                    artistProfileCache.put(artistName, url)
+                    withContext(Dispatchers.Main.immediate) {
+                        artistProfileMap[artistName] = url
+                    }
+                }
+                url
+            }
+        } catch (e: Exception) {
+            Log.e("PlayerSharedViewModel", "Failed to suspend-fetch artist profile image for $artistName: ${e.message}")
+            null
+        }
+    }
+
     private var trackHistoryJob: Job? = null
 
     private suspend fun getMedia3PositionSafe(): Long {
@@ -442,86 +541,90 @@ class PlayerSharedViewModel @Inject constructor(
         trackHistoryJob?.cancel()
         trackHistoryJob = viewModelScope.launch(Dispatchers.IO) {
             var insertedId: Long? = null
+            var accumulatedMs = 0L
             var lastSavedMs = 0L
+            var playStartElapsedMs: Long? = null
+            val minPlayMs = 30_000L
+            val updateIntervalMs = 30_000L
+            val albumIdVal = song.albumId.takeIf { it > 0L }?.toString()
+            val albumNameVal = song.albumName?.trim()?.takeIf { it.isNotEmpty() }
+            val artistIdVal = song.artistId?.trim()?.takeIf { it.isNotEmpty() }
+
+            fun currentAccumulated(): Long {
+                val start = playStartElapsedMs
+                return if (start != null) {
+                    accumulatedMs + (android.os.SystemClock.elapsedRealtime() - start).coerceAtLeast(0L)
+                } else {
+                    accumulatedMs
+                }
+            }
+
+            fun buildEvent(id: Long, playTimeMs: Long): HistoryEventEntity {
+                val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                return HistoryEventEntity(
+                    eventId = id,
+                    songId = song.videoId ?: song.id.toString(),
+                    title = song.title,
+                    artist = song.artist,
+                    duration = playTimeMs,
+                    thumbnailUrl = song.thumbnailUrl ?: song.path,
+                    timestamp = System.currentTimeMillis(),
+                    hourOfDay = hour,
+                    isExplicit = song.isExplicit,
+                    albumId = albumIdVal,
+                    albumName = albumNameVal,
+                    artistId = artistIdVal
+                )
+            }
+
             try {
                 if (appSettings.getBoolean("pause_history", false)) {
                     Log.d("PlayerSharedViewModel", "History tracking is paused, skipping local history logging for: ${song.title}")
                     return@launch
                 }
 
-                // 1. Initial play milestone check (reactive playback awareness - Sections 1 & 2)
-                if (!_isPlaying.value) {
-                    _isPlaying.first { it }
-                }
-                delay(5000L)
-                if (!_isPlaying.value) {
-                    _isPlaying.first { it }
-                }
-
-                val realMedia3Pos = getMedia3PositionSafe()
-                val currentPos = realMedia3Pos.coerceAtLeast(5000L)
-                val initialHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-                val initialEvent = HistoryEventEntity(
-                    eventId = 0L,
-                    songId = song.videoId ?: song.id.toString(),
-                    title = song.title,
-                    artist = song.artist,
-                    duration = currentPos,
-                    thumbnailUrl = song.thumbnailUrl ?: song.path,
-                    timestamp = System.currentTimeMillis(),
-                    hourOfDay = initialHour,
-                    isExplicit = song.isExplicit
-                )
-                insertedId = playlistDao.insertHistoryEvent(initialEvent)
-                lastSavedMs = currentPos
-
-                // 2. Periodic 30-second milestone updates (suspends when paused so idle CPU stays 0%)
+                // Track ONLY real elapsed playback time (ignores seeks; counts plays >= 30s)
                 while (isActive) {
                     if (!_isPlaying.value) {
+                        playStartElapsedMs?.let { start ->
+                            accumulatedMs += (android.os.SystemClock.elapsedRealtime() - start).coerceAtLeast(0L)
+                            playStartElapsedMs = null
+                        }
                         _isPlaying.first { it }
                     }
-                    delay(30000L)
-                    if (_isPlaying.value) {
-                        val realPos = getMedia3PositionSafe()
-                        if (realPos > lastSavedMs) {
-                            val activeHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-                            val updatedEvent = HistoryEventEntity(
-                                eventId = insertedId,
-                                songId = song.videoId ?: song.id.toString(),
-                                title = song.title,
-                                artist = song.artist,
-                                duration = realPos,
-                                thumbnailUrl = song.thumbnailUrl ?: song.path,
-                                timestamp = System.currentTimeMillis(),
-                                hourOfDay = activeHour,
-                                isExplicit = song.isExplicit
-                            )
-                            playlistDao.insertHistoryEvent(updatedEvent)
-                            lastSavedMs = realPos
+                    if (playStartElapsedMs == null) {
+                        playStartElapsedMs = android.os.SystemClock.elapsedRealtime()
+                    }
+                    val targetWaitMs = if (insertedId == null) {
+                        (minPlayMs - currentAccumulated()).coerceIn(1_000L, minPlayMs)
+                    } else {
+                        updateIntervalMs
+                    }
+                    kotlinx.coroutines.withTimeoutOrNull(targetWaitMs) {
+                        _isPlaying.first { !it }
+                    }
+                    playStartElapsedMs?.let { start ->
+                        accumulatedMs += (android.os.SystemClock.elapsedRealtime() - start).coerceAtLeast(0L)
+                        playStartElapsedMs = if (_isPlaying.value) android.os.SystemClock.elapsedRealtime() else null
+                    }
+                    if (accumulatedMs >= minPlayMs) {
+                        val activeId = insertedId
+                        if (activeId == null) {
+                            insertedId = playlistDao.insertHistoryEvent(buildEvent(0L, accumulatedMs))
+                            lastSavedMs = accumulatedMs
+                        } else if (accumulatedMs > lastSavedMs) {
+                            playlistDao.insertHistoryEvent(buildEvent(activeId, accumulatedMs))
+                            lastSavedMs = accumulatedMs
                         }
                     }
                 }
             } finally {
+                val finalMs = currentAccumulated()
                 val finalId = insertedId
-                if (finalId != null) {
+                if (finalMs >= minPlayMs && finalMs > lastSavedMs) {
                     withContext(kotlinx.coroutines.NonCancellable) {
                         try {
-                            val finalPos = getMedia3PositionSafe()
-                            if (finalPos > lastSavedMs) {
-                                val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-                                val finalEvent = HistoryEventEntity(
-                                    eventId = finalId,
-                                    songId = song.videoId ?: song.id.toString(),
-                                    title = song.title,
-                                    artist = song.artist,
-                                    duration = finalPos,
-                                    thumbnailUrl = song.thumbnailUrl ?: song.path,
-                                    timestamp = System.currentTimeMillis(),
-                                    hourOfDay = hour,
-                                    isExplicit = song.isExplicit
-                                )
-                                playlistDao.insertHistoryEvent(finalEvent)
-                            }
+                            playlistDao.insertHistoryEvent(buildEvent(finalId ?: 0L, finalMs))
                         } catch (e: Exception) {
                             Log.e("PlayerSharedViewModel", "Failed to log final history event: ${e.message}")
                         }
@@ -534,6 +637,42 @@ class PlayerSharedViewModel @Inject constructor(
     fun createLocalPlaylist(title: String) {
         viewModelScope.launch(Dispatchers.IO) {
             playlistDao.insertPlaylist(PlaylistEntity(title = title))
+        }
+    }
+
+    fun createRecapPlaylist(
+        title: String,
+        songs: List<TopSongStat>,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        if (songs.isEmpty()) {
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = runCatching {
+                val playlistId = playlistDao.insertPlaylist(
+                    PlaylistEntity(
+                        title = title,
+                        thumbnailUrl = songs.firstOrNull()?.thumbnailUrl
+                    )
+                )
+                val entities = songs.mapIndexed { idx, s ->
+                    PlaylistSongEntity(
+                        playlistId = playlistId,
+                        songId = s.songId,
+                        title = s.title,
+                        artist = s.artist,
+                        album = "",
+                        duration = if (s.count > 0 && s.totalMinutes > 0L) (s.totalMinutes * 60_000L) / s.count else 0L,
+                        thumbnailUrl = s.thumbnailUrl,
+                        position = idx
+                    )
+                }
+                playlistDao.insertPlaylistSongs(entities)
+                true
+            }.getOrDefault(false)
+            withContext(Dispatchers.Main) { onComplete(saved) }
         }
     }
 
@@ -995,7 +1134,30 @@ class PlayerSharedViewModel @Inject constructor(
     // Lyrics State (Delegated to Controller)
     val lyricsController = PlayerLyricsStateController(TAG)
 
-    // Effects settings
+    // Effects settings — unified persisted 64-bit Studio DSP state
+    private val _effectsState = MutableStateFlow(
+        EffectsSettingsState(isSpatialAudioEnabled = appSettings.getBoolean("spatial_audio_enabled", false))
+    )
+    val effectsState: StateFlow<EffectsSettingsState> = _effectsState.asStateFlow()
+
+    @Volatile private var userMutatedEffectsBeforeLoad = false
+    private var effectsSaveJob: Job? = null
+
+    val isEffectsLockedByBitPerfect: StateFlow<Boolean> = combine(
+        com.codetrio.spatialflow.service.dac.UsbDacManager.isDacConnected,
+        com.codetrio.spatialflow.util.QualityModeSelector.dacBitPerfectFlow
+    ) { dacConnected, bpEnabled ->
+        EffectsLockPolicy.isLockedByBitPerfect(dacConnected, bpEnabled)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = EffectsLockPolicy.isLockedByBitPerfect(
+            com.codetrio.spatialflow.service.dac.UsbDacManager.isDacConnected.value,
+            com.codetrio.spatialflow.util.QualityModeSelector.isDacBitPerfectEnabled(appContext)
+        )
+    )
+
+    // Convenience legacy StateFlows kept synchronized from _effectsState for existing callers
     private val _is8DEnabled = MutableStateFlow(false)
     val is8DEnabled: StateFlow<Boolean> = _is8DEnabled.asStateFlow()
 
@@ -1007,10 +1169,10 @@ class PlayerSharedViewModel @Inject constructor(
     private val _isReverbEnabled = MutableStateFlow(false)
     val isReverbEnabled: StateFlow<Boolean> = _isReverbEnabled.asStateFlow()
 
-    private val _reverbPreset = MutableStateFlow<Short>(0)
+    private val _reverbPreset = MutableStateFlow<Short>(1)
     val reverbPreset: StateFlow<Short> = _reverbPreset.asStateFlow()
 
-    private val _reverbIntensity = MutableStateFlow(1.0f)
+    private val _reverbIntensity = MutableStateFlow(0.50f)
     val reverbIntensity: StateFlow<Float> = _reverbIntensity.asStateFlow()
     val reverbLevel: StateFlow<Float> = _reverbIntensity.asStateFlow()
 
@@ -1020,15 +1182,15 @@ class PlayerSharedViewModel @Inject constructor(
     private val _reverb8D = MutableStateFlow(0.12f)
     val reverb8D: StateFlow<Float> = _reverb8D.asStateFlow()
 
-    // 5-Band Equalizer
+    // Equalizer (legacy 5-band mirror synced from 10-band ISO)
     private val _isEqualizerEnabled = MutableStateFlow(false)
     val isEqualizerEnabled: StateFlow<Boolean> = _isEqualizerEnabled.asStateFlow()
 
-    private val _eqBand1 = MutableStateFlow(0) // 60Hz
-    private val _eqBand2 = MutableStateFlow(0) // 230Hz
-    private val _eqBand3 = MutableStateFlow(0) // 910Hz
-    private val _eqBand4 = MutableStateFlow(0) // 3600Hz
-    private val _eqBand5 = MutableStateFlow(0) // 14000Hz
+    private val _eqBand1 = MutableStateFlow(0)
+    private val _eqBand2 = MutableStateFlow(0)
+    private val _eqBand3 = MutableStateFlow(0)
+    private val _eqBand4 = MutableStateFlow(0)
+    private val _eqBand5 = MutableStateFlow(0)
 
     val eqBand1: StateFlow<Int> = _eqBand1.asStateFlow()
     val eqBand2: StateFlow<Int> = _eqBand2.asStateFlow()
@@ -1040,7 +1202,7 @@ class PlayerSharedViewModel @Inject constructor(
     private val _isLoudnessEnabled = MutableStateFlow(false)
     val isLoudnessEnabled: StateFlow<Boolean> = _isLoudnessEnabled.asStateFlow()
 
-    private val _loudnessGain = MutableStateFlow(0) // 0-12 dB
+    private val _loudnessGain = MutableStateFlow(4) // 0-12 dB
     val loudnessGain: StateFlow<Int> = _loudnessGain.asStateFlow()
 
     // Balance (L/R)
@@ -1053,6 +1215,17 @@ class PlayerSharedViewModel @Inject constructor(
 
     private val _isPitchMatched = MutableStateFlow(true)
     val isPitchMatched: StateFlow<Boolean> = _isPitchMatched.asStateFlow()
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = EffectsPreferencesRepository.load(appContext)
+            if (!userMutatedEffectsBeforeLoad) {
+                _effectsState.value = loaded
+                syncLegacyFlowsFrom(loaded)
+                audioService?.updateEffectsState(loaded)
+            }
+        }
+    }
 
     // Shuffle & Repeat
     private val _isShuffleEnabled = MutableStateFlow(false)
@@ -2214,106 +2387,331 @@ class PlayerSharedViewModel @Inject constructor(
         }
     }
 
-    // ========== AUDIO EFFECTS ==========
+    // ========== AUDIO EFFECTS (64-BIT STUDIO DSP) ==========
+
+    private fun syncLegacyFlowsFrom(s: EffectsSettingsState) {
+        _isSpatialAudioEnabled.value = s.isSpatialAudioEnabled
+        _is8DEnabled.value = s.is8DEnabled
+        _speed8D.value = s.speed8D
+        _reverb8D.value = s.reverb8D
+        _isReverbEnabled.value = s.isReverbEnabled
+        _reverbPreset.value = s.reverbPreset.toShort()
+        _reverbIntensity.value = s.reverbIntensity
+        _isEqualizerEnabled.value = s.isEqualizerEnabled
+        _eqBand1.value = s.bands10.getOrElse(1) { 0f }.toInt()
+        _eqBand2.value = s.bands10.getOrElse(3) { 0f }.toInt()
+        _eqBand3.value = s.bands10.getOrElse(5) { 0f }.toInt()
+        _eqBand4.value = s.bands10.getOrElse(7) { 0f }.toInt()
+        _eqBand5.value = s.bands10.getOrElse(9) { 0f }.toInt()
+        _isLoudnessEnabled.value = s.isLoudnessEnabled
+        _loudnessGain.value = s.loudnessGainDb.toInt()
+        _balance.value = if (s.isBalanceEnabled) s.balancePosition else 0f
+        _playbackSpeed.value = if (s.isSpeedEnabled) s.playbackSpeed else 1.0f
+        _isPitchMatched.value = s.isPitchMatched
+    }
+
+    private fun mutateEffects(
+        immediatePersist: Boolean = false,
+        transform: (EffectsSettingsState) -> EffectsSettingsState
+    ) {
+        userMutatedEffectsBeforeLoad = true
+        val next = transform(_effectsState.value)
+        if (next == _effectsState.value) return
+        _effectsState.value = next
+        syncLegacyFlowsFrom(next)
+        audioService?.updateEffectsState(next)
+        effectsSaveJob?.cancel()
+        effectsSaveJob = viewModelScope.launch(Dispatchers.IO) {
+            if (!immediatePersist) delay(250L)
+            EffectsPreferencesRepository.save(appContext, next)
+        }
+    }
+
+    fun setMasterEffectsEnabled(enabled: Boolean) {
+        mutateEffects(immediatePersist = true) { it.copy(masterEnabled = enabled) }
+    }
 
     fun setSpatialAudioEnabled(enabled: Boolean) {
-        _isSpatialAudioEnabled.value = enabled
-        appSettings.edit { putBoolean("spatial_audio_enabled", enabled) }
-        audioService?.setSpatialAudioEnabled(enabled)
+        mutateEffects(immediatePersist = true) { it.copy(isSpatialAudioEnabled = enabled) }
     }
 
     fun set8DEnabled(enabled: Boolean) {
-        if (enabled && _isReverbEnabled.value) {
-            setReverbEnabled(false)
-        }
-        _is8DEnabled.value = enabled
-        audioService?.set8DEnabled(enabled)
-        if (enabled) {
-            audioService?.set8DSpeed(_speed8D.value)
-            audioService?.set8DReverb(_reverb8D.value)
+        mutateEffects(immediatePersist = true) { s ->
+            s.copy(is8DEnabled = enabled, isReverbEnabled = if (enabled) false else s.isReverbEnabled)
         }
     }
 
     fun set8DSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.03f, 0.40f)
-        _speed8D.value = clamped
-        audioService?.set8DSpeed(clamped)
+        mutateEffects { it.copy(speed8D = clamped) }
     }
 
     fun set8DReverb(reverb: Float) {
         val clamped = reverb.coerceIn(0.0f, 0.40f)
-        _reverb8D.value = clamped
-        audioService?.set8DReverb(clamped)
+        mutateEffects { it.copy(reverb8D = clamped) }
     }
 
     fun setReverbEnabled(enabled: Boolean) {
-        if (enabled && _is8DEnabled.value) {
-            set8DEnabled(false)
-        }
-        _isReverbEnabled.value = enabled
-        audioService?.setReverbEnabled(enabled)
-        
-        if (enabled && _reverbPreset.value.toInt() == 0) {
-            setReverbPreset(1)
+        mutateEffects(immediatePersist = true) { s ->
+            s.copy(
+                isReverbEnabled = enabled,
+                is8DEnabled = if (enabled) false else s.is8DEnabled,
+                reverbPreset = if (enabled && s.reverbPreset == 0) 1 else s.reverbPreset
+            )
         }
     }
 
     fun setReverbPreset(preset: Int) {
-        val shortPreset = preset.toShort()
-        _reverbPreset.value = shortPreset
-        audioService?.setReverbPreset(shortPreset)
+        mutateEffects(immediatePersist = true) { it.copy(reverbPreset = preset.coerceIn(0, 5)) }
     }
 
     fun setReverbIntensity(intensity: Float) {
-        _reverbIntensity.value = intensity.coerceIn(0f, 1f)
-        audioService?.setReverbIntensity(intensity)
+        mutateEffects { it.copy(reverbIntensity = intensity.coerceIn(0f, 1f)) }
     }
 
-    fun setReverbLevel(level: Float) {
-        setReverbIntensity(level)
-    }
+    fun setReverbLevel(level: Float) = setReverbIntensity(level)
 
     fun setEqualizerEnabled(enabled: Boolean) {
-        _isEqualizerEnabled.value = enabled
-        if (audioService != null) {
-            audioService?.setEqualizerEnabled(enabled)
-            if (enabled && _isLoudnessEnabled.value) {
-                if (_loudnessGain.value > 8) setLoudnessGain(6)
-            }
+        mutateEffects(immediatePersist = true) { it.copy(isEqualizerEnabled = enabled) }
+    }
+
+    fun setEqMode(mode: EqMode) {
+        mutateEffects(immediatePersist = true) { it.copy(eqMode = mode) }
+    }
+
+    fun setEqPreamp(preampDb: Float) {
+        mutateEffects { it.copy(eqPreampDb = preampDb.coerceIn(-12f, 12f), activePresetId = "custom") }
+    }
+
+    fun setEqBand10(index: Int, gainDb: Float) {
+        if (index !in 0..9) return
+        val clamped = gainDb.coerceIn(-12f, 12f)
+        mutateEffects { s ->
+            val b10 = s.bands10.toMutableList().also { while (it.size < 10) it.add(0f) }
+            b10[index] = clamped
+            s.copy(bands10 = b10, bands20 = EqualizerDefaults.interpolate10To20(b10), activePresetId = "custom")
         }
     }
 
-    fun setEqBand1(gainDb: Int) { _eqBand1.value = gainDb; audioService?.setEqBandGain(0, gainDb) }
-    fun setEqBand2(gainDb: Int) { _eqBand2.value = gainDb; audioService?.setEqBandGain(1, gainDb) }
-    fun setEqBand3(gainDb: Int) { _eqBand3.value = gainDb; audioService?.setEqBandGain(2, gainDb) }
-    fun setEqBand4(gainDb: Int) { _eqBand4.value = gainDb; audioService?.setEqBandGain(3, gainDb) }
-    fun setEqBand5(gainDb: Int) { _eqBand5.value = gainDb; audioService?.setEqBandGain(4, gainDb) }
+    fun setEqBand20(index: Int, gainDb: Float) {
+        if (index !in 0..19) return
+        val clamped = gainDb.coerceIn(-12f, 12f)
+        mutateEffects { s ->
+            val b20 = s.bands20.toMutableList().also { while (it.size < 20) it.add(0f) }
+            b20[index] = clamped
+            s.copy(bands20 = b20, activePresetId = "custom")
+        }
+    }
+
+    fun updateParametricBand(band: ParametricBand) {
+        mutateEffects { s ->
+            val updated = s.parametricBands.map { existing ->
+                if (existing.index == band.index) {
+                    band.copy(
+                        freqHz = band.freqHz.coerceIn(20f, 20000f),
+                        gainDb = band.gainDb.coerceIn(-12f, 12f),
+                        q = band.q.coerceIn(0.25f, 12f)
+                    )
+                } else existing
+            }
+            s.copy(parametricBands = updated, activePresetId = "custom")
+        }
+    }
+
+    fun setEqBand1(gainDb: Int) = setEqBand10(1, gainDb.toFloat())
+    fun setEqBand2(gainDb: Int) = setEqBand10(3, gainDb.toFloat())
+    fun setEqBand3(gainDb: Int) = setEqBand10(5, gainDb.toFloat())
+    fun setEqBand4(gainDb: Int) = setEqBand10(7, gainDb.toFloat())
+    fun setEqBand5(gainDb: Int) = setEqBand10(9, gainDb.toFloat())
+
+    fun applyEqPreset(preset: EqPreset) {
+        mutateEffects(immediatePersist = true) { s ->
+            s.copy(
+                isEqualizerEnabled = preset.id != "flat" || s.isEqualizerEnabled,
+                activePresetId = preset.id,
+                eqPreampDb = preset.preampDb,
+                bands10 = preset.bands10,
+                bands20 = preset.bands20,
+                parametricBands = preset.parametricBands
+            )
+        }
+    }
+
+    fun saveCustomEqPreset(name: String) {
+        val clean = name.trim().take(32)
+        if (clean.isEmpty()) return
+        mutateEffects(immediatePersist = true) { s ->
+            val id = "custom_${System.currentTimeMillis()}"
+            val preset = EqPreset(
+                id = id,
+                name = clean,
+                mode = s.eqMode,
+                bands10 = s.bands10,
+                bands20 = s.bands20,
+                parametricBands = s.parametricBands,
+                preampDb = s.eqPreampDb,
+                isCustom = true
+            )
+            s.copy(
+                customPresets = (s.customPresets.filterNot { it.name.equals(clean, ignoreCase = true) } + preset).takeLast(24),
+                activePresetId = id
+            )
+        }
+    }
+
+    fun deleteCustomEqPreset(id: String) {
+        mutateEffects(immediatePersist = true) { s ->
+            s.copy(
+                customPresets = s.customPresets.filterNot { it.id == id },
+                activePresetId = if (s.activePresetId == id) "custom" else s.activePresetId
+            )
+        }
+    }
+
+    fun applyAutoEqProfile(profile: AutoEqProfile) {
+        mutateEffects(immediatePersist = true) { s ->
+            s.copy(
+                isAutoEqEnabled = true,
+                autoEqProfileId = profile.id,
+                autoEqProfileName = "${profile.brand} ${profile.name}".trim(),
+                autoEqPreampDb = profile.preampDb,
+                autoEqBands = profile.bands
+            )
+        }
+    }
+
+    fun setAutoEqEnabled(enabled: Boolean) {
+        mutateEffects(immediatePersist = true) { it.copy(isAutoEqEnabled = enabled && it.autoEqBands.isNotEmpty()) }
+    }
+
+    fun setAutoEqStrength(strength: Float) {
+        mutateEffects { it.copy(autoEqStrength = strength.coerceIn(0f, 1.5f)) }
+    }
+
+    fun clearAutoEq() {
+        mutateEffects(immediatePersist = true) {
+            it.copy(
+                isAutoEqEnabled = false,
+                autoEqProfileId = null,
+                autoEqProfileName = "",
+                autoEqPreampDb = 0f,
+                autoEqBands = emptyList()
+            )
+        }
+    }
+
+    fun setDeepBass(enabled: Boolean = _effectsState.value.isDeepBassEnabled, level: Float = _effectsState.value.deepBassLevel) {
+        mutateEffects { it.copy(isDeepBassEnabled = enabled, deepBassLevel = level.coerceIn(0f, 1f)) }
+    }
+
+    fun setWarmAudio(enabled: Boolean = _effectsState.value.isWarmEnabled, level: Float = _effectsState.value.warmLevel) {
+        mutateEffects { it.copy(isWarmEnabled = enabled, warmLevel = level.coerceIn(0f, 1f)) }
+    }
+
+    fun setBrightAudio(enabled: Boolean = _effectsState.value.isBrightEnabled, level: Float = _effectsState.value.brightLevel) {
+        mutateEffects { it.copy(isBrightEnabled = enabled, brightLevel = level.coerceIn(0f, 1f)) }
+    }
+
+    fun setClearAudio(enabled: Boolean = _effectsState.value.isClearAudioEnabled, level: Float = _effectsState.value.clearAudioLevel) {
+        mutateEffects { it.copy(isClearAudioEnabled = enabled, clearAudioLevel = level.coerceIn(0f, 1f)) }
+    }
 
     fun setLoudnessEnabled(enabled: Boolean) {
-        _isLoudnessEnabled.value = enabled
-        audioService?.setLoudnessEnabled(enabled)
+        mutateEffects(immediatePersist = true) { it.copy(isLoudnessEnabled = enabled) }
     }
 
     fun setLoudnessGain(gain: Int) {
-        _loudnessGain.value = gain
-        audioService?.setLoudnessGain(gain)
+        mutateEffects { it.copy(loudnessGainDb = gain.toFloat().coerceIn(0f, 12f)) }
+    }
+
+    fun setCrossfeed(enabled: Boolean = _effectsState.value.isCrossfeedEnabled, preset: CrossfeedPreset = _effectsState.value.crossfeedPreset) {
+        mutateEffects(immediatePersist = true) { it.copy(isCrossfeedEnabled = enabled, crossfeedPreset = preset) }
+    }
+
+    fun setCompressor(
+        enabled: Boolean = _effectsState.value.isCompressorEnabled,
+        thresholdDb: Float = _effectsState.value.compressorThresholdDb,
+        ratio: Float = _effectsState.value.compressorRatio,
+        attackMs: Float = _effectsState.value.compressorAttackMs,
+        releaseMs: Float = _effectsState.value.compressorReleaseMs,
+        makeupDb: Float = _effectsState.value.compressorMakeupDb,
+        kneeDb: Float = _effectsState.value.compressorKneeDb
+    ) {
+        mutateEffects {
+            it.copy(
+                isCompressorEnabled = enabled,
+                compressorThresholdDb = thresholdDb.coerceIn(-42f, 0f),
+                compressorRatio = ratio.coerceIn(1f, 16f),
+                compressorAttackMs = attackMs.coerceIn(1f, 120f),
+                compressorReleaseMs = releaseMs.coerceIn(20f, 1000f),
+                compressorMakeupDb = makeupDb.coerceIn(0f, 18f),
+                compressorKneeDb = kneeDb.coerceIn(0f, 16f)
+            )
+        }
+    }
+
+    fun applyCompressorPreset(preset: com.codetrio.spatialflow.audio.dsp.CompressorPreset) {
+        setCompressor(
+            enabled = true,
+            thresholdDb = preset.thresholdDb,
+            ratio = preset.ratio,
+            attackMs = preset.attackMs,
+            releaseMs = preset.releaseMs,
+            makeupDb = preset.makeupGainDb,
+            kneeDb = preset.kneeDb
+        )
+    }
+
+    fun setSmartVolume(enabled: Boolean = _effectsState.value.isSmartVolumeEnabled, strength: SmartVolumeStrength = _effectsState.value.smartVolumeStrength) {
+        mutateEffects(immediatePersist = true) { it.copy(isSmartVolumeEnabled = enabled, smartVolumeStrength = strength) }
+    }
+
+    fun setReplayGain(
+        mode: ReplayGainMode = _effectsState.value.replayGainMode,
+        preampDb: Float = _effectsState.value.replayGainPreampDb,
+        untaggedPreampDb: Float = _effectsState.value.replayGainUntaggedPreampDb,
+        preventClipping: Boolean = _effectsState.value.replayGainPreventClipping
+    ) {
+        mutateEffects(immediatePersist = true) {
+            it.copy(
+                replayGainMode = mode,
+                replayGainPreampDb = preampDb.coerceIn(-12f, 12f),
+                replayGainUntaggedPreampDb = untaggedPreampDb.coerceIn(-12f, 12f),
+                replayGainPreventClipping = preventClipping
+            )
+        }
+    }
+
+    fun setBalanceEnabled(enabled: Boolean) {
+        mutateEffects(immediatePersist = true) { it.copy(isBalanceEnabled = enabled) }
     }
 
     fun setBalance(balanceValue: Float) {
-        _balance.value = balanceValue
-        audioService?.setBalance(balanceValue)
+        val clamped = balanceValue.coerceIn(-50f, 50f)
+        mutateEffects { it.copy(balancePosition = clamped, isBalanceEnabled = kotlin.math.abs(clamped) > 0.5f) }
+    }
+
+    fun setSpeedEnabled(enabled: Boolean) {
+        mutateEffects(immediatePersist = true) { it.copy(isSpeedEnabled = enabled) }
     }
 
     fun setPlaybackSpeed(speed: Float, applyToService: Boolean = true) {
-        _playbackSpeed.value = speed
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        mutateEffects { it.copy(playbackSpeed = clamped, isSpeedEnabled = kotlin.math.abs(clamped - 1.0f) > 0.01f) }
         if (applyToService) {
-            audioService?.setPlaybackSpeed(speed, _isPitchMatched.value)
+            audioService?.setPlaybackSpeed(clamped, _effectsState.value.isPitchMatched)
         }
     }
 
     fun setPitchMatched(enabled: Boolean) {
-        _isPitchMatched.value = enabled
+        mutateEffects(immediatePersist = true) { it.copy(isPitchMatched = enabled) }
         audioService?.setPlaybackSpeed(_playbackSpeed.value, enabled)
+    }
+
+    fun resetAllEffects() {
+        mutateEffects(immediatePersist = true) { current ->
+            EffectsSettingsState(customPresets = current.customPresets)
+        }
     }
 
     // ========== LIBRARY MANAGEMENT ==========
@@ -2818,7 +3216,7 @@ class PlayerSharedViewModel @Inject constructor(
             _songList.value = newList
             audioService?.refreshNativeQueue()
             song.videoId?.takeIf { it.isNotBlank() }?.let {
-                com.codetrio.spatialflow.data.sourcepool.MlsLosslessProvider.enqueueTracks(listOf(it))
+                com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.enqueueCatalogTracks(listOf(it))
             }
         }
     }
@@ -2836,7 +3234,7 @@ class PlayerSharedViewModel @Inject constructor(
         audioService?.setServicePlaylist(newList, _currentSongIndex.value, currentQueue)
         audioService?.refreshNativeQueue()
         song.videoId?.takeIf { it.isNotBlank() }?.let {
-            com.codetrio.spatialflow.data.sourcepool.MlsLosslessProvider.enqueueTracks(listOf(it))
+            com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.enqueueCatalogTracks(listOf(it))
         }
     }
 
@@ -2852,7 +3250,7 @@ class PlayerSharedViewModel @Inject constructor(
         audioService?.refreshNativeQueue()
         val vids = songs.mapNotNull { it.videoId?.takeIf { id -> id.isNotBlank() } }
         if (vids.isNotEmpty()) {
-            com.codetrio.spatialflow.data.sourcepool.MlsLosslessProvider.enqueueTracks(vids)
+            com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.enqueueCatalogTracks(vids)
         }
     }
 
@@ -2873,7 +3271,7 @@ class PlayerSharedViewModel @Inject constructor(
         audioService?.setServicePlaylist(newList, _currentSongIndex.value, currentQueue)
         val vids = songs.mapNotNull { it.videoId?.takeIf { id -> id.isNotBlank() } }
         if (vids.isNotEmpty()) {
-            com.codetrio.spatialflow.data.sourcepool.MlsLosslessProvider.enqueueTracks(vids)
+            com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.enqueueCatalogTracks(vids)
         }
         audioService?.refreshNativeQueue()
     }
@@ -2998,7 +3396,7 @@ class PlayerSharedViewModel @Inject constructor(
                 val status = queue.getInitialStatus()
                 val queueVids = status.items.mapNotNull { it.videoId?.takeIf { id -> id.isNotBlank() } }
                 if (queueVids.isNotEmpty()) {
-                    com.codetrio.spatialflow.data.sourcepool.MlsLosslessProvider.enqueueTracks(queueVids)
+                    com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.enqueueCatalogTracks(queueVids)
                 }
                 withContext(Dispatchers.Main) {
                     val prevPlayingId = _currentSong.value?.id

@@ -505,7 +505,7 @@ fun FullPlayer(
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
     val showAnimatedArt by prefs.observeKey("show_animated_art", true)
-    val artworkDisplayStyle by prefs.observeKey("artwork_display_style", "canvas_only")
+    val artworkDisplayStyle by prefs.observeKey("artwork_display_style", "always_immersive")
     val playerTheme by prefs.observeKey("player_theme", "fluid")
     val isStatic = playerTheme == "static"
     val isCanvasAllowed = remember(context) {

@@ -81,7 +81,7 @@ fun ArtworkPager(
     val prefs = remember(context) { context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
     val isSwipeToSkipEnabled by prefs.observeKey("swipe_to_skip", true)
     val showAnimatedArtPref by prefs.observeKey("show_animated_art", true)
-    val artworkDisplayStyle by prefs.observeKey("artwork_display_style", "canvas_only")
+    val artworkDisplayStyle by prefs.observeKey("artwork_display_style", "always_immersive")
     val artworkTransition by prefs.observeKey("artwork_transition", "shuffle")
 
     val latestCurrentSongIndex by rememberUpdatedState(currentSongIndex)

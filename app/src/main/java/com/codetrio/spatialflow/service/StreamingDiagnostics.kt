@@ -32,6 +32,9 @@ object StreamingDiagnostics {
     @Volatile
     var enabled: Boolean = true
 
+    @Volatile
+    var onUnderrunListener: ((elapsedSinceLastFeedMs: Long) -> Unit)? = null
+
     private val totalBytesRead = AtomicLong(0L)
     private val windowBytes = AtomicLong(0L)
     private val windowStartMs = AtomicLong(SystemClock.elapsedRealtime())
@@ -41,6 +44,7 @@ object StreamingDiagnostics {
     private val isActiveOnline = AtomicBoolean(false)
 
     @Volatile private var activeAudioBitrateBps: Int = 0
+    @Volatile private var lastMeasuredKbpsDown: Long = -1L
     @Volatile private var lastDecoderCounters: DecoderCounters? = null
     @Volatile private var lastInputQueued: Int = 0
     @Volatile private var lastOutputRendered: Int = 0
@@ -56,6 +60,7 @@ object StreamingDiagnostics {
         readLatencySumNs.set(0L)
         readLatencyMaxMs.set(0L)
         activeAudioBitrateBps = 0
+        lastMeasuredKbpsDown = -1L
         lastInputQueued = 0
         lastOutputRendered = 0
         lastDropped = 0
@@ -63,6 +68,32 @@ object StreamingDiagnostics {
         if (enabled && isOnline) {
             Log.i(TAG, "TRACK_START online=true target=$label")
         }
+    }
+
+    fun setEstimatedStreamBitrateBps(bps: Int) {
+        if (bps > 0) {
+            activeAudioBitrateBps = bps
+        }
+    }
+
+    fun getActiveStreamBitrateBps(): Int = activeAudioBitrateBps
+
+    /**
+     * Checks whether current observed download throughput is below [minRatio] of the active
+     * stream bitrate (e.g. FLAC where Format.bitrate is -1 and estimated bitrate is set externally).
+     */
+    fun isBelowEstimatedBitrate(minRatio: Double = 0.75): Boolean {
+        val targetBps = activeAudioBitrateBps
+        if (targetBps <= 0) return false
+        val targetKbps = targetBps / 1000.0
+        val now = SystemClock.elapsedRealtime()
+        val dtMs = now - windowStartMs.get()
+        val observedKbps = if (dtMs >= 1000L) {
+            ((windowBytes.get() * 1000L) / dtMs * 8L) / 1000L
+        } else {
+            lastMeasuredKbpsDown
+        }
+        return observedKbps >= 0L && observedKbps < (targetKbps * minRatio)
     }
 
     fun onHttpResponse(
@@ -124,6 +155,7 @@ object StreamingDiagnostics {
         val bytesInWin = windowBytes.getAndSet(0L)
         val bps = (bytesInWin * 1000L) / dtMs
         val kbpsDown = (bps * 8L) / 1000L
+        lastMeasuredKbpsDown = kbpsDown
         val bufferedDurMs = (player.bufferedPosition - player.currentPosition).coerceAtLeast(0L)
 
         val reads = readCount.getAndSet(0L)
@@ -164,7 +196,8 @@ object StreamingDiagnostics {
             override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
                 if (!enabled || !isActiveProvider() || !isActiveOnline.get()) return
                 val bufDur = (player.bufferedPosition - player.currentPosition).coerceAtLeast(0L)
-                Log.i(TAG, "PLAYBACK_STATE state=$state pos=${player.currentPosition}ms bufDur=${bufDur}ms totalBuf=${player.totalBufferedDuration}ms")
+                val volStr = String.format(java.util.Locale.US, "%.2f", player.volume)
+                Log.i(TAG, "PLAYBACK_STATE state=$state pos=${player.currentPosition}ms bufDur=${bufDur}ms totalBuf=${player.totalBufferedDuration}ms vol=$volStr")
             }
 
             override fun onIsLoadingChanged(eventTime: AnalyticsListener.EventTime, isLoading: Boolean) {
@@ -234,8 +267,11 @@ object StreamingDiagnostics {
                 bufferSizeMs: Long,
                 elapsedSinceLastFeedMs: Long
             ) {
-                if (!enabled || !isActiveProvider() || !isActiveOnline.get()) return
-                Log.w(TAG, "AUDIO_UNDERRUN bufBytes=$bufferSize bufMs=$bufferSizeMs elapsedNoFeedMs=$elapsedSinceLastFeedMs")
+                if (!isActiveProvider() || !isActiveOnline.get()) return
+                if (enabled) {
+                    Log.w(TAG, "AUDIO_UNDERRUN bufBytes=$bufferSize bufMs=$bufferSizeMs elapsedNoFeedMs=$elapsedSinceLastFeedMs")
+                }
+                onUnderrunListener?.invoke(elapsedSinceLastFeedMs)
             }
 
             override fun onAudioDisabled(eventTime: AnalyticsListener.EventTime, decoderCounters: DecoderCounters) {
@@ -248,5 +284,62 @@ object StreamingDiagnostics {
                 Log.e(TAG, "PLAYER_ERROR code=${error.errorCodeName} msg=${error.message}")
             }
         })
+    }
+}
+
+/**
+ * Detects chronic streaming starvation across brief STATE_READY bounces (e.g. 1.5s–5s bursts
+ * between AUDIO_UNDERRUN stalls) and guarantees at most one automatic failover per track.
+ */
+internal class RollingRebufferDetector(
+    private val windowMs: Long = 25_000L,
+    private val threshold: Int = 2,
+    private val clockMs: () -> Long = SystemClock::elapsedRealtime
+) {
+    private val underrunTimes = ArrayDeque<Long>()
+    private val bufferingTimes = ArrayDeque<Long>()
+    private var failoverFiredForTrack = false
+    private var activeTrackKey: String = ""
+
+    fun onTrackChanged(trackKey: String) {
+        if (trackKey != activeTrackKey) {
+            activeTrackKey = trackKey
+            underrunTimes.clear()
+            bufferingTimes.clear()
+            failoverFiredForTrack = false
+        }
+    }
+
+    fun reset() {
+        underrunTimes.clear()
+        bufferingTimes.clear()
+        failoverFiredForTrack = false
+    }
+
+    fun recordUnderrun(): Boolean = recordEvent(underrunTimes)
+
+    fun recordBufferingStall(): Boolean = recordEvent(bufferingTimes)
+
+    fun markFailoverTriggered(): Boolean {
+        if (failoverFiredForTrack) return false
+        failoverFiredForTrack = true
+        return true
+    }
+
+    fun hasFailoverFired(): Boolean = failoverFiredForTrack
+
+    private fun recordEvent(queue: ArrayDeque<Long>): Boolean {
+        if (failoverFiredForTrack) return false
+        val now = clockMs()
+        val cutoff = now - windowMs
+        while (queue.isNotEmpty() && queue.first() < cutoff) {
+            queue.removeFirst()
+        }
+        queue.addLast(now)
+        if (queue.size >= threshold) {
+            failoverFiredForTrack = true
+            return true
+        }
+        return false
     }
 }

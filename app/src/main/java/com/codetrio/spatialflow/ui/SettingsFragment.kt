@@ -424,10 +424,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     // ── Volume Normalization ─────────────────────────────────────────────────
-    private val _volumeNormalizationEnabled = MutableStateFlow(prefs.getBoolean(KEY_VOLUME_NORMALIZATION_ENABLED, false))
+    private val _volumeNormalizationEnabled = MutableStateFlow(prefs.getBoolean(KEY_VOLUME_NORMALIZATION_ENABLED, true))
     val volumeNormalizationEnabled: StateFlow<Boolean> = _volumeNormalizationEnabled.asStateFlow()
 
-    private val _targetLufs = MutableStateFlow(prefs.getFloat(KEY_TARGET_LUFS, -14f))
+    private val _targetLufs = MutableStateFlow(prefs.getFloat(KEY_TARGET_LUFS, -11f))
     val targetLufs: StateFlow<Float> = _targetLufs.asStateFlow()
 
     fun setVolumeNormalizationEnabled(enabled: Boolean) {
@@ -499,7 +499,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         } else if (key == KEY_SEEKBAR_STYLE) {
             _seekBarStyle.value = sharedPreferences.getString(KEY_SEEKBAR_STYLE, "apple") ?: "apple"
         } else if (key == KEY_ARTWORK_DISPLAY_STYLE) {
-            _artworkDisplayStyle.value = sharedPreferences.getString(KEY_ARTWORK_DISPLAY_STYLE, "canvas_only") ?: "canvas_only"
+            _artworkDisplayStyle.value = sharedPreferences.getString(KEY_ARTWORK_DISPLAY_STYLE, "always_immersive") ?: "always_immersive"
         } else if (key == KEY_IS_SUPPORTER) {
             _isSupporter.value = sharedPreferences.getBoolean(KEY_IS_SUPPORTER, false)
         } else if (key == KEY_AUTOMIX_ENABLED) {
@@ -753,7 +753,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     // ── Artwork Display Style ─────────────────────────────────────────
-    private val _artworkDisplayStyle = MutableStateFlow(prefs.getString(KEY_ARTWORK_DISPLAY_STYLE, "canvas_only") ?: "canvas_only")
+    private val _artworkDisplayStyle = MutableStateFlow(prefs.getString(KEY_ARTWORK_DISPLAY_STYLE, "always_immersive") ?: "always_immersive")
     val artworkDisplayStyle: StateFlow<String> = _artworkDisplayStyle.asStateFlow()
 
     fun setArtworkDisplayStyle(style: String) {
@@ -920,7 +920,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     // ── High Refresh Rate ────────────────────────────────────────────────────
-    private val _forceHighRefreshRate = MutableStateFlow(prefs.getBoolean("force_high_refresh_rate", false))
+    private val _forceHighRefreshRate = MutableStateFlow(prefs.getBoolean("force_high_refresh_rate", true))
     val forceHighRefreshRate: StateFlow<Boolean> = _forceHighRefreshRate.asStateFlow()
 
     fun setForceHighRefreshRate(force: Boolean) {
@@ -1157,7 +1157,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         prefs.edit { putString(KEY_DOWNLOAD_AUDIO_QUALITY, quality) }
     }
 
-    private val _downloadAudioFormat = MutableStateFlow(prefs.getString(KEY_DOWNLOAD_AUDIO_FORMAT, "Opus") ?: "Opus")
+    private val _downloadAudioFormat = MutableStateFlow(prefs.getString(KEY_DOWNLOAD_AUDIO_FORMAT, "FLAC") ?: "FLAC")
     val downloadAudioFormat: StateFlow<String> = _downloadAudioFormat.asStateFlow()
 
     fun setDownloadAudioFormat(format: String) {
@@ -1336,7 +1336,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     val localBackups = MutableStateFlow<List<BackupSummaryData>>(emptyList())
     val discoveredBackupPrompt = MutableStateFlow<BackupSummaryData?>(null)
-    val autoBackupEnabled = MutableStateFlow(prefs.getBoolean("auto_backup_enabled", false))
+    val autoBackupEnabled = MutableStateFlow(prefs.getBoolean("auto_backup_enabled", true))
     val autoBackupFreq = MutableStateFlow(prefs.getString("auto_backup_freq", "weekly") ?: "weekly")
 
     init {
@@ -1351,11 +1351,23 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setAutoBackupEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("auto_backup_enabled", enabled).apply()
         autoBackupEnabled.value = enabled
+        com.codetrio.spatialflow.data.backup.AutoBackupWorker.schedule(
+            context = context,
+            enabled = enabled,
+            freq = autoBackupFreq.value,
+            replaceExisting = true
+        )
     }
 
     fun setAutoBackupFreq(freq: String) {
         prefs.edit().putString("auto_backup_freq", freq).apply()
         autoBackupFreq.value = freq
+        com.codetrio.spatialflow.data.backup.AutoBackupWorker.schedule(
+            context = context,
+            enabled = autoBackupEnabled.value,
+            freq = freq,
+            replaceExisting = true
+        )
     }
 
     fun getBackupsDir(): File {
@@ -1466,64 +1478,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val dir = getBackupsDir()
-                val timeName = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.getDefault()).format(java.util.Date())
-                val destFile = File(dir, "spatialflow_backup_$timeName.json")
-
-                val db = com.codetrio.spatialflow.data.db.MusicDatabase.getDatabase(context)
-                val playlistDao = db.playlistDao()
-
-                val backupObject = com.google.gson.JsonObject().apply {
-                    addProperty("version", 2)
-                    addProperty("timestamp", System.currentTimeMillis())
-                    addProperty("app_version", "1.0.0")
-                    addProperty("device", "${Build.MANUFACTURER} ${Build.MODEL}")
-
-                    if (includeSettings) {
-                        val settingsObj = com.google.gson.JsonObject()
-                        prefs.all.forEach { (key, value) ->
-                            when (value) {
-                                is Boolean -> settingsObj.addProperty(key, value)
-                                is Float -> settingsObj.addProperty(key, value)
-                                is Int -> settingsObj.addProperty(key, value)
-                                is Long -> settingsObj.addProperty(key, value)
-                                is String -> settingsObj.addProperty(key, value)
-                            }
-                        }
-                        add("settings", settingsObj)
-                    }
-
-                    if (includeFavorites) {
-                        val favManager = com.codetrio.spatialflow.util.FavoritesManager(context)
-                        val favArray = com.google.gson.JsonArray()
-                        favManager.favoriteIds.forEach { favArray.add(it) }
-                        add("favorites", favArray)
-                    }
-
-                    val gson = com.google.gson.Gson()
-                    if (includePlaylists) {
-                        val playlists = playlistDao.getAllPlaylists().first()
-                        val playlistSongsList = mutableListOf<com.codetrio.spatialflow.data.db.PlaylistSongEntity>()
-                        playlists.forEach { playlist ->
-                            val songs = playlistDao.getSongsForPlaylist(playlist.id).first()
-                            playlistSongsList.addAll(songs)
-                        }
-                        add("playlists", gson.toJsonTree(playlists))
-                        add("playlist_songs", gson.toJsonTree(playlistSongsList))
-                    }
-
-                    if (includeHistory) {
-                        val historyList = playlistDao.getAllHistoryEventsSync()
-                        add("history", gson.toJsonTree(historyList))
-                    }
-
-                    if (includeDownloadsManifest) {
-                        val downloadedSongs = com.codetrio.spatialflow.util.SongDownloader.getAllDownloadedSongs(context)
-                        add("downloads_manifest", gson.toJsonTree(downloadedSongs))
-                    }
-                }
-
-                destFile.writeText(backupObject.toString())
+                val destFile = com.codetrio.spatialflow.data.backup.AutoBackupWorker.writeBackupJson(
+                    context = context,
+                    prefs = prefs,
+                    includeSettings = includeSettings,
+                    includeFavorites = includeFavorites,
+                    includePlaylists = includePlaylists,
+                    includeHistory = includeHistory,
+                    includeDownloadsManifest = includeDownloadsManifest
+                )
                 scanLocalBackups(context)
 
                 withContext(Dispatchers.Main) {
@@ -1783,10 +1746,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     _hideNavLabels.value = prefs.getBoolean("hide_nav_labels", false)
                     _hapticPauseInBackground.value = prefs.getBoolean(KEY_HAPTIC_PAUSE_BACKGROUND, true)
                     _hapticBatterySaver.value = prefs.getBoolean(KEY_HAPTIC_BATTERY_SAVER, true)
-                    _volumeNormalizationEnabled.value = prefs.getBoolean(KEY_VOLUME_NORMALIZATION_ENABLED, false)
-                    _targetLufs.value = prefs.getFloat(KEY_TARGET_LUFS, -14f)
+                    _volumeNormalizationEnabled.value = prefs.getBoolean(KEY_VOLUME_NORMALIZATION_ENABLED, true)
+                    _targetLufs.value = prefs.getFloat(KEY_TARGET_LUFS, -11f)
                     _navigationBlur.value = prefs.getBoolean(KEY_NAVIGATION_BLUR, true)
-                    _forceHighRefreshRate.value = prefs.getBoolean("force_high_refresh_rate", false)
+                    _forceHighRefreshRate.value = prefs.getBoolean("force_high_refresh_rate", true)
                     _playerTheme.value = prefs.getString(KEY_PLAYER_THEME, "fluid") ?: "fluid"
                     _miniPlayerTheme.value = prefs.getString(KEY_MINI_PLAYER_THEME, "blur") ?: "blur"
                     _navBarBlurOption.value = prefs.getString(KEY_NAV_BAR_BLUR_OPTION, "blur") ?: "blur"

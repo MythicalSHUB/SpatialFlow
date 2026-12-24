@@ -20,13 +20,6 @@ enum class LosslessProvider(
         qualityTag = "24-bit / 48kHz FLAC",
         logoDrawableRes = R.drawable.ic_lossless
     ),
-    KOUZU(
-        id = "kouzu",
-        displayName = "Muzo (MLS)",
-        description = "Direct YouTube ID match via Muzo Lossless",
-        qualityTag = "16/24-bit Studio FLAC",
-        logoDrawableRes = R.drawable.ic_lossless
-    ),
     MONOCHROME(
         id = "monochrome",
         displayName = "Monochrome",
@@ -71,13 +64,9 @@ enum class LosslessProvider(
     );
 
     companion object {
-        // Alias MLS to KOUZU for seamless backwards compatibility
-        val MLS: LosslessProvider get() = KOUZU
-
         fun fromId(id: String?): LosslessProvider {
             return when (id?.trim()?.lowercase()) {
                 "muzo", "data.kouzu.in", "muzo_data" -> MUZO
-                "kouzu", "mls" -> KOUZU
                 "monochrome", "mono", "monochrome.tf" -> MONOCHROME
                 "deezer" -> DEEZER
                 "tidal" -> TIDAL
@@ -88,6 +77,6 @@ enum class LosslessProvider(
             }
         }
 
-        val DEFAULT_PRIORITY_ORDER: List<LosslessProvider> = listOf(MUZO, KOUZU, MONOCHROME, QOBUZ, TIDAL, DEEZER, SAAVN)
+        val DEFAULT_PRIORITY_ORDER: List<LosslessProvider> = listOf(MUZO, MONOCHROME, QOBUZ, TIDAL, DEEZER, SAAVN)
     }
 }

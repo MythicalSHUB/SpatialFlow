@@ -115,6 +115,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -170,7 +171,6 @@ import com.codetrio.spatialflow.ui.explore.SongCreditsScreen
 import com.codetrio.spatialflow.ui.explore.SpatialImage
 import com.codetrio.spatialflow.ui.library.recap.RecapShareSheet
 import com.codetrio.spatialflow.ui.library.recap.RecapStoryDialog
-import com.codetrio.spatialflow.ui.library.recap.RecapThemeEngine
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
 import com.codetrio.spatialflow.ui.spotify.SpotifyLibraryTab
@@ -2749,38 +2749,78 @@ private fun RecapTabContent(
     onNavigateToExplore: () -> Unit
 ) {
     val context = LocalContext.current
-    val recap by viewModel.listeningRecapFlow.collectAsStateWithLifecycle(null)
+    val recap by viewModel.listeningRecapFlow.collectAsStateWithLifecycle()
     val isRecapLoading by viewModel.isRecapLoading.collectAsStateWithLifecycle()
     val selectedTimeRange by viewModel.recapTimeRange.collectAsStateWithLifecycle()
 
     var showStoryDialog by remember { mutableStateOf(false) }
+    var storyCovering by remember { mutableStateOf(false) }
+    var exitAnchors by remember {
+        mutableStateOf<com.codetrio.spatialflow.ui.library.recap.story.components.RecapExitAnchors?>(null)
+    }
     var showShareSheet by remember { mutableStateOf(false) }
 
-    if (recap == null) {
+    val currentRecap = recap
+    if (currentRecap == null) {
+        val cs = MaterialTheme.colorScheme
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(cs.surface)
                 .nestedScroll(nestedScrollConnection)
-                .padding(24.dp),
+                .padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Time-Range Selector Row
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 24.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                PlayerSharedViewModel.RecapTimeRange.entries.forEachIndexed { index, range ->
-                    SegmentedButton(
-                        selected = selectedTimeRange == range,
-                        onClick = { viewModel.setRecapTimeRange(range) },
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = PlayerSharedViewModel.RecapTimeRange.entries.size)
-                    ) {
-                        Text(range.label)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_applogo),
+                        contentDescription = null,
+                        tint = cs.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = "Recap",
+                        fontFamily = com.codetrio.spatialflow.ui.theme.GoogleSansFlexExpressive,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                        color = cs.onSurface
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    PlayerSharedViewModel.RecapTimeRange.entries.forEach { range ->
+                        val selected = range == selectedTimeRange
+                        val label = when (range) {
+                            PlayerSharedViewModel.RecapTimeRange.WEEK -> "Week"
+                            PlayerSharedViewModel.RecapTimeRange.MONTH -> "Month"
+                            PlayerSharedViewModel.RecapTimeRange.ALL_TIME -> "All"
+                        }
+                        Surface(
+                            onClick = { viewModel.setRecapTimeRange(range) },
+                            shape = if (selected) CircleShape else RoundedCornerShape(12.dp),
+                            color = if (selected) cs.primary else cs.surfaceContainerHighest,
+                            contentColor = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Text(
+                                text = label,
+                                fontFamily = com.codetrio.spatialflow.ui.theme.GoogleSansFlexLabel,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
                     }
                 }
             }
-
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -2788,44 +2828,30 @@ private fun RecapTabContent(
                 contentAlignment = Alignment.Center
             ) {
                 if (isRecapLoading) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        LoadingIndicator()
-                        Text(
-                            text = "Analyzing your listening flow...",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Crunching highlights for ${selectedTimeRange.label.lowercase()}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    LoadingIndicator()
                 } else {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.BarChart,
-                            contentDescription = "No Stats",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.size(64.dp)
+                            contentDescription = "No listening stats",
+                            tint = cs.onSurfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.size(56.dp)
                         )
                         Text(
-                            text = "Your Flow is warming up",
-                            style = MaterialTheme.typography.titleMedium,
+                            text = "No history for ${selectedTimeRange.label.lowercase()}",
+                            fontFamily = com.codetrio.spatialflow.ui.theme.GoogleSansFlexTitle,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
+                            fontSize = 18.sp,
+                            color = cs.onSurface
                         )
                         Text(
-                            text = "No listening history for ${selectedTimeRange.label.lowercase()}. Start playing your favorite tracks, and your flow highlights will appear here!",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = "Play a few tracks to build your SpatialFlow Recap.",
+                            fontFamily = com.codetrio.spatialflow.ui.theme.GoogleSansFlexBody,
+                            fontSize = 14.sp,
+                            color = cs.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 24.dp)
                         )
@@ -2834,10 +2860,8 @@ private fun RecapTabContent(
             }
         }
     } else {
-        val data = recap ?: return
-
-        LaunchedEffect(data.topArtists) {
-            data.topArtists.forEach { item ->
+        LaunchedEffect(currentRecap.topArtists) {
+            currentRecap.topArtists.forEach { item ->
                 if (!item.thumbnailUrl.isNullOrEmpty() && viewModel.artistProfileMap[item.artist] == null) {
                     viewModel.artistProfileMap[item.artist] = item.thumbnailUrl
                 }
@@ -2845,406 +2869,39 @@ private fun RecapTabContent(
             }
         }
 
-        val heroSong = remember(data.topSongs) { data.topSongs.firstOrNull() }
-        val heroArtist = remember(data.topArtists) { data.topArtists.firstOrNull() }
-
-        val topFiveSongs = remember(data.topSongs) { data.topSongs.take(5) }
-
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .nestedScroll(nestedScrollConnection),
-            contentPadding = PaddingValues(bottom = 160.dp)
-        ) {
-            // Time Range Filter Row
-            item(key = "recap_time_range", contentType = "recap_time_range") {
-                SingleChoiceSegmentedButtonRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                ) {
-                    PlayerSharedViewModel.RecapTimeRange.entries.forEachIndexed { index, range ->
-                        SegmentedButton(
-                            selected = selectedTimeRange == range,
-                            onClick = { viewModel.setRecapTimeRange(range) },
-                            shape = SegmentedButtonDefaults.itemShape(index = index, count = PlayerSharedViewModel.RecapTimeRange.entries.size)
-                        ) {
-                            Text(range.label)
-                        }
-                    }
-                }
-            }
-
-            // Solid Recap Story Launch Card
-            item(key = "recap_launch_card", contentType = "recap_launch_card") {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                    )
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer
-                            ) {
-                                Text(
-                                    text = "${selectedTimeRange.label.uppercase()} RECAP",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    letterSpacing = 0.8.sp,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    painter = painterResource(id = R.drawable.ic_applogo),
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "SpatialFlow",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "Your Music Flow is Ready",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Play your personalized story to reveal your full listening statistics, moods, and passport.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        // Quick Teaser Stats Row
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Text(
-                                        text = viewModel.formatListeningTime(data.totalMinutes),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "Stream Time",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            if (heroArtist != null) {
-                                val heroArtistImg = viewModel.artistProfileMap[heroArtist.artist]
-                                    ?: heroArtist.thumbnailUrl
-                                    ?: data.topSongs.firstOrNull {
-                                        it.artist.equals(heroArtist.artist, ignoreCase = true) ||
-                                        it.artist.contains(heroArtist.artist, ignoreCase = true) ||
-                                        heroArtist.artist.contains(it.artist, ignoreCase = true)
-                                    }?.thumbnailUrl
-
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(40.dp)
-                                                .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.surfaceContainer),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (!heroArtistImg.isNullOrEmpty()) {
-                                                SpatialImage(
-                                                    model = heroArtistImg,
-                                                    contentDescription = "Top Artist",
-                                                    size = ImageSemanticSize.AvatarSmall,
-                                                    shape = CircleShape,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                            } else {
-                                                Icon(
-                                                    imageVector = Icons.Default.Person,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(22.dp),
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = heroArtist.artist,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "Top Artist",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Action Button: Only button to show Recap
-                        Button(
-                            onClick = { showStoryDialog = true },
-                            shapes = ExpressiveButtonTokens.shapes(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                        ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Show Recap",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Top Songs Quick Shelf
-            if (data.topSongs.isNotEmpty()) {
-                item(key = "recap_top_songs_header", contentType = "section_header") {
-                    Text(
-                        text = "Top Played Songs",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Black,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(start = 24.dp, top = 20.dp, bottom = 12.dp)
-                    )
-                }
-
-                itemsIndexed(
-                    items = topFiveSongs,
-                    key = { _, song -> "top_${song.songId}" },
-                    contentType = { _, _ -> "top_song_row" }
-                ) { index, song ->
-                    val rank = index + 1
-                    ListItem(
-                        headlineContent = {
-                            Text(song.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        },
-                        supportingContent = {
-                            Text(song.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        },
-                        leadingContent = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text(
-                                    text = "$rank",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Black,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.width(20.dp)
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (!song.thumbnailUrl.isNullOrEmpty()) {
-                                        SpatialImage(
-                                            model = song.thumbnailUrl,
-                                            contentDescription = "Cover",
-                                            size = ImageSemanticSize.ThumbnailSmall,
-                                            shape = RoundedCornerShape(8.dp),
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Icon(Icons.Default.MusicNote, null)
-                                    }
-                                }
-                            }
-                        },
-                        trailingContent = {
-                            Text(
-                                text = "${song.count} plays",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 2.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                val songItem = if (song.songId.toLongOrNull() != null && !song.thumbnailUrl.isNullOrEmpty() && !song.thumbnailUrl.startsWith("http")) {
-                                    SongItem(
-                                        song.songId.toLong(),
-                                        song.title,
-                                        song.artist,
-                                        -1L,
-                                        song.thumbnailUrl,
-                                        0L,
-                                        System.currentTimeMillis()
-                                    )
-                                } else {
-                                    SongItem.createOnlineSong(
-                                        videoId = song.songId,
-                                        title = song.title,
-                                        artist = song.artist,
-                                        streamUrl = null,
-                                        durationMs = 0L,
-                                        thumbnailUrl = song.thumbnailUrl
-                                    )
-                                }
-                                viewModel.playSong(songItem)
-                            }
-                    )
-                }
-            }
-
-            // Top Artists Quick Shelf
-            if (data.topArtists.isNotEmpty()) {
-                item(key = "recap_top_artists_header", contentType = "section_header") {
-                    Text(
-                        text = "Top Artists",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Black,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(start = 24.dp, top = 20.dp, bottom = 12.dp)
-                    )
-                }
-
-                item(key = "recap_top_artists_row", contentType = "top_artists_row") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        items(
-                            items = data.topArtists,
-                            key = { "top_art_${it.artist}" },
-                            contentType = { "top_artist_chip" }
-                        ) { item ->
-                            val imageUrl = viewModel.artistProfileMap[item.artist]
-                                ?: item.thumbnailUrl
-                                ?: data.topSongs.firstOrNull {
-                                    it.artist.equals(item.artist, ignoreCase = true) ||
-                                    it.artist.contains(item.artist, ignoreCase = true) ||
-                                    item.artist.contains(it.artist, ignoreCase = true)
-                                }?.thumbnailUrl
-                            Column(
-                                modifier = Modifier
-                                    .width(88.dp)
-                                    .clickable { onNavigateToExplore() },
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(72.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (!imageUrl.isNullOrEmpty()) {
-                                        SpatialImage(
-                                            model = imageUrl,
-                                            contentDescription = "Artist picture",
-                                            size = ImageSemanticSize.ThumbnailSmall,
-                                            shape = CircleShape,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Icon(Icons.Default.Person, null, modifier = Modifier.size(32.dp))
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = item.artist,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center
-                                )
-                                Text(
-                                    text = "${item.count} plays",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        com.codetrio.spatialflow.ui.library.recap.story.RecapLibraryHub(
+            recap = currentRecap,
+            selectedTimeRange = selectedTimeRange,
+            viewModel = viewModel,
+            nestedScrollConnection = nestedScrollConnection,
+            onSelectTimeRange = { viewModel.setRecapTimeRange(it) },
+            onOpenRecapStory = { anchors ->
+                exitAnchors = anchors
+                showStoryDialog = true
+            },
+            onOpenShareSheet = { showShareSheet = true },
+            onNavigateToExplore = onNavigateToExplore,
+            storyCovering = storyCovering
+        )
 
         if (showStoryDialog) {
             RecapStoryDialog(
-                recap = data,
+                recap = currentRecap,
                 timeRangeLabel = selectedTimeRange.label,
                 viewModel = viewModel,
-                onDismissRequest = { showStoryDialog = false }
+                exitAnchors = exitAnchors,
+                onCovered = { storyCovering = true },
+                onReturned = { storyCovering = false },
+                onDismissRequest = {
+                    storyCovering = false
+                    showStoryDialog = false
+                }
             )
         }
 
         if (showShareSheet) {
             RecapShareSheet(
-                recap = data,
+                recap = currentRecap,
                 timeRangeLabel = selectedTimeRange.label,
                 viewModel = viewModel,
                 onDismissRequest = { showShareSheet = false }

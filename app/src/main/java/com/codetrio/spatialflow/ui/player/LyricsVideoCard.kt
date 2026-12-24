@@ -431,7 +431,6 @@ fun LyricsVideoCard(
         }
 
         // Shared native motion timeline (1:1 curves + interrupted-transition chaining for fast rap)
-        val timeline = remember(sortedLines) { LyricsMotionTimeline(sortedLines) }
         val lineEndTimes = remember(sortedLines, allLyrics, clipWindow) {
             sortedLines.mapIndexed { idx, line ->
                 sortedLines.getOrNull(idx + 1)?.startTimeMs
@@ -439,6 +438,7 @@ fun LyricsVideoCard(
                     ?: clipWindow.endMs
             }
         }
+        val timeline = remember(sortedLines, lineEndTimes) { LyricsMotionTimeline(sortedLines, lineEndTimes) }
         val parsedParts = remember(sortedLines, lineEndTimes) {
             sortedLines.mapIndexed { idx, line ->
                 parseLyricLineParts(line, line.startTimeMs, lineEndTimes[idx])
@@ -644,8 +644,7 @@ fun LyricsVideoCard(
                                                 seed = seasonalTheme.seed,
                                                 activeStrengthProvider = {
                                                     val s = ensureLineState(idx, posMsProvider())
-                                                    ((s[0] - LyricsMotionSpec.ALPHA_FUTURE_OTHER) /
-                                                        (LyricsMotionSpec.ALPHA_ACTIVE - LyricsMotionSpec.ALPHA_FUTURE_OTHER)).coerceIn(0f, 1f)
+                                                    ((s[0] - 0.62f) / (LyricsMotionSpec.ALPHA_ACTIVE - 0.62f)).coerceIn(0f, 1f)
                                                 },
                                                 positionMsProvider = posMsProvider,
                                                 alignXFraction = glowPivotX,

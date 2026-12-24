@@ -105,7 +105,7 @@ fun PlaylistDownloadBottomSheet(
     // Format selection state (OPUS, MP3, FLAC)
     var selectedFormat by remember {
         val prefs = context.getSharedPreferences("AppSettings", android.content.Context.MODE_PRIVATE)
-        val defaultFormat = prefs.getString("download_audio_format", "OPUS")?.uppercase() ?: "OPUS"
+        val defaultFormat = prefs.getString("download_audio_format", "FLAC")?.uppercase() ?: "FLAC"
         mutableStateOf(initialFormat?.uppercase() ?: defaultFormat)
     }
 

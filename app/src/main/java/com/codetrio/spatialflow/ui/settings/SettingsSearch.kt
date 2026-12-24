@@ -153,7 +153,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry("ap_theme", "Theme & AMOLED Black", "Dark mode, pure black & dynamic album theme", "Appearance", SettingsRoute.Appearance.route, Icons.Rounded.Palette, "colors dynamic material"),
     SettingsSearchEntry("ap_glass", "Liquid Glass Settings", "Refraction, blur, vibrancy & iOS 27 glass presets", "Appearance", SettingsRoute.LiquidGlassSettings.route, Icons.Rounded.WaterDrop, "glass blur frosted liquid optics"),
     SettingsSearchEntry("ap_player", "Now Playing Screen", "Player theme, seek bar style, Canvas priority & film grain", "Appearance", SettingsRoute.Appearance.route, Icons.Rounded.PlayCircle, "fluid static wavy seekbar canvas transition"),
-    SettingsSearchEntry("ap_navbar", "Navigation Bar & Expressive Docked Bar", "Bar style, compact 64dp docked bar, labels & slide on scroll", "Appearance", SettingsRoute.Appearance.route, Icons.Rounded.Layers, "bottom nav floating docked labels"),
+    SettingsSearchEntry("ap_navbar", "Navigation Bar", "Bar style, hide labels for compact Expressive docked bar & slide on scroll", "Appearance", SettingsRoute.Appearance.route, Icons.Rounded.Layers, "bottom nav floating docked labels expressive"),
     SettingsSearchEntry("ap_refresh", "High Refresh Rate", "Force 90Hz / 120Hz smooth rendering", "Appearance", SettingsRoute.Appearance.route, Icons.Rounded.Speed, "fps 120hz 90hz display"),
     SettingsSearchEntry("ap_fonts", "Fonts & App Icon", "Custom typography and launcher icon styles", "Appearance", SettingsRoute.Appearance.route, Icons.Rounded.AutoAwesome, "font icon launcher"),
 

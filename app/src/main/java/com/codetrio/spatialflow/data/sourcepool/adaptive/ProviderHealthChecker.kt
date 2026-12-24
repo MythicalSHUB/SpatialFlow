@@ -123,18 +123,6 @@ object ProviderHealthChecker {
         // 2. Muzo Group
         list.add(
             ProviderEndpoint(
-                id = "muzo_mls",
-                providerId = "kouzu",
-                groupName = "Muzo",
-                displayName = "Muzo Stream (MLS)",
-                qualityLabel = "Direct Track Match FLAC",
-                rawUrl = BuildConfig.MUZO_API_URL.trim(),
-                iconRes = R.drawable.ic_muzo,
-                isChild = false
-            )
-        )
-        list.add(
-            ProviderEndpoint(
                 id = "muzo_data",
                 providerId = "muzo",
                 groupName = "Muzo",
@@ -142,7 +130,7 @@ object ProviderHealthChecker {
                 qualityLabel = "Studio FLAC & Canvas Metadata",
                 rawUrl = BuildConfig.MUZO_DATA_API_URL.trim(),
                 iconRes = R.drawable.ic_muzo,
-                isChild = true
+                isChild = false
             )
         )
 

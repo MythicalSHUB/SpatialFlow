@@ -559,9 +559,12 @@ internal fun computeKaraokeSweepCharHead(posMs: Long, spans: List<KaraokeTimedSp
  */
 internal class LyricsMotionTimeline(
     private val lines: List<LyricLine>,
+    lineEndTimes: List<Long>? = null,
 ) {
     private val eventTimes: LongArray
     private val eventActiveIndices: IntArray
+    private val lineSweepStarts: LongArray
+    private val lineSweepEnds: LongArray
     private val bgScratch = FloatArray(2)
 
     // Incremental O(1)-step cursor cache per row for staggerLagPxAt (exact parity on forward playback/export;
@@ -577,13 +580,39 @@ internal class LyricsMotionTimeline(
     private val staggerTransStartMs = LongArray(lines.size)
 
     init {
-        val times = ArrayList<Long>(lines.size)
-        val indices = ArrayList<Int>(lines.size)
-        var lastActive = -1
+        lineSweepStarts = LongArray(lines.size) { i -> lines[i].startTimeMs }
+        lineSweepEnds = LongArray(lines.size) { i ->
+            val fallbackEnd = lineEndTimes?.getOrNull(i)
+                ?: lines.getOrNull(i + 1)?.startTimeMs
+                ?: (lines[i].startTimeMs + 5000L)
+            getLineSweepEndTimeMs(lines[i], fallbackEnd)
+        }
+
+        // Collect both line starts and unblocked sweep-end handoffs so overlapping lines
+        // still trigger scroll + focus transitions when the preceding line finishes.
+        val candidateTimes = ArrayList<Long>(lines.size * 2)
+        var prevMainSweepEnd = Long.MIN_VALUE
         for (i in lines.indices) {
             val line = lines[i]
             if (line.isInterlude || line.isBackground) continue
             val t = line.startTimeMs
+            candidateTimes.add(t)
+            if (prevMainSweepEnd > t) {
+                candidateTimes.add(prevMainSweepEnd)
+            }
+            if (lineSweepEnds[i] > prevMainSweepEnd) {
+                prevMainSweepEnd = lineSweepEnds[i]
+            }
+        }
+        candidateTimes.sort()
+
+        val times = ArrayList<Long>(candidateTimes.size)
+        val indices = ArrayList<Int>(candidateTimes.size)
+        var lastActive = -1
+        var lastTime = Long.MIN_VALUE
+        for (t in candidateTimes) {
+            if (t == lastTime) continue
+            lastTime = t
             val resolved = computeActiveLineIndex(t, lines)
             if (resolved >= 0 && resolved != lastActive) {
                 times.add(t)
@@ -809,24 +838,32 @@ internal class LyricsMotionTimeline(
             return
         }
 
+        val sweepStart = lineSweepStarts[lineIndex]
+        val sweepEnd = lineSweepEnds[lineIndex]
+        val hasSweep = sweepEnd > sweepStart
+
+        fun isVisuallyActiveAt(activeIdx: Int, t: Long): Boolean =
+            lineIndex == activeIdx || (hasSweep && t in sweepStart until sweepEnd)
+
         val firstActive = eventActiveIndices[0]
-        var curAlpha = LyricsMotionSpec.targetAlpha(lineIndex == firstActive, lineIndex < firstActive, abs(lineIndex - firstActive))
-        var curScale = LyricsMotionSpec.targetScale(lineIndex == firstActive, lineIndex < firstActive)
-        var curBlur = LyricsMotionSpec.targetBlurDp(lineIndex == firstActive, abs(lineIndex - firstActive))
+        val firstVis = isVisuallyActiveAt(firstActive, eventTimes[0])
+        var curAlpha = LyricsMotionSpec.targetAlpha(firstVis, lineIndex < firstActive, abs(lineIndex - firstActive))
+        var curScale = LyricsMotionSpec.targetScale(firstVis, lineIndex < firstActive)
+        var curBlur = LyricsMotionSpec.targetBlurDp(firstVis, abs(lineIndex - firstActive))
 
         var targetAlpha = curAlpha
         var targetScale = curScale
         var targetBlur = curBlur
         var startMs = eventTimes[0]
         var started = false
+        var activeNow = firstActive
 
-        for (e in eventTimes.indices) {
-            val t = eventTimes[e]
-            if (t > posMs) break
-            val active = eventActiveIndices[e]
-            val nextAlpha = LyricsMotionSpec.targetAlpha(lineIndex == active, lineIndex < active, abs(lineIndex - active))
-            val nextScale = LyricsMotionSpec.targetScale(lineIndex == active, lineIndex < active)
-            val nextBlur = LyricsMotionSpec.targetBlurDp(lineIndex == active, abs(lineIndex - active))
+        fun stepTo(t: Long, nextActive: Int) {
+            activeNow = nextActive
+            val vis = isVisuallyActiveAt(nextActive, t)
+            val nextAlpha = LyricsMotionSpec.targetAlpha(vis, lineIndex < nextActive, abs(lineIndex - nextActive))
+            val nextScale = LyricsMotionSpec.targetScale(vis, lineIndex < nextActive)
+            val nextBlur = LyricsMotionSpec.targetBlurDp(vis, abs(lineIndex - nextActive))
 
             if (!started) {
                 curAlpha = nextAlpha; targetAlpha = nextAlpha
@@ -834,7 +871,7 @@ internal class LyricsMotionTimeline(
                 curBlur = nextBlur; targetBlur = nextBlur
                 startMs = t
                 started = true
-            } else {
+            } else if (nextAlpha != targetAlpha || nextScale != targetScale || nextBlur != targetBlur) {
                 val p = ((t - startMs).toFloat() / LyricsMotionSpec.TRANSITION_DURATION_MS).coerceIn(0f, 1f)
                 val eased = LyricsMotionSpec.TransitionEasing.transform(p)
                 curAlpha += (targetAlpha - curAlpha) * eased
@@ -845,6 +882,34 @@ internal class LyricsMotionTimeline(
                 targetBlur = nextBlur
                 startMs = t
             }
+        }
+
+        // Merge eventTimes with this line's sweep [start, end) in chronological order (zero allocs)
+        var handledSweepStart = !hasSweep || sweepStart <= eventTimes[0] || sweepStart > posMs
+        var handledSweepEnd = !hasSweep || sweepEnd <= eventTimes[0] || sweepEnd > posMs
+
+        for (e in eventTimes.indices) {
+            val t = eventTimes[e]
+            if (t > posMs) break
+            while (!handledSweepStart && sweepStart < t) {
+                handledSweepStart = true
+                stepTo(sweepStart, activeNow)
+            }
+            while (!handledSweepEnd && sweepEnd < t) {
+                handledSweepEnd = true
+                stepTo(sweepEnd, activeNow)
+            }
+            if (!handledSweepStart && sweepStart == t) handledSweepStart = true
+            if (!handledSweepEnd && sweepEnd == t) handledSweepEnd = true
+            stepTo(t, eventActiveIndices[e])
+        }
+        while (!handledSweepStart) {
+            handledSweepStart = true
+            stepTo(sweepStart, activeNow)
+        }
+        while (!handledSweepEnd) {
+            handledSweepEnd = true
+            stepTo(sweepEnd, activeNow)
         }
 
         if (started) {

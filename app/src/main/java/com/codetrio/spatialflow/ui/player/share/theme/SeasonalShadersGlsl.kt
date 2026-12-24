@@ -40,7 +40,7 @@ vec2 hash22(vec2 p) {
   return fract((p3.xx + p3.yz) * p3.zy);
 }
 
-float snowLayer(vec2 uv, float aspect, float t, float scale, float speed, float radius, float softness, float seed) {
+float snowLayer(vec2 uv, float aspect, float t, float scale, float speed, float radius, float softness, float spawnThreshold, float seed) {
   // Keep flakes round regardless of aspect ratio
   vec2 p = vec2(uv.x * aspect, uv.y) * scale;
   // Scroll downward continuously as clip-relative time increases
@@ -53,8 +53,8 @@ float snowLayer(vec2 uv, float aspect, float t, float scale, float speed, float 
   vec2 local = fract(p) - 0.5;
   vec2 rnd = hash22(cell + seed);
 
-  // Per-flake sparse visibility so density looks natural
-  if (rnd.x < 0.32) return 0.0;
+  // Sparse visibility so snowfall reads as a calm dusting, not a blizzard
+  if (rnd.x < spawnThreshold) return 0.0;
 
   float driftPhase = rnd.y * 6.2831853 + seed;
   float driftX = sin(t * (0.65 + rnd.x * 0.55) + driftPhase) * 0.22;
@@ -94,8 +94,8 @@ vec4 computeSeasonalForeground(vec2 uvTopDown, vec2 res, float t, float lightsEn
     premultRgb += vec3(0.10, 0.07, 0.05) * wireA;
     totalA = max(totalA, wireA);
 
-    // 10 evenly spaced warm bulbs along the draped wire
-    const int BULB_COUNT = 10;
+    // 8 evenly spaced warm bulbs along the draped wire
+    const int BULB_COUNT = 8;
     for (int i = 0; i < BULB_COUNT; i++) {
       float fi = float(i);
       float bx = (fi + 0.5) / float(BULB_COUNT);
@@ -121,9 +121,9 @@ vec4 computeSeasonalForeground(vec2 uvTopDown, vec2 res, float t, float lightsEn
       else if (cIdx == 3) bulbCol = vec3(1.0, 0.94, 0.78);
 
       // Cheap radial halo glow + crisp bulb core (no real-time blur!)
-      float halo = exp(-d * d * 950.0) * 0.28 * twinkle;
-      float outerHalo = exp(-d * d * 190.0) * 0.09 * twinkle;
-      float core = smoothstep(0.0115, 0.0040, d) * twinkle;
+      float halo = exp(-d * d * 1050.0) * 0.20 * twinkle;
+      float outerHalo = exp(-d * d * 240.0) * 0.06 * twinkle;
+      float core = smoothstep(0.0105, 0.0038, d) * twinkle;
 
       vec3 lightContrib = bulbCol * (core * 1.0 + halo + outerHalo) + vec3(1.0, 0.98, 0.92) * (core * 0.35);
       float lightA = clamp(core * 0.95 + halo + outerHalo, 0.0, 1.0);
@@ -134,12 +134,12 @@ vec4 computeSeasonalForeground(vec2 uvTopDown, vec2 res, float t, float lightsEn
     }
   }
 
-  // 2. Sparse faint foreground snow layer (keeps lyrics and bottom watermark crystal clear)
+  // 2. Very sparse faint foreground snow layer (keeps lyrics and bottom watermark crystal clear)
   if (snowStrength > 0.01) {
-    float fgFlake = snowLayer(uvTopDown, aspect, t, 7.5, 0.82, 0.060, 0.065, seed + 51.3);
+    float fgFlake = snowLayer(uvTopDown, aspect, t, 6.2, 0.50, 0.046, 0.055, 0.85, seed + 51.3);
     // Fade gently away near the bottom watermark & mid lyric center
     float watermarkFade = smoothstep(0.95, 0.74, uvTopDown.y);
-    float fgA = fgFlake * 0.19 * snowStrength * watermarkFade;
+    float fgA = fgFlake * 0.12 * snowStrength * watermarkFade;
     vec3 snowCol = vec3(1.0, 0.98, 0.95);
     premultRgb = premultRgb + snowCol * fgA * (1.0 - totalA);
     totalA = clamp(totalA + fgA * (1.0 - totalA), 0.0, 1.0);
@@ -252,12 +252,12 @@ void main() {
   float scrimA = mix(u_scrimTopAlpha, u_scrimBotAlpha, gT);
   color *= (1.0 - scrimA);
 
-  // 2 procedural back snow layers (far dim/blurry + mid soft-round) behind lyrics
+  // 2 sparse procedural back snow layers (far dim/blurry + mid soft-round) behind lyrics
   if (u_snowBackStrength > 0.01) {
-    float farFlake = snowLayer(uv, aspect, u_time, 18.0, 0.34, 0.055, 0.140, u_seed + 3.1);
-    float midFlake = snowLayer(uv, aspect, u_time, 11.5, 0.56, 0.068, 0.088, u_seed + 19.7);
+    float farFlake = snowLayer(uv, aspect, u_time, 12.5, 0.24, 0.042, 0.095, 0.72, u_seed + 3.1);
+    float midFlake = snowLayer(uv, aspect, u_time, 8.2, 0.38, 0.048, 0.068, 0.78, u_seed + 19.7);
     vec3 snowTint = vec3(1.0, 0.97, 0.92);
-    float backSnow = clamp((farFlake * 0.28 + midFlake * 0.44) * u_snowBackStrength, 0.0, 0.65);
+    float backSnow = clamp((farFlake * 0.18 + midFlake * 0.26) * u_snowBackStrength, 0.0, 0.36);
     color = mix(color, snowTint, backSnow);
   }
 
@@ -377,12 +377,12 @@ void main() {
     color = mix(color, color * 0.55 + u_tintColor.rgb * 0.45, clamp(u_tintStrength, 0.0, 0.45));
   }
 
-  // 2 procedural back snow layers (far dim/blurry + mid soft) behind lyrics
+  // 2 sparse procedural back snow layers (far dim/blurry + mid soft) behind lyrics
   if (u_snowBackStrength > 0.01) {
-    float farFlake = snowLayer(uvTopDown, aspect, u_time, 18.0, 0.34, 0.055, 0.140, u_seed + 3.1);
-    float midFlake = snowLayer(uvTopDown, aspect, u_time, 11.5, 0.56, 0.068, 0.088, u_seed + 19.7);
+    float farFlake = snowLayer(uvTopDown, aspect, u_time, 12.5, 0.24, 0.042, 0.095, 0.72, u_seed + 3.1);
+    float midFlake = snowLayer(uvTopDown, aspect, u_time, 8.2, 0.38, 0.048, 0.068, 0.78, u_seed + 19.7);
     vec3 snowTint = vec3(1.0, 0.97, 0.92);
-    float backSnow = clamp((farFlake * 0.26 + midFlake * 0.42) * u_snowBackStrength, 0.0, 0.62);
+    float backSnow = clamp((farFlake * 0.16 + midFlake * 0.24) * u_snowBackStrength, 0.0, 0.34);
     color = mix(color, snowTint, backSnow);
   }
 

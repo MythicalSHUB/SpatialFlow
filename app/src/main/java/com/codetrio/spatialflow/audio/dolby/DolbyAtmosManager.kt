@@ -61,7 +61,7 @@ object DolbyAtmosManager {
     private val _headroomMultiplier = MutableStateFlow(1.0f)
     val headroomMultiplier: StateFlow<Float> = _headroomMultiplier.asStateFlow()
 
-    private val _isAtmosEnabledByUser = MutableStateFlow(true)
+    private val _isAtmosEnabledByUser = MutableStateFlow(false)
     val isAtmosEnabledByUser: StateFlow<Boolean> = _isAtmosEnabledByUser.asStateFlow()
 
     private var currentSongHasAtmos: Boolean = false
@@ -79,7 +79,7 @@ object DolbyAtmosManager {
 
         val sp = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = sp
-        val isEnabled = sp.getBoolean(KEY_DOLBY_ATMOS_ENABLED, true)
+        val isEnabled = sp.getBoolean(KEY_DOLBY_ATMOS_ENABLED, false)
         _isAtmosEnabledByUser.value = isEnabled
 
         audioManager = app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager

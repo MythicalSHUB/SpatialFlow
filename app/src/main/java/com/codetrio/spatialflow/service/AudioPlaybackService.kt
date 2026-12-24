@@ -767,26 +767,131 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private var bufferStallWatchdogJob: Job? = null
+    private val rebufferDetector = RollingRebufferDetector()
+    private var hasReachedReadyForTrack: Boolean = false
+    private var pendingPreloadRunnable: Runnable? = null
+
+    private fun isOnlineUri(uri: Uri?): Boolean {
+        val scheme = uri?.scheme ?: return false
+        return scheme == "http" || scheme == "https" || scheme == "innertube" || scheme == "tidal-dash" || scheme == "deezer"
+    }
+
+    private fun cancelScheduledPreload() {
+        pendingPreloadRunnable?.let { handler.removeCallbacks(it) }
+        pendingPreloadRunnable = null
+    }
+
+    private fun failoverFromThrottledStream(host: String?, reason: String) {
+        val curUri = currentSourceUri ?: return
+        val scheme = curUri.scheme
+        if (scheme != "http" && scheme != "https") return
+        val targetHost = host?.ifBlank { null } ?: curUri.host.orEmpty()
+        if (targetHost.isBlank()) return
+
+        val resumePos = player.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = player.playWhenReady
+        val failedUrl = curUri.toString()
+
+        Log.w(TAG, "[PLAYBACK_STEP] Failing over throttled stream host=$targetHost reason=$reason pos=${resumePos}ms")
+        com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.markHostThrottled(targetHost)
+        com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.markUrlFailed(failedUrl)
+        cancelBufferStallWatchdog()
+        cancelScheduledPreload()
+
+        // 1. Prefer immediate rollback to pre-upgrade stream if this track was hot-swapped to lossless
+        val rollbackUri = preUpgradeFallbackUri
+        val rollbackVid = pendingUpgradeVideoId
+        if (rollbackUri != null && (pendingUpgradeUrl == null || pendingUpgradeUrl == failedUrl)) {
+            val origFmt = preUpgradeFormatTag.orEmpty()
+            val origProv = preUpgradeProvider.orEmpty()
+            clearUpgradeRollbackState()
+            if (rollbackVid != null) {
+                com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.invalidate(rollbackVid)
+                if (origFmt.isNotBlank()) YouTubeMusic.setResolvedFormatTag(rollbackVid, origFmt)
+                if (origProv.isNotBlank()) YouTubeMusic.setResolvedProvider(rollbackVid, origProv)
+            }
+            setResolvedStreamFormat(origFmt)
+            setResolvedStreamProvider(origProv)
+            invalidateAudioFormatCache()
+            viewModel?.updatePlaybackFormat(origFmt)
+            viewModel?.updatePlaybackProvider(origProv)
+            currentSourceUri = rollbackUri
+            hasReachedReadyForTrack = false
+            val idx = player.currentMediaItemIndex.coerceAtLeast(0)
+            val rollbackItem = buildMediaItem(rollbackUri)
+            if (player.mediaItemCount > 0 && idx in 0 until player.mediaItemCount) {
+                player.replaceMediaItem(idx, rollbackItem)
+            } else {
+                player.setMediaItem(rollbackItem)
+            }
+            player.seekTo(idx, resumePos)
+            StreamingDiagnostics.onTrackStarted(
+                isOnline = isOnlineUri(rollbackUri),
+                label = "${currentSongName.ifBlank { rollbackUri.host ?: "unknown" }} (failover_rollback)"
+            )
+            player.prepare()
+            if (wasPlaying) player.play()
+            com.codetrio.spatialflow.ui.SnackbarController.showMessage(
+                "Switched from slow server to ${origFmt.ifBlank { "standard audio" }}"
+            )
+            return
+        }
+
+        // 2. Otherwise invalidate cached lossless & YouTube stream URL and re-resolve via originalSourceUri
+        val song = this@AudioPlaybackService.currentSong ?: viewModel?.currentSong?.value
+        val vid = getCurrentVideoId() ?: originalSourceUri?.takeIf { it.scheme == "innertube" }?.host ?: song?.videoId
+        if (!vid.isNullOrBlank()) {
+            com.codetrio.spatialflow.data.sourcepool.LosslessStreamResolver.invalidate(vid)
+            YouTubeMusic.invalidateStreamCache(vid)
+        }
+        song?.id?.let { queuePreloader.invalidate(it) }
+        val reloadUri = originalSourceUri ?: song?.contentUri ?: return
+        if (reloadUri.toString() == failedUrl) {
+            Log.w(TAG, "[PLAYBACK_STEP] Cannot failover: reloadUri matches failedUrl ($targetHost)")
+            return
+        }
+        com.codetrio.spatialflow.ui.SnackbarController.showMessage("Slow server detected — switching mirror...")
+        loadAndPlay(reloadUri, resumePos)
+    }
 
     private fun startBufferStallWatchdog() {
         bufferStallWatchdogJob?.cancel()
-        val watchUri = originalSourceUri ?: currentSourceUri
+        val activeUri = currentSourceUri
+        val watchUri = originalSourceUri ?: activeUri
+        val watchHost = activeUri?.host.orEmpty()
         val watchKey = watchUri?.host ?: watchUri?.toString().orEmpty()
+        val isHttpStream = activeUri?.scheme == "http" || activeUri?.scheme == "https"
+        val stallStartMs = android.os.SystemClock.elapsedRealtime()
         bufferStallWatchdogJob = serviceScope.launch {
             var lastBufferedPos = player.bufferedPosition
             var slowExtensions = 0
             while (isActive) {
-                delay(8000L)
+                delay(4000L)
                 if (!isActive || player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady) {
                     return@launch
                 }
 
-                // Do not wipe cache or restart if slow network is still making buffer progress
+                val elapsedStallMs = android.os.SystemClock.elapsedRealtime() - stallStartMs
                 val currentBuffered = player.bufferedPosition
-                if (currentBuffered > lastBufferedPos + 500L && slowExtensions < 2) {
+                val madeProgress = currentBuffered > lastBufferedPos + 500L
+
+                if (isHttpStream && elapsedStallMs >= 12_000L && !rebufferDetector.hasFailoverFired() &&
+                    (StreamingDiagnostics.isBelowEstimatedBitrate(0.75) || !madeProgress) &&
+                    rebufferDetector.markFailoverTriggered()
+                ) {
+                    failoverFromThrottledStream(watchHost, "watchdog_${elapsedStallMs}ms")
+                    return@launch
+                }
+
+                // Do not wipe cache or restart if slow network is still making buffer progress before 12s
+                if (madeProgress && slowExtensions < 2) {
                     slowExtensions++
                     Log.d(TAG, "[PLAYBACK_STEP] Watchdog slow network progress for $watchKey (+${currentBuffered - lastBufferedPos}ms buffered); waiting without cache wipe")
                     lastBufferedPos = currentBuffered
+                    continue
+                }
+
+                if (elapsedStallMs < 8000L) {
                     continue
                 }
 
@@ -894,6 +999,13 @@ class AudioPlaybackService : MediaSessionService() {
 
             if (state == Player.STATE_BUFFERING) {
                 setProcessingState(true)
+                if (hasReachedReadyForTrack && player.playWhenReady && isOnlineUri(currentSourceUri) &&
+                    (currentSourceUri?.scheme == "http" || currentSourceUri?.scheme == "https") &&
+                    rebufferDetector.recordBufferingStall()
+                ) {
+                    failoverFromThrottledStream(currentSourceUri?.host, "repeated_buffering")
+                    return
+                }
                 startBufferStallWatchdog()
             } else {
                 cancelBufferStallWatchdog()
@@ -903,9 +1015,14 @@ class AudioPlaybackService : MediaSessionService() {
             }
 
             if (state == Player.STATE_READY) {
+                hasReachedReadyForTrack = true
                 consecutivePlaybackFailures = 0
                 setPlaybackErrorState(null)
                 viewModel?.setPlaybackReady(true)
+                if (!isCrossfading && !transportTransitions.isFading && player.volume == 0f) {
+                    Log.w(TAG, "[PLAYBACK_STEP] Unexpected player.volume==0f on STATE_READY; restoring base volume")
+                    applyCurrentBaseVolume()
+                }
                 val activeVid = getCurrentVideoId()
                 if (!activeVid.isNullOrEmpty()) {
                     streamRetryAttempts.remove(activeVid)
@@ -933,23 +1050,30 @@ class AudioPlaybackService : MediaSessionService() {
                     crossmixDirector.schedule()
                 }
                 
-                // Preload next track only after current playback has reached STATE_READY and buffered ahead safely (>=12s on online streams)
+                // Preload next track strictly after current playback has buffered ahead safely (>=15s on online streams)
+                cancelScheduledPreload()
                 val targetUriForPreload = currentSourceUri
-                fun schedulePreloadWhenBuffered(retriesRemaining: Int, delayMs: Long) {
-                    handler.postDelayed({
+                fun schedulePreloadWhenBuffered(delayMs: Long) {
+                    val runnable = Runnable {
                         if (player.playbackState == Player.STATE_READY && currentSourceUri == targetUriForPreload) {
-                            val scheme = currentSourceUri?.scheme
-                            val isOnline = scheme == "http" || scheme == "https" || scheme == "innertube" || scheme == "tidal-dash" || scheme == "deezer"
+                            val isOnline = isOnlineUri(currentSourceUri)
                             val bufferedAheadMs = (player.bufferedPosition - player.currentPosition).coerceAtLeast(0L)
-                            if (!isOnline || bufferedAheadMs >= 12_000L || retriesRemaining <= 0) {
+                            val remainingMs = if (player.duration > 0L) (player.duration - player.currentPosition).coerceAtLeast(0L) else Long.MAX_VALUE
+                            val nearEndFullyBuffered = remainingMs <= 15_000L && bufferedAheadMs >= (remainingMs - 1000L).coerceAtLeast(0L)
+                            if (!isOnline || bufferedAheadMs >= 15_000L || nearEndFullyBuffered) {
+                                pendingPreloadRunnable = null
                                 preloadNextSongIntoQueue()
                             } else {
-                                schedulePreloadWhenBuffered(retriesRemaining - 1, 2000L)
+                                schedulePreloadWhenBuffered(3000L)
                             }
+                        } else {
+                            pendingPreloadRunnable = null
                         }
-                    }, delayMs)
+                    }
+                    pendingPreloadRunnable = runnable
+                    handler.postDelayed(runnable, delayMs)
                 }
-                schedulePreloadWhenBuffered(retriesRemaining = 4, delayMs = 1500L)
+                schedulePreloadWhenBuffered(delayMs = 1500L)
             }
             
             if (state == Player.STATE_ENDED) {
@@ -1148,6 +1272,9 @@ class AudioPlaybackService : MediaSessionService() {
             newPosition: Player.PositionInfo,
             reason: Int
         ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                hasReachedReadyForTrack = false
+            }
             if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
                 Log.d(TAG, "Auto-transition detected natively")
             }
@@ -1214,8 +1341,16 @@ class AudioPlaybackService : MediaSessionService() {
                     song.id.let { servicePlayedShuffledIds.add(it) }
 
                     // Resync source URIs to prevent onPlayerError / watchdog from retrying previous song!
+                    val activeUri = mediaItem?.localConfiguration?.uri ?: song.contentUri
                     originalSourceUri = song.contentUri
-                    currentSourceUri = song.contentUri
+                    currentSourceUri = activeUri
+                    cancelScheduledPreload()
+                    rebufferDetector.onTrackChanged(song.id.toString())
+                    hasReachedReadyForTrack = (player.playbackState == Player.STATE_READY)
+                    StreamingDiagnostics.onTrackStarted(
+                        isOnline = isOnlineUri(activeUri) || isOnlineUri(song.contentUri),
+                        label = "${song.title} (auto)"
+                    )
 
                     if (song.thumbnailUrl != null) {
                         setSongMetadataByUrl(song.title, song.thumbnailUrl, song.id.toString(), song.artist)
@@ -1299,6 +1434,14 @@ class AudioPlaybackService : MediaSessionService() {
         }
         
         initializePlayer()
+        StreamingDiagnostics.onUnderrunListener = { elapsedNoFeedMs ->
+            handler.post {
+                val curUri = currentSourceUri
+                if ((curUri?.scheme == "http" || curUri?.scheme == "https") && rebufferDetector.recordUnderrun()) {
+                    failoverFromThrottledStream(curUri.host, "underrun_${elapsedNoFeedMs}ms")
+                }
+            }
+        }
         setupMediaSession()
         loadAudioPreferences()
         setupPreferenceListener()
@@ -1451,6 +1594,8 @@ class AudioPlaybackService : MediaSessionService() {
         prefListener?.let {
             appSettings.unregisterOnSharedPreferenceChangeListener(it)
         }
+        StreamingDiagnostics.onUnderrunListener = null
+        cancelScheduledPreload()
         handler.removeCallbacksAndMessages(null)
         
         viewModelObservationJob?.cancel()
@@ -1910,8 +2055,8 @@ class AudioPlaybackService : MediaSessionService() {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         audioFocusEnabled = prefs.getBoolean(KEY_AUDIO_FOCUS, true)
         Log.d(TAG, "initializePlayer: audioFocusEnabled=$audioFocusEnabled")
-        playerManager = CrossfadePlayerManager(this, serviceScope) { proc, reverb, eightD, tel, filter, spatial ->
-            buildExoPlayer(proc, reverb, eightD, tel, filter, spatial, false)
+        playerManager = CrossfadePlayerManager(this, serviceScope) { proc, masterDsp, reverb, eightD, tel, filter, spatial ->
+            buildExoPlayer(proc, masterDsp, reverb, eightD, tel, filter, spatial, false)
         }
         player.addListener(mainPlayerListener)
         _activePlayerFlow.value = activeMediaPlayer
@@ -2077,8 +2222,12 @@ class AudioPlaybackService : MediaSessionService() {
         val dacDirectEnabled = com.codetrio.spatialflow.util.QualityModeSelector.isDacDirectModeEnabled(this)
         val bitPerfectEnabled = com.codetrio.spatialflow.util.QualityModeSelector.isDacBitPerfectEnabled(this)
         val usbExclusiveEnabled = com.codetrio.spatialflow.util.QualityModeSelector.isUsbExclusiveModeEnabled(this)
-        // Bit-Perfect applies exclusively to USB DAC devices. For Wireless (Bluetooth) or Speaker outputs, Bit-Perfect is bypassed.
-        val isBitPerfectMode = dacConnected && bitPerfectEnabled
+        // Bit-Perfect lock applies strictly when BOTH USB DAC is connected AND Bit-Perfect is ON.
+        // Effects remain active on Speakers, Wired, Bluetooth, and USB Audio with Bit-Perfect OFF.
+        val isBitPerfectMode = com.codetrio.spatialflow.audio.dsp.EffectsLockPolicy.isLockedByBitPerfect(
+            isDacConnected = dacConnected,
+            isBitPerfectEnabled = bitPerfectEnabled
+        )
         val dacDevice = com.codetrio.spatialflow.service.dac.UsbDacManager.activeDacDevice
 
         val shouldBypassDsp = isBitPerfectMode
@@ -2207,6 +2356,7 @@ class AudioPlaybackService : MediaSessionService() {
 
     private fun buildExoPlayer(
         processor: StereoBalanceProcessor,
+        masterDsp: com.codetrio.spatialflow.audio.dsp.SpatialFlowMasterDspProcessor,
         reverb: ReverbAudioProcessor,
         eightD: EightDAudioProcessor,
         telemetry: com.codetrio.spatialflow.service.dac.AudioTelemetryProcessor,
@@ -2251,6 +2401,7 @@ class AudioPlaybackService : MediaSessionService() {
                                 telemetryProcessor = telemetry,
                                 balanceProcessor = processor,
                                 filterProcessor = filter,
+                                masterDspProcessor = masterDsp,
                                 spatialAudioProcessor = spatial,
                                 eightDProcessor = eightD,
                                 reverbProcessor = reverb
@@ -2296,8 +2447,8 @@ class AudioPlaybackService : MediaSessionService() {
             .setBufferDurationsMs(
                 45000,  // minBufferMs (45s buffer for Lossless/Hi-Res resilience)
                 120000, // maxBufferMs (up to 120s in memory)
-                250,    // bufferForPlaybackMs (250ms rapid startup)
-                1500    // bufferForPlaybackAfterRebufferMs (1.5s fast recovery on network dips)
+                500,    // bufferForPlaybackMs (500ms fast startup)
+                5000    // bufferForPlaybackAfterRebufferMs (5s cushion prevents 1.5s drain/underrun thrashing)
             )
             .setBackBuffer(15000, true) // Retain 15s of back buffer for instantaneous rewinds
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -2335,6 +2486,17 @@ class AudioPlaybackService : MediaSessionService() {
         // Add real-time format and DAC synchronization analytics listener
         StreamingDiagnostics.attachToPlayer(playerInstance) { playerInstance == player }
         playerInstance.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+            override fun onAudioSessionIdChanged(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                audioSessionId: Int
+            ) {
+                if (playerInstance == player && audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
+                    // Re-sync visualizer tap & DSP snapshot across AudioTrack rebuilds and lossless hot-swaps
+                    syncVisualizerTap()
+                    initializeAudioEffectsSafe()
+                }
+            }
+
             override fun onLoadCompleted(
                 eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
                 loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
@@ -2497,7 +2659,8 @@ class AudioPlaybackService : MediaSessionService() {
             return
         }
 
-        // Update live source telemetry stats with verified bitrate
+        // Update live source telemetry stats & stream diagnostics with verified bitrate
+        StreamingDiagnostics.setEstimatedStreamBitrateBps(kbps * 1000)
         com.codetrio.spatialflow.service.dac.UsbDacManager.updateSourceStats(
             currentSource.copy(bitrateBps = kbps * 1000)
         )
@@ -2642,12 +2805,19 @@ class AudioPlaybackService : MediaSessionService() {
             try {
                 // Defer length probe so it does not compete with ExoPlayer's initial chunk fetch
                 kotlinx.coroutines.delay(2500L)
-                val req = okhttp3.Request.Builder()
+                val reqBuilder = okhttp3.Request.Builder()
                     .url(urlStr)
                     .header("Range", "bytes=0-0")
                     .header("User-Agent", "SpatialFlow/${BuildConfig.VERSION_NAME} (Android)")
                     .get()
-                    .build()
+                if (com.codetrio.spatialflow.data.muzo.MuzoAccountManager.isMuzoMediaUrl(urlStr)) {
+                    com.codetrio.spatialflow.data.muzo.MuzoAccountManager
+                        .resolveMediaRequestHeaders(urlStr)
+                        .forEach { (headerName, headerValue) ->
+                            reqBuilder.header(headerName, headerValue)
+                        }
+                }
+                val req = reqBuilder.build()
 
                 probeOkHttpClient.newCall(req).execute().use { resp ->
                     var total = -1L
@@ -2861,6 +3031,12 @@ class AudioPlaybackService : MediaSessionService() {
         val wasPlaying = player.isPlaying
         val targetUri = result.url.toUri()
         currentSourceUri = targetUri
+        hasReachedReadyForTrack = false
+        cancelScheduledPreload()
+        StreamingDiagnostics.onTrackStarted(
+            isOnline = true,
+            label = "${currentSongName.ifBlank { mediaId }} (${result.providerName})"
+        )
 
         val currentIdx = player.currentMediaItemIndex
         val newMediaItem = buildMediaItem(targetUri)
@@ -3034,6 +3210,10 @@ class AudioPlaybackService : MediaSessionService() {
         }
         this.viewModel = vm
         vm.hapticManager = hapticManager
+        if (::playerManager.isInitialized) {
+            playerManager.updateEffectsState(vm.effectsState.value)
+            updateBaseVolume()
+        }
 
         // Bidirectional synchronization: sync autonomous service state back to the newly attached ViewModel!
         val playerInitialized = isCastSessionActive || ::playerManager.isInitialized
@@ -3575,6 +3755,7 @@ class AudioPlaybackService : MediaSessionService() {
         val vid = if (uri.scheme == "innertube") uri.host else song?.videoId
         Log.i(TAG, "[PLAYBACK_STEP] Manual Retry triggered uri=$uri vid=$vid resumePos=${resumePos}ms")
         consecutivePlaybackFailures = 0
+        rebufferDetector.reset()
         setPlaybackErrorState(null)
         setProcessingState(true)
         if (!vid.isNullOrBlank()) {
@@ -4301,6 +4482,20 @@ class AudioPlaybackService : MediaSessionService() {
         }
     }
 
+    fun updateEffectsState(state: com.codetrio.spatialflow.audio.dsp.EffectsSettingsState) {
+        if (!::playerManager.isInitialized) return
+        val prev = playerManager.currentEffectsState
+        playerManager.updateEffectsState(state)
+        val rgChanged = prev.replayGainMode != state.replayGainMode ||
+            prev.replayGainPreampDb != state.replayGainPreampDb ||
+            prev.replayGainUntaggedPreampDb != state.replayGainUntaggedPreampDb ||
+            prev.replayGainPreventClipping != state.replayGainPreventClipping ||
+            prev.masterEnabled != state.masterEnabled
+        if (rgChanged) {
+            updateBaseVolume()
+        }
+    }
+
     fun setEqualizerEnabled(enabled: Boolean) {
         playerManager.setEqualizerEnabled(enabled, viewModel)
     }
@@ -4409,8 +4604,11 @@ class AudioPlaybackService : MediaSessionService() {
                 this.currentArtist = currentSong.artist
             }
             val durMs = currentSong?.duration ?: 0L
+            cancelScheduledPreload()
+            hasReachedReadyForTrack = false
+            rebufferDetector.onTrackChanged(currentSong?.id?.toString() ?: originalSourceUri?.toString() ?: uri.toString())
             StreamingDiagnostics.onTrackStarted(
-                isOnline = scheme == "http" || scheme == "https" || scheme == "innertube" || scheme == "tidal-dash" || scheme == "deezer",
+                isOnline = isOnlineUri(uri),
                 label = "${currentSongName.ifBlank { uri.host ?: "unknown" }} (${scheme ?: "local"})"
             )
             probeStreamContentLength(uri, durMs)
@@ -4919,8 +5117,16 @@ class AudioPlaybackService : MediaSessionService() {
         override fun createIncoming(index: Int, positionMs: Long, parameters: PlaybackParameters): ExoPlayer {
             pendingIncomingIndex = index
             val filter = com.codetrio.spatialflow.crossmix.audio.CrossmixTransitionAudioProcessor()
+            val incomingMasterDsp = com.codetrio.spatialflow.audio.dsp.SpatialFlowMasterDspProcessor(publishMeters = false).apply {
+                isDspBypassed = if (::playerManager.isInitialized) playerManager.isDspBypassed else false
+                if (::playerManager.isInitialized) {
+                    updateSettings(playerManager.currentEffectsState)
+                    setTrackGainDb(if (isDspBypassed) 0f else playerManager.currentTrackGainDb)
+                }
+            }
             val incoming = buildExoPlayer(
                 processor = StereoBalanceProcessor(),
+                masterDsp = incomingMasterDsp,
                 reverb = ReverbAudioProcessor(),
                 eightD = EightDAudioProcessor(),
                 telemetry = com.codetrio.spatialflow.service.dac.AudioTelemetryProcessor(),
@@ -5531,118 +5737,29 @@ class AudioPlaybackService : MediaSessionService() {
         fun getService(): AudioPlaybackService = this@AudioPlaybackService
     }
 
+    /**
+     * Kept as a zero-overhead passthrough because native-depth L/R Stereo Balance now executes
+     * inside [com.codetrio.spatialflow.audio.dsp.SpatialFlowMasterDspProcessor] without 16-bit downsampling.
+     */
     inner class StereoBalanceProcessor : androidx.media3.common.audio.BaseAudioProcessor() {
-        private var currentBalance = 0f
-        private var targetBalance = 0f
-
-        fun setBalance(bal: Float) {
-            targetBalance = bal.coerceIn(-1f, 1f)
-        }
+        @Suppress("UNUSED_PARAMETER")
+        fun setBalance(bal: Float) { /* handled natively by SpatialFlowMasterDspProcessor */ }
 
         @Volatile var enabled = true
 
         override fun onConfigure(inputAudioFormat: androidx.media3.common.audio.AudioProcessor.AudioFormat): androidx.media3.common.audio.AudioProcessor.AudioFormat {
-            val encoding = inputAudioFormat.encoding
-            if (encoding != C.ENCODING_PCM_16BIT && encoding != C.ENCODING_PCM_FLOAT &&
-                encoding != C.ENCODING_PCM_24BIT && encoding != C.ENCODING_PCM_32BIT) {
-                throw androidx.media3.common.audio.AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+            return if (com.codetrio.spatialflow.audio.dsp.PcmSampleCodec.isSupportedEncoding(inputAudioFormat.encoding)) {
+                inputAudioFormat
+            } else {
+                androidx.media3.common.audio.AudioProcessor.AudioFormat.NOT_SET
             }
-            // In bit-perfect mode or when DSP is bypassed, passthrough untouched original format (supports 24-bit / 32-bit to DAC)
-            if (!enabled) {
-                return inputAudioFormat
-            }
-            // If balance is centered (0f), passthrough untouched format
-            if (targetBalance == 0f && currentBalance == 0f) {
-                return inputAudioFormat
-            }
-            // Universal compatibility mode: output 16-bit stereo PCM
-            return androidx.media3.common.audio.AudioProcessor.AudioFormat(inputAudioFormat.sampleRate, 2, C.ENCODING_PCM_16BIT)
         }
 
         @OptIn(UnstableApi::class)
         override fun queueInput(inputBuffer: ByteBuffer) {
             if (!inputBuffer.hasRemaining()) return
-
-            if (!enabled || (targetBalance == 0f && currentBalance == 0f)) {
-                val remaining = inputBuffer.remaining()
-                val outBuffer = replaceOutputBuffer(remaining)
-                outBuffer.put(inputBuffer)
-                outBuffer.flip()
-                return
-            }
-
-            val isStereo = inputAudioFormat.channelCount == 2
-            val inEncoding = inputAudioFormat.encoding
-            val inBytesPerSample = when (inEncoding) {
-                C.ENCODING_PCM_16BIT -> 2
-                C.ENCODING_PCM_24BIT -> 3
-                C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 4
-                else -> 2
-            }
-            val inputFrameSize = inBytesPerSample * inputAudioFormat.channelCount
-            val frameCount = inputBuffer.remaining() / inputFrameSize
-            if (frameCount <= 0) return
-
-            // Output is ALWAYS 16-bit Stereo PCM: 2 bytes * 2 channels = 4 bytes per frame
-            val outBuffer = replaceOutputBuffer(frameCount * 4)
-
-            val leftVol = if (targetBalance > 0) 1f - targetBalance else 1f
-            val rightVol = if (targetBalance < 0) 1f + targetBalance else 1f
-
-            when (inEncoding) {
-                C.ENCODING_PCM_16BIT -> {
-                    while (inputBuffer.remaining() >= inputFrameSize) {
-                        val left = inputBuffer.short
-                        val right = if (isStereo) inputBuffer.short else left
-                        outBuffer.putShort((left * leftVol).toInt().coerceIn(-32768, 32767).toShort())
-                        outBuffer.putShort((right * rightVol).toInt().coerceIn(-32768, 32767).toShort())
-                    }
-                }
-                C.ENCODING_PCM_FLOAT -> {
-                    while (inputBuffer.remaining() >= inputFrameSize) {
-                        val left = inputBuffer.float
-                        val right = if (isStereo) inputBuffer.float else left
-                        val sL = (left * leftVol * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-                        val sR = (right * rightVol * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-                        outBuffer.putShort(sL)
-                        outBuffer.putShort(sR)
-                    }
-                }
-                C.ENCODING_PCM_24BIT -> {
-                    val inv24 = 1.0f / 8388608.0f
-                    while (inputBuffer.remaining() >= inputFrameSize) {
-                        val b0 = inputBuffer.get().toInt() and 0xFF
-                        val b1 = inputBuffer.get().toInt() and 0xFF
-                        val b2 = inputBuffer.get().toInt() and 0xFF
-                        val raw24 = (b2 shl 16) or (b1 shl 8) or b0
-                        val signed24 = if ((raw24 and 0x800000) != 0) raw24 or -0x1000000 else raw24
-                        val sampleL = signed24 * inv24
-                        val sampleR = if (isStereo) {
-                            val r0 = inputBuffer.get().toInt() and 0xFF
-                            val r1 = inputBuffer.get().toInt() and 0xFF
-                            val r2 = inputBuffer.get().toInt() and 0xFF
-                            val rawR = (r2 shl 16) or (r1 shl 8) or r0
-                            val signedR = if ((rawR and 0x800000) != 0) rawR or -0x1000000 else rawR
-                            signedR * inv24
-                        } else sampleL
-                        val sL = (sampleL * leftVol * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-                        val sR = (sampleR * rightVol * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-                        outBuffer.putShort(sL)
-                        outBuffer.putShort(sR)
-                    }
-                }
-                C.ENCODING_PCM_32BIT -> {
-                    val inv32 = 1.0f / 2147483648.0f
-                    while (inputBuffer.remaining() >= inputFrameSize) {
-                        val sampleL = inputBuffer.int * inv32
-                        val sampleR = if (isStereo) inputBuffer.int * inv32 else sampleL
-                        val sL = (sampleL * leftVol * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-                        val sR = (sampleR * rightVol * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-                        outBuffer.putShort(sL)
-                        outBuffer.putShort(sR)
-                    }
-                }
-            }
+            val outBuffer = replaceOutputBuffer(inputBuffer.remaining())
+            outBuffer.put(inputBuffer)
             outBuffer.flip()
         }
     }
@@ -5699,85 +5816,136 @@ class AudioPlaybackService : MediaSessionService() {
     }
 
     private fun updateBaseVolume() {
-        val prefs = getSharedPreferences(com.codetrio.spatialflow.ui.SettingsViewModel.PREFS_NAME,
+        val prefs = getSharedPreferences(
+            com.codetrio.spatialflow.ui.SettingsViewModel.PREFS_NAME,
             MODE_PRIVATE
         )
-        val enabled = prefs.getBoolean(com.codetrio.spatialflow.ui.SettingsViewModel.KEY_VOLUME_NORMALIZATION_ENABLED, false)
-        
-        Log.d(TAG, "updateBaseVolume: normalizationEnabled=$enabled")
-        
-        if (!enabled) {
+        val normEnabled = prefs.getBoolean(com.codetrio.spatialflow.ui.SettingsViewModel.KEY_VOLUME_NORMALIZATION_ENABLED, true)
+        val fx = if (::playerManager.isInitialized) playerManager.currentEffectsState else com.codetrio.spatialflow.audio.dsp.EffectsSettingsState()
+        val rgMode = if (fx.masterEnabled) fx.replayGainMode else com.codetrio.spatialflow.audio.dsp.ReplayGainMode.OFF
+        val song = this.currentSong ?: servicePlaylist.getOrNull(serviceCurrentIndex) ?: viewModel?.currentSong?.value
+
+        com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.clearTrackReplayGain()
+
+        if (!normEnabled && rgMode == com.codetrio.spatialflow.audio.dsp.ReplayGainMode.OFF) {
             rawBaseVolume = 1.0f
+            if (::playerManager.isInitialized) playerManager.setTrackGainDb(0f)
             applyCurrentBaseVolume()
             return
         }
 
-        val targetLufs = prefs.getFloat(com.codetrio.spatialflow.ui.SettingsViewModel.KEY_TARGET_LUFS, -14f)
-        val song = this.currentSong ?: servicePlaylist.getOrNull(serviceCurrentIndex) ?: viewModel?.currentSong?.value
-        
-        Log.d(TAG, "updateBaseVolume: targetLufs=$targetLufs, song=${song?.title}, videoId=${song?.videoId}")
-        
-        if (song == null) return
-        
+        if (song == null) {
+            if (::playerManager.isInitialized) playerManager.setTrackGainDb(0f)
+            return
+        }
+
+        val targetLufs = prefs.getFloat(com.codetrio.spatialflow.ui.SettingsViewModel.KEY_TARGET_LUFS, -11f)
+
+        // Read ReplayGain / R128 tags off-main for local files when ReplayGain is enabled
+        if (rgMode != com.codetrio.spatialflow.audio.dsp.ReplayGainMode.OFF &&
+            song.videoId.isNullOrEmpty() && !song.path.isNullOrEmpty() && !song.path.startsWith("http")
+        ) {
+            val pathCopy = song.path
+            val songIdCopy = song.id
+            serviceScope.launch(Dispatchers.IO) {
+                val tags = com.codetrio.spatialflow.audio.dsp.ReplayGainTagReader.readFromFile(pathCopy)
+                if (tags != null && tags.hasAnyTag) {
+                    val rgDb = tags.resolveGainDb(
+                        mode = rgMode,
+                        preampDb = fx.replayGainPreampDb,
+                        untaggedPreampDb = fx.replayGainUntaggedPreampDb,
+                        preventClipping = fx.replayGainPreventClipping
+                    )
+                    com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplayGainDb =
+                        if (rgMode == com.codetrio.spatialflow.audio.dsp.ReplayGainMode.ALBUM) tags.albumGainDb ?: tags.trackGainDb else tags.trackGainDb ?: tags.albumGainDb
+                    com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplayPeak =
+                        if (rgMode == com.codetrio.spatialflow.audio.dsp.ReplayGainMode.ALBUM) tags.albumPeak ?: tags.trackPeak else tags.trackPeak ?: tags.albumPeak
+                    com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplaySource = "File Tag (${rgMode.label})"
+                    withContext(Dispatchers.Main) {
+                        val activeId = (this@AudioPlaybackService.currentSong ?: viewModel?.currentSong?.value)?.id
+                        if (activeId == songIdCopy && ::playerManager.isInitialized) {
+                            rawBaseVolume = 1.0f
+                            playerManager.setTrackGainDb(rgDb)
+                            applyCurrentBaseVolume()
+                        }
+                    }
+                    return@launch
+                }
+                // Fallback to LUFS analyzer when file has no embedded ReplayGain tags
+                val lufs = song.lufs ?: com.codetrio.spatialflow.player.LoudnessAnalyzer.analyzeLufsFast(pathCopy)?.also { measured ->
+                    song.lufs = measured
+                    val db = com.codetrio.spatialflow.data.db.MusicDatabase.getDatabase(applicationContext)
+                    db.playlistDao().updateSongLufs(songIdCopy.toString(), measured)
+                }
+                withContext(Dispatchers.Main) {
+                    val activeId = (this@AudioPlaybackService.currentSong ?: viewModel?.currentSong?.value)?.id
+                    if (activeId != songIdCopy) return@withContext
+                    if (lufs != null) {
+                        com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplayGainDb = (targetLufs - lufs)
+                        com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplaySource = "LUFS Measured"
+                        applyLufsGain(lufs, targetLufs, fx.replayGainPreampDb, fx.replayGainPreventClipping)
+                    } else if (::playerManager.isInitialized) {
+                        rawBaseVolume = 1.0f
+                        playerManager.setTrackGainDb(fx.replayGainUntaggedPreampDb)
+                        applyCurrentBaseVolume()
+                    }
+                }
+            }
+            return
+        }
+
         if (song.lufs != null) {
-            Log.d(TAG, "updateBaseVolume: Using pre-cached LUFS (${song.lufs})")
-            applyLufsGain(song.lufs!!, targetLufs)
-        } else if (song.videoId.isNullOrEmpty() && !song.path.isNullOrEmpty() && song.path.startsWith("http") == false) {
-            // Local file with missing LUFS metadata
-            Log.d(TAG, "updateBaseVolume: Analyzing local file LUFS for ${song.path}")
+            com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplayGainDb = (targetLufs - song.lufs!!)
+            com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplaySource = "Cached LUFS"
+            applyLufsGain(song.lufs!!, targetLufs, if (rgMode != com.codetrio.spatialflow.audio.dsp.ReplayGainMode.OFF) fx.replayGainPreampDb else 0f, fx.replayGainPreventClipping)
+        } else if (song.videoId.isNullOrEmpty() && !song.path.isNullOrEmpty() && !song.path.startsWith("http")) {
             serviceScope.launch(Dispatchers.IO) {
                 val measured = com.codetrio.spatialflow.player.LoudnessAnalyzer.analyzeLufsFast(song.path)
                 if (measured != null) {
-                    // Update in-memory so we don't re-analyze
                     song.lufs = measured
-                    // Save to playlist db if applicable
                     val db = com.codetrio.spatialflow.data.db.MusicDatabase.getDatabase(applicationContext)
                     db.playlistDao().updateSongLufs(song.id.toString(), measured)
-                    
                     withContext(Dispatchers.Main) {
-                        applyLufsGain(measured, targetLufs)
+                        com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplayGainDb = (targetLufs - measured)
+                        com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplaySource = "LUFS Measured"
+                        applyLufsGain(measured, targetLufs, 0f, true)
                     }
                 }
             }
         } else if (!song.videoId.isNullOrEmpty()) {
-            // Online stream: fetch true loudness offset from YouTube Music API
-            Log.d(TAG, "updateBaseVolume: Fetching online loudnessDb for videoId=${song.videoId}")
+            val videoIdCopy = song.videoId!!
             serviceScope.launch(Dispatchers.IO) {
-                val loudnessDb = YouTubeMusic.getLoudnessDb(song.videoId!!).getOrNull()
-                val estimatedLufs = if (loudnessDb != null) {
-                    // YouTube target is roughly -14 LUFS. The loudnessDb is the relative offset.
-                    -14.0f + loudnessDb
-                } else {
-                    // Fallback if API doesn't provide the loudness
-                    Log.d(TAG, "updateBaseVolume: Falling back to -10 LUFS")
-                    -10f 
-                }
-                
+                val loudnessDb = YouTubeMusic.getLoudnessDb(videoIdCopy).getOrNull()
+                val estimatedLufs = if (loudnessDb != null) -14.0f + loudnessDb else -10f
                 withContext(Dispatchers.Main) {
-                    applyLufsGain(estimatedLufs, targetLufs)
+                    val activeVid = (this@AudioPlaybackService.currentSong ?: viewModel?.currentSong?.value)?.videoId
+                    if (activeVid != videoIdCopy) return@withContext
+                    com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplayGainDb = (targetLufs - estimatedLufs)
+                    com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters.detectedReplaySource = if (loudnessDb != null) "Stream Loudness" else "Default Target"
+                    val extraPreamp = if (rgMode != com.codetrio.spatialflow.audio.dsp.ReplayGainMode.OFF) fx.replayGainPreampDb else 0f
+                    applyLufsGain(estimatedLufs, targetLufs, extraPreamp, fx.replayGainPreventClipping)
                 }
             }
         } else {
-            // Unrecognized streams get a fallback normalization of -10 LUFS
-            Log.d(TAG, "updateBaseVolume: Unrecognized stream, using fallback -10 LUFS")
-            applyLufsGain(-10f, targetLufs)
+            applyLufsGain(-10f, targetLufs, 0f, true)
         }
     }
 
-    private fun applyLufsGain(lufs: Float, targetLufs: Float) {
-        val gain = com.codetrio.spatialflow.player.VolumeNormalizer.calculateGain(lufs, targetLufs)
-        val linearVolume = com.codetrio.spatialflow.player.VolumeNormalizer.dbToLinear(gain)
-        
-        // ExoPlayer's volume property is a multiplier from 0.0 to 1.0. It cannot amplify > 100%.
-        // If linearVolume > 1.0, it means the target LUFS is louder than the song's intrinsic loudness.
-        rawBaseVolume = linearVolume.coerceIn(0.0f, 1.0f)
-        
-        if (linearVolume > 1.0f) {
-            Log.w(TAG, "Volume Normalization: Requested gain ($gain dB) requires volume > 100% ($linearVolume). Clamped to 1.0. Target LUFS ($targetLufs) may be set too high.")
+    private fun applyLufsGain(lufs: Float, targetLufs: Float, extraPreampDb: Float = 0f, preventClipping: Boolean = true) {
+        val rawGainDb = com.codetrio.spatialflow.player.VolumeNormalizer.calculateGain(lufs, targetLufs) + extraPreampDb
+        val safeGainDb = if (preventClipping) rawGainDb.coerceIn(-18f, 12f) else rawGainDb.coerceIn(-18f, 18f)
+
+        // Route BOTH positive boosts and negative cuts directly through the 64-bit DSP preamp
+        // (backed by its -0.2 dBFS peak limiter), removing ExoPlayer's 1.0f volume ceiling!
+        if (!isBitPerfectNow() && ::playerManager.isInitialized) {
+            rawBaseVolume = 1.0f
+            playerManager.setTrackGainDb(safeGainDb)
+            Log.d(TAG, "Applied 64-bit DSP Normalization/RG: lufs=$lufs, target=$targetLufs, gainDb=$safeGainDb")
         } else {
-            Log.d(TAG, "Applied Volume Normalization: lufs=$lufs, target=$targetLufs, gain=$gain, baseVol=$rawBaseVolume")
+            val linearVolume = com.codetrio.spatialflow.player.VolumeNormalizer.dbToLinear(safeGainDb)
+            rawBaseVolume = linearVolume.coerceIn(0.0f, 1.0f)
         }
-        
+
         applyCurrentBaseVolume()
     }
 
@@ -5884,13 +6052,18 @@ class AudioPlaybackService : MediaSessionService() {
         }
 
         override fun onConfigure(inputAudioFormat: androidx.media3.common.audio.AudioProcessor.AudioFormat): androidx.media3.common.audio.AudioProcessor.AudioFormat {
-            if (!enabled || intensity <= 0.01f || preset == 0) {
-                return inputAudioFormat
-            }
-            if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT && inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT) {
+            // Always accept & preserve native 16/24/32-bit or Float32 encoding (stereo output for 1..2 ch)
+            // so toggling Reverb mid-track on 24-bit FLAC never corrupts bytes or mismatches format.
+            if (!com.codetrio.spatialflow.audio.dsp.PcmSampleCodec.isSupportedEncoding(inputAudioFormat.encoding) ||
+                inputAudioFormat.channelCount !in 1..2
+            ) {
                 return androidx.media3.common.audio.AudioProcessor.AudioFormat.NOT_SET
             }
-            return androidx.media3.common.audio.AudioProcessor.AudioFormat(inputAudioFormat.sampleRate, 2, inputAudioFormat.encoding)
+            return androidx.media3.common.audio.AudioProcessor.AudioFormat(
+                inputAudioFormat.sampleRate,
+                2,
+                inputAudioFormat.encoding
+            )
         }
 
         @Deprecated("Deprecated in Java")
@@ -5956,52 +6129,50 @@ class AudioPlaybackService : MediaSessionService() {
             }
         }
 
+        private val reverbDither = com.codetrio.spatialflow.audio.dsp.TpdfDither(seed = 0x7E4B_2119)
+
         override fun queueInput(inputBuffer: ByteBuffer) {
             if (!inputBuffer.hasRemaining()) return
 
+            val inEnc = inputAudioFormat.encoding
+            val inCh = inputAudioFormat.channelCount
+            val isStereo = inCh == 2
+            val bytesPerSample = com.codetrio.spatialflow.audio.dsp.PcmSampleCodec.bytesPerSample(inEnc)
+            val inputFrameSize = bytesPerSample * inCh
+            if (inputFrameSize <= 0) return
+            val frameCount = inputBuffer.remaining() / inputFrameSize
+            if (frameCount <= 0) return
+            val outBuffer = replaceOutputBuffer(frameCount * 2 * bytesPerSample)
+            inputBuffer.order(java.nio.ByteOrder.nativeOrder())
+            outBuffer.order(java.nio.ByteOrder.nativeOrder())
+
             if (!enabled || intensity <= 0.01f || preset == 0) {
-                val remaining = inputBuffer.remaining()
-                val outBuffer = replaceOutputBuffer(remaining)
-                outBuffer.put(inputBuffer)
+                if (isStereo) {
+                    outBuffer.put(inputBuffer)
+                } else {
+                    for (i in 0 until frameCount) {
+                        val s = com.codetrio.spatialflow.audio.dsp.PcmSampleCodec.readFloat(inputBuffer, inEnc)
+                        com.codetrio.spatialflow.audio.dsp.PcmSampleCodec.writeFloat(outBuffer, inEnc, s)
+                        com.codetrio.spatialflow.audio.dsp.PcmSampleCodec.writeFloat(outBuffer, inEnc, s)
+                    }
+                }
                 outBuffer.flip()
                 return
             }
 
-            val isStereo = inputAudioFormat.channelCount == 2
-            val is16Bit = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT
-            val bytesPerSample = if (is16Bit) 2 else 4
-            val inputFrameSize = bytesPerSample * inputAudioFormat.channelCount
-            val frameCount = inputBuffer.remaining() / inputFrameSize
-            val outBuffer = replaceOutputBuffer(frameCount * 2 * bytesPerSample)
-
             updateEngineParameters(inputAudioFormat.sampleRate)
+            val applyDither = inEnc == C.ENCODING_PCM_16BIT
 
-            if (is16Bit) {
-                while (inputBuffer.hasRemaining()) {
-                    val leftShort = inputBuffer.short
-                    val rightShort = if (isStereo) inputBuffer.short else leftShort
-                    
-                    val leftIn = leftShort.toFloat() / 32768.0f
-                    val rightIn = rightShort.toFloat() / 32768.0f
-                    
-                    val outPair = processSample(leftIn, rightIn)
-                    
-                    val leftClamped = (outPair.left * 32768.0f).coerceIn(-32768.0f, 32767.0f).toInt().toShort()
-                    val rightClamped = (outPair.right * 32768.0f).coerceIn(-32768.0f, 32767.0f).toInt().toShort()
-                    
-                    outBuffer.putShort(leftClamped)
-                    outBuffer.putShort(rightClamped)
-                }
-            } else {
-                // Float PCM path: Used only in Studio mode where 32-bit float audio processing is active.
-                while (inputBuffer.hasRemaining()) {
-                    val leftIn = inputBuffer.float
-                    val rightIn = if (isStereo) inputBuffer.float else leftIn
-                    
-                    val outPair = processSample(leftIn, rightIn)
-                    
-                    outBuffer.putFloat(outPair.left)
-                    outBuffer.putFloat(outPair.right)
+            for (i in 0 until frameCount) {
+                val leftIn = com.codetrio.spatialflow.audio.dsp.PcmSampleCodec.readFloat(inputBuffer, inEnc)
+                val rightIn = if (isStereo) com.codetrio.spatialflow.audio.dsp.PcmSampleCodec.readFloat(inputBuffer, inEnc) else leftIn
+                val outPair = processSample(leftIn, rightIn)
+                if (applyDither) {
+                    com.codetrio.spatialflow.audio.dsp.PcmSampleCodec.writeFloat(outBuffer, inEnc, outPair.left, reverbDither.nextLsb().toFloat())
+                    com.codetrio.spatialflow.audio.dsp.PcmSampleCodec.writeFloat(outBuffer, inEnc, outPair.right, reverbDither.nextLsb().toFloat())
+                } else {
+                    com.codetrio.spatialflow.audio.dsp.PcmSampleCodec.writeFloat(outBuffer, inEnc, outPair.left)
+                    com.codetrio.spatialflow.audio.dsp.PcmSampleCodec.writeFloat(outBuffer, inEnc, outPair.right)
                 }
             }
             outBuffer.flip()

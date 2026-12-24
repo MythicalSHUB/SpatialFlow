@@ -12,6 +12,10 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import com.codetrio.spatialflow.audio.dsp.EffectsLiveMeters
+import com.codetrio.spatialflow.audio.dsp.EffectsSettingsState
+import com.codetrio.spatialflow.audio.dsp.EqMode
+import com.codetrio.spatialflow.audio.dsp.SpatialFlowMasterDspProcessor
 import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +31,7 @@ class CrossfadePlayerManager(
     private val serviceScope: CoroutineScope,
     private val buildExoPlayer: (
         AudioPlaybackService.StereoBalanceProcessor,
+        SpatialFlowMasterDspProcessor,
         AudioPlaybackService.ReverbAudioProcessor,
         EightDAudioProcessor,
         com.codetrio.spatialflow.service.dac.AudioTelemetryProcessor,
@@ -39,6 +44,8 @@ class CrossfadePlayerManager(
     // --- Active Playback Properties ---
     var mainProcessor: AudioPlaybackService.StereoBalanceProcessor = service.StereoBalanceProcessor()
         private set
+    var mainMasterDsp: SpatialFlowMasterDspProcessor = SpatialFlowMasterDspProcessor(publishMeters = true)
+        private set
     var mainReverbProcessor: AudioPlaybackService.ReverbAudioProcessor = AudioPlaybackService.ReverbAudioProcessor()
         private set
     var mainEightDProcessor: EightDAudioProcessor = EightDAudioProcessor()
@@ -50,35 +57,63 @@ class CrossfadePlayerManager(
     var mainSpatialAudioProcessor: SpatialAudioProcessor = SpatialAudioProcessor()
         private set
 
-    var player: ExoPlayer = buildExoPlayer(mainProcessor, mainReverbProcessor, mainEightDProcessor, mainTelemetryProcessor, mainTransitionFilter, mainSpatialAudioProcessor)
+    var player: ExoPlayer = buildExoPlayer(
+        mainProcessor,
+        mainMasterDsp,
+        mainReverbProcessor,
+        mainEightDProcessor,
+        mainTelemetryProcessor,
+        mainTransitionFilter,
+        mainSpatialAudioProcessor
+    )
         internal set
+
+    @Volatile
+    var currentEffectsState: EffectsSettingsState = EffectsSettingsState()
+        private set
+
+    @Volatile
+    var currentTrackGainDb: Float = 0f
+        private set
 
     @Volatile
     var isDspBypassed: Boolean = false
         set(value) {
+            val changed = field != value
             field = value
             mainTelemetryProcessor.isDspBypassed = value
             nextTelemetryProcessor?.isDspBypassed = value
             mainProcessor.enabled = !value
             nextProcessor?.enabled = !value
-            mainReverbProcessor.enabled = !value && (service.viewModel?.isReverbEnabled?.value == true)
-            nextReverbProcessor?.enabled = !value && (service.viewModel?.isReverbEnabled?.value == true)
-            mainEightDProcessor.enabled = !value && (service.viewModel?.is8DEnabled?.value == true)
-            nextEightDProcessor?.enabled = !value && (service.viewModel?.is8DEnabled?.value == true)
-            mainSpatialAudioProcessor.enabled = !value && (service.viewModel?.isSpatialAudioEnabled?.value == true)
-            nextSpatialAudioProcessor?.enabled = !value && (service.viewModel?.isSpatialAudioEnabled?.value == true)
+            mainMasterDsp.isDspBypassed = value
+            nextMasterDsp?.isDspBypassed = value
             mainTransitionFilter.isDspBypassed = value
             nextTransitionFilter?.isDspBypassed = value
             if (value) {
-                // When DSP is bypassed (Bit-Perfect USB DAC), immediately unbind & release all AudioEffects
-                effectsExecutor.execute {
-                    releaseAllAudioEffects()
-                    mainTransitionFilter.open()
-                    nextTransitionFilter?.open()
+                mainReverbProcessor.enabled = false
+                nextReverbProcessor?.enabled = false
+                mainEightDProcessor.enabled = false
+                nextEightDProcessor?.enabled = false
+                mainSpatialAudioProcessor.enabled = false
+                nextSpatialAudioProcessor?.enabled = false
+                EffectsLiveMeters.resetMeters()
+                if (changed) {
+                    effectsExecutor.execute {
+                        releaseAllAudioEffects()
+                        mainTransitionFilter.open()
+                        nextTransitionFilter?.open()
+                        syncTransientHapticMultipliers()
+                    }
                 }
+            } else if (changed) {
+                applySnapshotToProcessors(currentEffectsState)
+                mainMasterDsp.setTrackGainDb(currentTrackGainDb)
+                nextMasterDsp?.setTrackGainDb(currentTrackGainDb)
+                syncTransientHapticMultipliers()
             }
         }
 
+    // Legacy OEM AudioEffect handles kept null (replaced by universal 64-bit SpatialFlowMasterDspProcessor)
     var equalizerEffect: Equalizer? = null
     var bassBoostEffect: BassBoost? = null
     var loudnessEnhancer: LoudnessEnhancer? = null
@@ -86,6 +121,8 @@ class CrossfadePlayerManager(
 
     // --- Standby Playback Properties ---
     var nextProcessor: AudioPlaybackService.StereoBalanceProcessor? = null
+        private set
+    var nextMasterDsp: SpatialFlowMasterDspProcessor? = null
         private set
     var nextReverbProcessor: AudioPlaybackService.ReverbAudioProcessor? = null
         private set
@@ -140,8 +177,60 @@ class CrossfadePlayerManager(
         return Pair(sId, nextSId)
     }
 
+    fun updateEffectsState(state: EffectsSettingsState) {
+        currentEffectsState = state
+        applySnapshotToProcessors(state)
+        if (!isDspBypassed && state.isSpeedEnabled) {
+            setPlaybackSpeed(state.playbackSpeed, state.isPitchMatched)
+        } else if (!state.isSpeedEnabled && !isDspBypassed) {
+            setPlaybackSpeed(1.0f, true)
+        }
+        syncTransientHapticMultipliers()
+    }
+
+    private fun applySnapshotToProcessors(state: EffectsSettingsState) {
+        val active = !isDspBypassed && state.masterEnabled
+        mainMasterDsp.isDspBypassed = isDspBypassed
+        nextMasterDsp?.isDspBypassed = isDspBypassed
+        mainMasterDsp.updateSettings(state)
+        nextMasterDsp?.updateSettings(state)
+
+        mainSpatialAudioProcessor.enabled = active && state.isSpatialAudioEnabled
+        nextSpatialAudioProcessor?.enabled = active && state.isSpatialAudioEnabled
+
+        mainEightDProcessor.enabled = active && state.is8DEnabled
+        mainEightDProcessor.rotationSpeedHz = state.speed8D
+        mainEightDProcessor.roomReverbIntensity = state.reverb8D
+        nextEightDProcessor?.let {
+            it.enabled = active && state.is8DEnabled
+            it.rotationSpeedHz = state.speed8D
+            it.roomReverbIntensity = state.reverb8D
+        }
+
+        mainReverbProcessor.enabled = active && state.isReverbEnabled
+        mainReverbProcessor.intensity = state.reverbIntensity.coerceIn(0f, 1f)
+        mainReverbProcessor.preset = state.reverbPreset
+        nextReverbProcessor?.let {
+            it.enabled = active && state.isReverbEnabled
+            it.intensity = state.reverbIntensity.coerceIn(0f, 1f)
+            it.preset = state.reverbPreset
+        }
+
+        // Balance is handled at native bit depth inside SpatialFlowMasterDspProcessor
+        mainProcessor.setBalance(0f)
+        nextProcessor?.setBalance(0f)
+    }
+
+    fun setTrackGainDb(gainDb: Float) {
+        val clamped = gainDb.coerceIn(-24f, 24f)
+        currentTrackGainDb = clamped
+        mainMasterDsp.setTrackGainDb(if (isDspBypassed) 0f else clamped)
+        nextMasterDsp?.setTrackGainDb(if (isDspBypassed) 0f else clamped)
+    }
+
     fun set8DEnabled(enabled: Boolean) {
-        if (isDspBypassed) {
+        currentEffectsState = currentEffectsState.copy(is8DEnabled = enabled)
+        if (isDspBypassed || !currentEffectsState.masterEnabled) {
             mainEightDProcessor.enabled = false
             nextEightDProcessor?.enabled = false
             return
@@ -151,19 +240,22 @@ class CrossfadePlayerManager(
     }
 
     fun set8DSpeed(speedHz: Float) {
+        currentEffectsState = currentEffectsState.copy(speed8D = speedHz)
         if (isDspBypassed) return
         mainEightDProcessor.rotationSpeedHz = speedHz
         nextEightDProcessor?.rotationSpeedHz = speedHz
     }
 
     fun set8DReverb(reverb: Float) {
+        currentEffectsState = currentEffectsState.copy(reverb8D = reverb)
         if (isDspBypassed) return
         mainEightDProcessor.roomReverbIntensity = reverb
         nextEightDProcessor?.roomReverbIntensity = reverb
     }
 
     fun setSpatialAudioEnabled(enabled: Boolean) {
-        if (isDspBypassed) {
+        currentEffectsState = currentEffectsState.copy(isSpatialAudioEnabled = enabled)
+        if (isDspBypassed || !currentEffectsState.masterEnabled) {
             mainSpatialAudioProcessor.enabled = false
             nextSpatialAudioProcessor?.enabled = false
             return
@@ -196,6 +288,11 @@ class CrossfadePlayerManager(
 
         if (nextPlayer == null) {
             nextProcessor = service.StereoBalanceProcessor()
+            nextMasterDsp = SpatialFlowMasterDspProcessor(publishMeters = false).apply {
+                isDspBypassed = mainMasterDsp.isDspBypassed
+                updateSettings(currentEffectsState)
+                setTrackGainDb(if (isDspBypassed) 0f else currentTrackGainDb)
+            }
             nextReverbProcessor = AudioPlaybackService.ReverbAudioProcessor().apply {
                 enabled = mainReverbProcessor.enabled
                 intensity = mainReverbProcessor.intensity
@@ -216,7 +313,15 @@ class CrossfadePlayerManager(
             nextTransitionFilter = com.codetrio.spatialflow.crossmix.audio.CrossmixTransitionAudioProcessor().apply {
                 isDspBypassed = mainTransitionFilter.isDspBypassed
             }
-            nextPlayer = buildExoPlayer(nextProcessor!!, nextReverbProcessor!!, nextEightDProcessor!!, nextTelemetryProcessor!!, nextTransitionFilter!!, nextSpatialAudioProcessor!!)
+            nextPlayer = buildExoPlayer(
+                nextProcessor!!,
+                nextMasterDsp!!,
+                nextReverbProcessor!!,
+                nextEightDProcessor!!,
+                nextTelemetryProcessor!!,
+                nextTransitionFilter!!,
+                nextSpatialAudioProcessor!!
+            )
         }
 
         // Apply safety listener to standby player
@@ -256,88 +361,34 @@ class CrossfadePlayerManager(
         Log.d(TAG, "⚡ SUCCESSFULLY PREPARED STANDBY PLAYER FOR OVERLAP TRANSITION")
     }
 
-    // --- Synchronized Effect Handlers ---
+    // --- Synchronized In-Pipeline DSP Handlers (replaces OEM Equalizer / LoudnessEnhancer) ---
     fun setEqualizerEnabled(enabled: Boolean, viewModel: PlayerSharedViewModel?) {
-        val (sId, nextSId) = getAudioSessionIds()
-        effectsExecutor.execute {
-            if (isDspBypassed) {
-                try { equalizerEffect?.enabled = false; equalizerEffect?.release() } catch (_: Exception) {}
-                equalizerEffect = null
-                try { nextEqualizerEffect?.enabled = false; nextEqualizerEffect?.release() } catch (_: Exception) {}
-                nextEqualizerEffect = null
-                releaseAllAudioEffects()
-                return@execute
-            }
-            if (enabled) {
-                if (equalizerEffect == null && sId != C.AUDIO_SESSION_ID_UNSET) {
-                    try { equalizerEffect = Equalizer(0, sId) } catch (_: Exception) {}
-                }
-                if (nextEqualizerEffect == null && nextSId != C.AUDIO_SESSION_ID_UNSET) {
-                    try { nextEqualizerEffect = Equalizer(0, nextSId) } catch (_: Exception) {}
-                }
-                try { equalizerEffect?.enabled = true } catch (_: Exception) {}
-                try { nextEqualizerEffect?.enabled = true } catch (_: Exception) {}
-            } else {
-                try { equalizerEffect?.enabled = false; equalizerEffect?.release() } catch (_: Exception) {}
-                equalizerEffect = null
-                try { nextEqualizerEffect?.enabled = false; nextEqualizerEffect?.release() } catch (_: Exception) {}
-                nextEqualizerEffect = null
-            }
-            applyEffectsFromViewModelAsync(viewModel)
-        }
+        currentEffectsState = currentEffectsState.copy(isEqualizerEnabled = enabled)
+        applySnapshotToProcessors(currentEffectsState)
+        syncTransientHapticMultipliers()
     }
 
     fun setEqBandGain(bandIndex: Int, gainDb: Int) {
-        if (isDspBypassed) return
-        effectsExecutor.execute {
-            try {
-                equalizerEffect?.setBandLevel(bandIndex.toShort(), (gainDb * 100).toShort())
-            } catch (_: Exception) {}
-            try {
-                nextEqualizerEffect?.setBandLevel(bandIndex.toShort(), (gainDb * 100).toShort())
-            } catch (_: Exception) {}
+        if (bandIndex in 0..9) {
+            val updated = currentEffectsState.bands10.toMutableList()
+            while (updated.size < 10) updated.add(0f)
+            updated[bandIndex] = gainDb.toFloat().coerceIn(-12f, 12f)
+            currentEffectsState = currentEffectsState.copy(bands10 = updated)
+            applySnapshotToProcessors(currentEffectsState)
             syncTransientHapticMultipliers()
         }
     }
 
     fun setLoudnessEnabled(enabled: Boolean) {
-        val (sId, nextSId) = getAudioSessionIds()
-        effectsExecutor.execute {
-            if (isDspBypassed) {
-                try { loudnessEnhancer?.enabled = false; loudnessEnhancer?.release() } catch (_: Exception) {}
-                loudnessEnhancer = null
-                try { nextLoudnessEnhancer?.enabled = false; nextLoudnessEnhancer?.release() } catch (_: Exception) {}
-                nextLoudnessEnhancer = null
-                syncTransientHapticMultipliers()
-                return@execute
-            }
-            if (enabled) {
-                if (loudnessEnhancer == null && sId != C.AUDIO_SESSION_ID_UNSET) {
-                    try { loudnessEnhancer = LoudnessEnhancer(sId) } catch (_: Exception) {}
-                }
-                if (nextLoudnessEnhancer == null && nextSId != C.AUDIO_SESSION_ID_UNSET) {
-                    try { nextLoudnessEnhancer = LoudnessEnhancer(nextSId) } catch (_: Exception) {}
-                }
-                try { loudnessEnhancer?.enabled = true } catch (_: Exception) {}
-                try { nextLoudnessEnhancer?.enabled = true } catch (_: Exception) {}
-            } else {
-                try { loudnessEnhancer?.enabled = false; loudnessEnhancer?.release() } catch (_: Exception) {}
-                loudnessEnhancer = null
-                try { nextLoudnessEnhancer?.enabled = false; nextLoudnessEnhancer?.release() } catch (_: Exception) {}
-                nextLoudnessEnhancer = null
-            }
-            syncTransientHapticMultipliers()
-        }
+        currentEffectsState = currentEffectsState.copy(isLoudnessEnabled = enabled)
+        applySnapshotToProcessors(currentEffectsState)
+        syncTransientHapticMultipliers()
     }
 
     fun setLoudnessGain(gainDb: Int) {
-        if (isDspBypassed) return
-        effectsExecutor.execute {
-            val gainMb = gainDb.coerceIn(0, 12) * 100
-            try { loudnessEnhancer?.setTargetGain(gainMb) } catch (_: Exception) {}
-            try { nextLoudnessEnhancer?.setTargetGain(gainMb) } catch (_: Exception) {}
-            syncTransientHapticMultipliers()
-        }
+        currentEffectsState = currentEffectsState.copy(loudnessGainDb = gainDb.toFloat().coerceIn(0f, 12f))
+        applySnapshotToProcessors(currentEffectsState)
+        syncTransientHapticMultipliers()
     }
 
     fun setPlaybackSpeed(speed: Float, matchPitch: Boolean) {
@@ -347,186 +398,37 @@ class CrossfadePlayerManager(
     }
 
     fun setBalance(balanceValue: Float) {
-        val balance = balanceValue / 50.0f
-        mainProcessor.setBalance(balance)
-        nextProcessor?.setBalance(balance)
+        val enabled = kotlin.math.abs(balanceValue) > 0.5f
+        currentEffectsState = currentEffectsState.copy(
+            isBalanceEnabled = enabled,
+            balancePosition = balanceValue.coerceIn(-50f, 50f)
+        )
+        applySnapshotToProcessors(currentEffectsState)
     }
 
     // --- Hardware Effects Lifecycle Management ---
     fun initializeAudioEffectsSafe(viewModel: PlayerSharedViewModel?) {
-        if (isDspBypassed) {
-            effectsExecutor.execute {
-                releaseAudioEffectsOnly()
-            }
-            return
-        }
-        val sessionId = try { player.audioSessionId } catch (_: Exception) { C.AUDIO_SESSION_ID_UNSET }
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET) return
-        activeAudioSessionId = sessionId
-
-        effectsExecutor.execute {
-            try {
-                if (isDspBypassed) {
-                    releaseAudioEffectsOnly()
-                    return@execute
-                }
-                if (sessionId == lastEffectsSessionId && (equalizerEffect != null || loudnessEnhancer != null)) {
-                    applyEffectsFromViewModelAsync(viewModel)
-                    return@execute
-                }
-                releaseAudioEffectsOnly()
-                lastEffectsSessionId = sessionId
-
-                val vm = viewModel
-                if (vm != null) {
-                    if (vm.isEqualizerEnabled.value) {
-                        try { equalizerEffect = Equalizer(0, sessionId) } catch (_: Exception) {}
-                    }
-                    if (vm.isLoudnessEnabled.value) {
-                        try { loudnessEnhancer = LoudnessEnhancer(sessionId) } catch (_: Exception) {}
-                    }
-                }
-
-                applyEffectsFromViewModelAsync(viewModel)
-            } catch (ex: Exception) {
-                Log.e(TAG, "Failed to init active audio effects: ${ex.message}")
-            }
-        }
+        val state = viewModel?.effectsState?.value ?: currentEffectsState
+        currentEffectsState = state
+        applySnapshotToProcessors(state)
+        mainMasterDsp.setTrackGainDb(if (isDspBypassed) 0f else currentTrackGainDb)
+        nextMasterDsp?.setTrackGainDb(if (isDspBypassed) 0f else currentTrackGainDb)
+        syncTransientHapticMultipliers()
     }
 
     private fun initializeNextAudioEffectsSafe(viewModel: PlayerSharedViewModel?) {
-        if (isDspBypassed) {
-            effectsExecutor.execute {
-                releaseNextAudioEffectsOnly()
-            }
-            return
-        }
-        val nextP = nextPlayer ?: return
-        val sessionId = try { nextP.audioSessionId } catch (_: Exception) { C.AUDIO_SESSION_ID_UNSET }
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET) return
-        nextAudioSessionId = sessionId
-
-        effectsExecutor.execute {
-            try {
-                if (isDspBypassed) {
-                    releaseNextAudioEffectsOnly()
-                    return@execute
-                }
-                releaseNextAudioEffectsOnly()
-
-                val vm = viewModel
-                if (vm != null) {
-                    if (vm.isEqualizerEnabled.value) {
-                        try { nextEqualizerEffect = Equalizer(0, sessionId) } catch (_: Exception) {}
-                    }
-                    if (vm.isLoudnessEnabled.value) {
-                        try { nextLoudnessEnhancer = LoudnessEnhancer(sessionId) } catch (_: Exception) {}
-                    }
-                }
-
-                applyEffectsFromViewModelAsync(viewModel)
-            } catch (ex: Exception) {
-                Log.e(TAG, "Failed to init next audio effects: ${ex.message}")
-            }
-        }
+        val state = viewModel?.effectsState?.value ?: currentEffectsState
+        currentEffectsState = state
+        nextMasterDsp?.isDspBypassed = isDspBypassed
+        nextMasterDsp?.updateSettings(state)
+        nextMasterDsp?.setTrackGainDb(if (isDspBypassed) 0f else currentTrackGainDb)
     }
 
     fun applyEffectsFromViewModelAsync(viewModel: PlayerSharedViewModel?) {
-        val (sId, nextSId) = getAudioSessionIds()
-        effectsExecutor.execute {
-            if (isDspBypassed) {
-                releaseAllAudioEffects()
-                syncTransientHapticMultipliers()
-                return@execute
-            }
-            val vm = viewModel ?: return@execute
-            // Apply Equalizer
-            try {
-                if (vm.isEqualizerEnabled.value) {
-                    if (equalizerEffect == null && sId != C.AUDIO_SESSION_ID_UNSET) {
-                        try { equalizerEffect = Equalizer(0, sId) } catch (_: Exception) {}
-                    }
-                    if (nextEqualizerEffect == null && nextSId != C.AUDIO_SESSION_ID_UNSET) {
-                        try { nextEqualizerEffect = Equalizer(0, nextSId) } catch (_: Exception) {}
-                    }
-                    equalizerEffect?.enabled = true
-                    nextEqualizerEffect?.enabled = true
-                    setEqBandGain(0, vm.eqBand1.value)
-                    setEqBandGain(1, vm.eqBand2.value)
-                    setEqBandGain(2, vm.eqBand3.value)
-                    setEqBandGain(3, vm.eqBand4.value)
-                    setEqBandGain(4, vm.eqBand5.value)
-                } else {
-                    try { equalizerEffect?.enabled = false; equalizerEffect?.release() } catch (_: Exception) {}
-                    equalizerEffect = null
-                    try { nextEqualizerEffect?.enabled = false; nextEqualizerEffect?.release() } catch (_: Exception) {}
-                    nextEqualizerEffect = null
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to apply Equalizer state: ${e.message}")
-            }
-
-            // Apply Reverb
-            try {
-                val isEnabled = vm.isReverbEnabled.value
-                val intensity = vm.reverbLevel.value.coerceIn(0f, 1f)
-                val preset = vm.reverbPreset.value
-
-                mainReverbProcessor.enabled = isEnabled
-                mainReverbProcessor.intensity = intensity
-                mainReverbProcessor.preset = preset.toInt()
-
-                nextReverbProcessor?.let {
-                    it.enabled = isEnabled
-                    it.intensity = intensity
-                    it.preset = preset.toInt()
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to apply Reverb state: ${e.message}")
-            }
-
-            // Apply 8D Audio
-            try {
-                val is8D = vm.is8DEnabled.value
-                val speed = vm.speed8D.value
-                val reverb = vm.reverb8D.value
-
-                mainEightDProcessor.enabled = is8D
-                mainEightDProcessor.rotationSpeedHz = speed
-                mainEightDProcessor.roomReverbIntensity = reverb
-
-                nextEightDProcessor?.let {
-                    it.enabled = is8D
-                    it.rotationSpeedHz = speed
-                    it.roomReverbIntensity = reverb
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to apply 8D state: ${e.message}")
-            }
-
-            // Apply Loudness Enhancer
-            try {
-                if (vm.isLoudnessEnabled.value) {
-                    if (loudnessEnhancer == null && sId != C.AUDIO_SESSION_ID_UNSET) {
-                        try { loudnessEnhancer = LoudnessEnhancer(sId) } catch (_: Exception) {}
-                    }
-                    if (nextLoudnessEnhancer == null && nextSId != C.AUDIO_SESSION_ID_UNSET) {
-                        try { nextLoudnessEnhancer = LoudnessEnhancer(nextSId) } catch (_: Exception) {}
-                    }
-                    loudnessEnhancer?.enabled = true
-                    nextLoudnessEnhancer?.enabled = true
-                    setLoudnessGain(vm.loudnessGain.value)
-                } else {
-                    try { loudnessEnhancer?.enabled = false; loudnessEnhancer?.release() } catch (_: Exception) {}
-                    loudnessEnhancer = null
-                    try { nextLoudnessEnhancer?.enabled = false; nextLoudnessEnhancer?.release() } catch (_: Exception) {}
-                    nextLoudnessEnhancer = null
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to apply Loudness state: ${e.message}")
-            }
-            syncTransientHapticMultipliers()
-        }
+        val state = viewModel?.effectsState?.value ?: currentEffectsState
+        currentEffectsState = state
+        applySnapshotToProcessors(state)
+        syncTransientHapticMultipliers()
     }
 
     private fun syncTransientHapticMultipliers() {
@@ -535,27 +437,36 @@ class CrossfadePlayerManager(
         } catch (_: Exception) {
             return
         }
-        val vm = service.viewModel
-        if (isDspBypassed || vm == null) {
+        val state = currentEffectsState
+        if (isDspBypassed || !state.masterEnabled) {
             hm.eqBassTransientMultiplier = 1.0f
             hm.eqMidTransientMultiplier = 1.0f
             hm.loudnessTransientMultiplier = 1.0f
             return
         }
-        hm.eqBassTransientMultiplier = if (vm.isEqualizerEnabled.value) {
-            val avgLowDb = (vm.eqBand1.value + vm.eqBand2.value) * 0.5f
-            10f.pow(avgLowDb.coerceIn(-6f, 12f) / 24f).coerceIn(0.85f, 1.45f)
+        val bassBoost = if (state.isDeepBassEnabled) state.deepBassLevel * 5.0f else 0f
+        hm.eqBassTransientMultiplier = if (state.isEqualizerEnabled || state.isDeepBassEnabled) {
+            val lowDb = when (state.eqMode) {
+                EqMode.GRAPHIC_10 -> (state.bands10.getOrElse(0) { 0f } + state.bands10.getOrElse(1) { 0f } + state.bands10.getOrElse(2) { 0f }) / 3f
+                EqMode.GRAPHIC_20 -> (state.bands20.getOrElse(1) { 0f } + state.bands20.getOrElse(4) { 0f } + state.bands20.getOrElse(6) { 0f }) / 3f
+                EqMode.PARAMETRIC -> state.parametricBands.take(3).filter { it.enabled }.map { it.gainDb }.average().let { if (it.isNaN()) 0f else it.toFloat() }
+            } + bassBoost
+            10f.pow(lowDb.coerceIn(-6f, 14f) / 24f).coerceIn(0.85f, 1.50f)
         } else {
             1.0f
         }
-        hm.eqMidTransientMultiplier = if (vm.isEqualizerEnabled.value) {
-            val avgMidDb = (vm.eqBand3.value + vm.eqBand4.value) * 0.5f
-            10f.pow(avgMidDb.coerceIn(-6f, 12f) / 28f).coerceIn(0.85f, 1.35f)
+        hm.eqMidTransientMultiplier = if (state.isEqualizerEnabled || state.isClearAudioEnabled) {
+            val midDb = when (state.eqMode) {
+                EqMode.GRAPHIC_10 -> (state.bands10.getOrElse(5) { 0f } + state.bands10.getOrElse(6) { 0f }) * 0.5f
+                EqMode.GRAPHIC_20 -> (state.bands20.getOrElse(12) { 0f } + state.bands20.getOrElse(14) { 0f }) * 0.5f
+                EqMode.PARAMETRIC -> state.parametricBands.drop(4).take(3).filter { it.enabled }.map { it.gainDb }.average().let { if (it.isNaN()) 0f else it.toFloat() }
+            } + (if (state.isClearAudioEnabled) state.clearAudioLevel * 3f else 0f)
+            10f.pow(midDb.coerceIn(-6f, 12f) / 28f).coerceIn(0.85f, 1.35f)
         } else {
             1.0f
         }
-        hm.loudnessTransientMultiplier = if (vm.isLoudnessEnabled.value) {
-            10f.pow(vm.loudnessGain.value.coerceIn(0, 12) / 36f).coerceIn(1.0f, 1.35f)
+        hm.loudnessTransientMultiplier = if (state.isLoudnessEnabled) {
+            10f.pow(state.loudnessGainDb.coerceIn(0f, 12f) / 36f).coerceIn(1.0f, 1.35f)
         } else {
             1.0f
         }
@@ -806,6 +717,11 @@ class CrossfadePlayerManager(
         
         // Swap processors
         mainProcessor = nextProcessor ?: service.StereoBalanceProcessor()
+        mainMasterDsp = nextMasterDsp ?: SpatialFlowMasterDspProcessor(publishMeters = true).apply {
+            isDspBypassed = this@CrossfadePlayerManager.isDspBypassed
+            updateSettings(currentEffectsState)
+            setTrackGainDb(if (isDspBypassed) 0f else currentTrackGainDb)
+        }
         mainReverbProcessor = nextReverbProcessor ?: AudioPlaybackService.ReverbAudioProcessor()
         mainEightDProcessor = nextEightDProcessor ?: EightDAudioProcessor()
         mainSpatialAudioProcessor = nextSpatialAudioProcessor ?: SpatialAudioProcessor()
@@ -828,7 +744,16 @@ class CrossfadePlayerManager(
 
         // Re-initialize standby player container
         nextProcessor = service.StereoBalanceProcessor()
-        nextReverbProcessor = AudioPlaybackService.ReverbAudioProcessor()
+        nextMasterDsp = SpatialFlowMasterDspProcessor(publishMeters = false).apply {
+            isDspBypassed = this@CrossfadePlayerManager.isDspBypassed
+            updateSettings(currentEffectsState)
+            setTrackGainDb(if (isDspBypassed) 0f else currentTrackGainDb)
+        }
+        nextReverbProcessor = AudioPlaybackService.ReverbAudioProcessor().apply {
+            enabled = mainReverbProcessor.enabled
+            intensity = mainReverbProcessor.intensity
+            preset = mainReverbProcessor.preset
+        }
         nextEightDProcessor = EightDAudioProcessor().apply {
             enabled = mainEightDProcessor.enabled
             rotationSpeedHz = mainEightDProcessor.rotationSpeedHz
@@ -844,7 +769,15 @@ class CrossfadePlayerManager(
         nextTransitionFilter = com.codetrio.spatialflow.crossmix.audio.CrossmixTransitionAudioProcessor().apply {
             isDspBypassed = mainTransitionFilter.isDspBypassed
         }
-        nextPlayer = buildExoPlayer(nextProcessor!!, nextReverbProcessor!!, nextEightDProcessor!!, nextTelemetryProcessor!!, nextTransitionFilter!!, nextSpatialAudioProcessor!!)
+        nextPlayer = buildExoPlayer(
+            nextProcessor!!,
+            nextMasterDsp!!,
+            nextReverbProcessor!!,
+            nextEightDProcessor!!,
+            nextTelemetryProcessor!!,
+            nextTransitionFilter!!,
+            nextSpatialAudioProcessor!!
+        )
 
         // Reset speed to user setting without unnecessary Sonic filter resets
         viewModel?.let { vm ->
@@ -884,6 +817,7 @@ class CrossfadePlayerManager(
         currentPreparedMediaId = null
         nextTelemetryProcessor = null
         nextProcessor = null
+        nextMasterDsp = null
         nextReverbProcessor = null
         nextEightDProcessor = null
         nextSpatialAudioProcessor = null

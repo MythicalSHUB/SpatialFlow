@@ -210,6 +210,7 @@ fun SpatialImage(
     alignment: Alignment = Alignment.Center,
     crossfade: Boolean = true,
     showShimmer: Boolean = true,
+    showBackground: Boolean = true,
     allowHardware: Boolean = true,
     placeholder: Painter? = null,
     error: Painter? = null,
@@ -285,11 +286,15 @@ fun SpatialImage(
                 highlightColor = highlightColor,
                 isActive = { isLoadingState.value }
             )
-        } else {
+        } else if (showBackground) {
             Modifier.background(baseColor, effectiveShape)
+        } else {
+            Modifier
         }
-    } else {
+    } else if (showBackground) {
         Modifier.background(baseColor, effectiveShape)
+    } else {
+        Modifier
     }
 
     val borderModifier = if (innerBorder != null && (effectiveShape != RectangleShape || shape != null)) {

@@ -45,6 +45,7 @@ import com.codetrio.spatialflow.data.innertube.SearchFilter
 import com.codetrio.spatialflow.data.innertube.SearchItem
 import com.codetrio.spatialflow.viewmodel.AccountViewModel
 import com.codetrio.spatialflow.viewmodel.ExploreViewModel
+import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
 import com.codetrio.spatialflow.viewmodel.SpotifyViewModel
 
 private val DetailScreens = setOf("album", "artist", "playlist", "section", "genres", "mood")
@@ -96,7 +97,8 @@ fun ExploreNavigationHost(
     onTopResultClick: (SearchItem.TopResult) -> Unit,
     onSearchItemClick: (SearchItem) -> Unit,
     onSearchItemTouchDown: (SearchItem) -> Unit,
-    onItemLongClick: ((SearchItem) -> Unit)? = null
+    onItemLongClick: ((SearchItem) -> Unit)? = null,
+    playerSharedViewModel: PlayerSharedViewModel? = null
 ) {
     val spatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
     val effectsSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
@@ -239,7 +241,8 @@ fun ExploreNavigationHost(
                                             homeMoods = emptyList(),
                                             currentMood = null,
                                             onMoodFilterClick = onMoodClick,
-                                            onItemLongClick = onItemLongClick
+                                            onItemLongClick = onItemLongClick,
+                                            playerSharedViewModel = playerSharedViewModel
                                         )
                                     }
                                 }
